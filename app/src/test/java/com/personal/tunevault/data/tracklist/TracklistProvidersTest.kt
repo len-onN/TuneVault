@@ -211,7 +211,7 @@ class TracklistProvidersTest {
             FakeEngine { request ->
                 val path = request.url.encodedPath
                 val body = when {
-                    path.endsWith("/ws/2/release/") -> MusicBrainzApiClientTest.SEARCH_RELEASES_JSON
+                    path.endsWith("/ws/2/release") -> MusicBrainzApiClientTest.SEARCH_RELEASES_JSON
                     path.endsWith(releaseGoodId) -> MusicBrainzApiClientTest.DARK_SIDE_RELEASE_DETAIL_JSON
                     path.endsWith(releaseIncompleteId) -> INCOMPLETE_RELEASE_JSON
                     else -> "{}"
@@ -299,6 +299,93 @@ class TracklistProvidersTest {
         // Disc 2 track 1 continues cumulatively from Disc 1 end (300_000L)
         assertEquals(300_000L, candidate.segments[2].startMs)
         assertEquals(480_000L, candidate.segments[2].endMs)
+    }
+
+    @Test
+    fun `MusicBrainzTracklistProvider searchReleases performs single HTTP request and maps summaries`() = runTest {
+        val paths = mutableListOf<String>()
+        val client = HttpClient(
+            FakeEngine { request ->
+                paths += request.url.encodedPath
+                HttpResponseData(
+                    statusCode = HttpStatusCode.OK,
+                    requestTime = GMTDate(),
+                    headers = headersOf(HttpHeaders.ContentType, ContentType.Application.Json.toString()),
+                    version = HttpProtocolVersion.HTTP_1_1,
+                    body = ByteReadChannel(MusicBrainzApiClientTest.SEARCH_RELEASES_JSON),
+                    callContext = Dispatchers.Unconfined + Job()
+                )
+            }
+        ) {
+            expectSuccess = false
+            install(ContentNegotiation) {
+                json(SliceSegmentsSerializer.defaultJson)
+            }
+        }
+        val provider = MusicBrainzTracklistProvider(MusicBrainzApiClient(client, clock = { 0L }, delayFn = {}))
+
+        val result = provider.searchReleases(artist = "Pink Floyd", album = "Dark Side")
+
+        assertTrue("Expected Success but got $result", result is AppResult.Success)
+        assertEquals(listOf("/ws/2/release"), paths)
+        val summaries = (result as AppResult.Success).data
+        assertEquals(2, summaries.size)
+        assertEquals("f5093c06-23e3-404f-aeaa-40f72885ee3a", summaries[0].releaseId)
+        assertEquals("The Dark Side of the Moon", summaries[0].title)
+        assertEquals("Pink Floyd", summaries[0].artistName)
+        assertEquals("1973", summaries[0].releaseYear)
+        assertEquals("GB", summaries[0].country)
+        assertEquals("Vinyl", summaries[0].mediaFormat)
+        assertEquals(10, summaries[0].trackCount)
+        assertEquals(
+            "https://coverartarchive.org/release/f5093c06-23e3-404f-aeaa-40f72885ee3a/front-500",
+            summaries[0].coverArtUrl
+        )
+        assertNull(summaries[1].artistName)
+        assertEquals("1994", summaries[1].releaseYear)
+        assertEquals("CD", summaries[1].mediaFormat)
+    }
+
+    @Test
+    fun `MusicBrainzTracklistProvider getReleaseTracklist fetches single release and reports incomplete durations`() = runTest {
+        val goodId = "f5093c06-23e3-404f-aeaa-40f72885ee3a"
+        val incompleteId = "b84ee12a-09ef-421b-82de-0441a926375b"
+        val paths = mutableListOf<String>()
+        val client = HttpClient(
+            FakeEngine { request ->
+                paths += request.url.encodedPath
+                val body = if (request.url.encodedPath.endsWith(goodId)) {
+                    MusicBrainzApiClientTest.DARK_SIDE_RELEASE_DETAIL_JSON
+                } else {
+                    INCOMPLETE_RELEASE_JSON
+                }
+                HttpResponseData(
+                    statusCode = HttpStatusCode.OK,
+                    requestTime = GMTDate(),
+                    headers = headersOf(HttpHeaders.ContentType, ContentType.Application.Json.toString()),
+                    version = HttpProtocolVersion.HTTP_1_1,
+                    body = ByteReadChannel(body),
+                    callContext = Dispatchers.Unconfined + Job()
+                )
+            }
+        ) {
+            expectSuccess = false
+            install(ContentNegotiation) {
+                json(SliceSegmentsSerializer.defaultJson)
+            }
+        }
+        val provider = MusicBrainzTracklistProvider(MusicBrainzApiClient(client, clock = { 0L }, delayFn = {}))
+
+        val goodResult = provider.getReleaseTracklist(goodId)
+        assertTrue(goodResult is AppResult.Success)
+        assertEquals(listOf("/ws/2/release/$goodId"), paths)
+        assertEquals(10, (goodResult as AppResult.Success).data.segments.size)
+
+        val incompleteResult = provider.getReleaseTracklist(incompleteId)
+        assertTrue(incompleteResult is AppResult.Failure)
+        val err = (incompleteResult as AppResult.Failure).error
+        assertTrue(err is DomainError.NotFound)
+        assertTrue(err.message.contains("durações completas"))
     }
 
     @Test

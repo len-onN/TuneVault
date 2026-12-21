@@ -3,25 +3,71 @@ package com.personal.tunevault.data.tracklist
 import com.personal.tunevault.core.common.AppResult
 import com.personal.tunevault.core.common.DomainError
 import com.personal.tunevault.data.remote.musicbrainz.MusicBrainzApiClient
+import com.personal.tunevault.data.remote.musicbrainz.MusicBrainzArtistCreditDto
 import com.personal.tunevault.data.remote.musicbrainz.MusicBrainzMediaDto
 import com.personal.tunevault.data.remote.musicbrainz.MusicBrainzReleaseDetailDto
+import com.personal.tunevault.data.remote.musicbrainz.MusicBrainzReleaseSummaryDto
+import com.personal.tunevault.domain.model.AlbumReleaseSummary
 import com.personal.tunevault.domain.model.SegmentSource
 import com.personal.tunevault.domain.model.TimeSegment
 import com.personal.tunevault.domain.model.TracklistCandidate
 import com.personal.tunevault.domain.model.TracklistQuery
+import com.personal.tunevault.domain.service.ReleaseCatalogGateway
 import com.personal.tunevault.domain.service.TracklistProvider
 import javax.inject.Inject
 
 /**
- * Strategy 3 (RN-B03, ADR-03 item 3): Searches official releases on MusicBrainz, fetches
- * track durations per release (rate-limited at 1,100 ms by [MusicBrainzApiClient]), converts
- * durations into cumulative [TimeSegment] ranges, and attaches the square Cover Art Archive URL.
+ * Strategy 3 (RN-B03, ADR-03 item 3): Integrates with MusicBrainz WS/2 and Cover Art Archive.
+ *
+ * Implements [ReleaseCatalogGateway] for the two-step on-demand Studio flow:
+ * - Step 1 ([searchReleases]): returns lightweight release summaries in 1 HTTP call.
+ * - Step 2 ([getReleaseTracklist]): fetches recordings/durations only for the chosen release (1 HTTP call).
+ *
+ * Also implements [TracklistProvider] for callers requesting eager tracklist discovery.
  */
 class MusicBrainzTracklistProvider @Inject constructor(
     private val apiClient: MusicBrainzApiClient
-) : TracklistProvider {
+) : TracklistProvider, ReleaseCatalogGateway {
 
     override val sourceType: SegmentSource = SegmentSource.MUSICBRAINZ
+
+    override suspend fun searchReleases(
+        artist: String?,
+        album: String?
+    ): AppResult<List<AlbumReleaseSummary>, DomainError> {
+        val cleanArtist = artist?.trim()?.takeIf { it.isNotEmpty() }
+        val cleanAlbum = album?.trim()?.takeIf { it.isNotEmpty() }
+        if (cleanArtist == null && cleanAlbum == null) {
+            return AppResult.Failure(
+                DomainError.InvalidInput("Informe ao menos o artista ou o álbum para buscar no MusicBrainz.")
+            )
+        }
+
+        return when (val result = apiClient.searchReleases(cleanArtist, cleanAlbum, MAX_RELEASES)) {
+            is AppResult.Failure -> result
+            is AppResult.Success -> AppResult.Success(result.data.map(::toReleaseSummary))
+        }
+    }
+
+    override suspend fun getReleaseTracklist(
+        releaseId: String
+    ): AppResult<TracklistCandidate, DomainError> {
+        return when (val detailResult = apiClient.getReleaseDetails(releaseId)) {
+            is AppResult.Failure -> detailResult
+            is AppResult.Success -> {
+                val candidate = buildCandidate(detailResult.data)
+                if (candidate != null) {
+                    AppResult.Success(candidate)
+                } else {
+                    AppResult.Failure(
+                        DomainError.NotFound(
+                            "Esta edição não possui durações completas para todas as faixas no MusicBrainz. Selecione outra edição ou use Descrição/Comentários."
+                        )
+                    )
+                }
+            }
+        }
+    }
 
     override suspend fun discover(query: TracklistQuery): AppResult<List<TracklistCandidate>, DomainError> {
         val artist = query.artistQuery?.trim()?.takeIf { it.isNotEmpty() }
@@ -54,7 +100,7 @@ class MusicBrainzTracklistProvider @Inject constructor(
                     if (error is DomainError.NotFound) {
                         lastDetailError = error
                     } else {
-                        // Fail fast on network/rate-limit errors instead of waiting 1.1s per remaining release.
+                        // Fail fast on network/rate-limit errors instead of waiting for remaining releases.
                         return if (candidates.isNotEmpty()) {
                             AppResult.Success(candidates)
                         } else {
@@ -70,6 +116,32 @@ class MusicBrainzTracklistProvider @Inject constructor(
         } else {
             AppResult.Success(candidates)
         }
+    }
+
+    internal fun toReleaseSummary(summary: MusicBrainzReleaseSummaryDto): AlbumReleaseSummary {
+        val year = summary.date?.trim()?.take(4)?.takeIf { it.isNotEmpty() }
+            ?: summary.releaseGroup?.firstReleaseDate?.trim()?.take(4)?.takeIf { it.isNotEmpty() }
+        val country = summary.country?.trim()?.takeIf { it.isNotEmpty() }
+        val mediaFormat = formatMediaSummary(summary.media)
+        val trackCount = summary.trackCount?.takeIf { it > 0 }
+            ?: summary.media.sumOf { it.trackCount ?: it.tracks.size }.takeIf { it > 0 }
+        val artistName = formatArtistCredit(summary.artistCredit)
+        val coverArtUrl = if (summary.coverArtArchive?.front == false) {
+            null
+        } else {
+            apiClient.buildCoverArtUrl(summary.id)
+        }
+
+        return AlbumReleaseSummary(
+            releaseId = summary.id,
+            title = summary.title.trim().ifBlank { "Álbum sem título" },
+            artistName = artistName,
+            releaseYear = year,
+            country = country,
+            mediaFormat = mediaFormat,
+            trackCount = trackCount,
+            coverArtUrl = coverArtUrl
+        )
     }
 
     internal fun buildCandidate(detail: MusicBrainzReleaseDetailDto): TracklistCandidate? {
@@ -129,6 +201,19 @@ class MusicBrainzTracklistProvider @Inject constructor(
             country = country,
             mediaFormat = mediaFormat
         )
+    }
+
+    private fun formatArtistCredit(credits: List<MusicBrainzArtistCreditDto>): String? {
+        if (credits.isEmpty()) return null
+        return buildString {
+            for (credit in credits) {
+                val name = credit.name?.takeIf { it.isNotBlank() } ?: credit.artist?.name.orEmpty()
+                append(name)
+                if (name.isNotEmpty()) {
+                    credit.joinphrase?.let(::append)
+                }
+            }
+        }.trim().takeIf { it.isNotEmpty() }
     }
 
     private fun formatMediaSummary(media: List<MusicBrainzMediaDto>): String? {

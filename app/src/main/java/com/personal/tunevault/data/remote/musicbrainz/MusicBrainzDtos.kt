@@ -25,6 +25,8 @@ data class MusicBrainzReleaseSummaryDto(
     val artistCredit: List<MusicBrainzArtistCreditDto> = emptyList(),
     @SerialName("release-group")
     val releaseGroup: MusicBrainzReleaseGroupDto? = null,
+    @SerialName("cover-art-archive")
+    val coverArtArchive: MusicBrainzCoverArtInfoDto? = null,
     val media: List<MusicBrainzMediaDto> = emptyList()
 )
 
@@ -100,4 +102,10 @@ data class MusicBrainzRecordingDto(
     val id: String? = null,
     val title: String? = null,
     val length: Long? = null
+)
+
+@Serializable
+data class MusicBrainzErrorDto(
+    val error: String? = null,
+    val help: String? = null
 )

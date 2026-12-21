@@ -3,6 +3,7 @@ package com.personal.tunevault.presentation.studio
 import com.personal.tunevault.core.common.AppResult
 import com.personal.tunevault.core.common.DispatcherProvider
 import com.personal.tunevault.core.common.DomainError
+import com.personal.tunevault.domain.model.AlbumReleaseSummary
 import com.personal.tunevault.domain.model.LocalMediaMetadata
 import com.personal.tunevault.domain.model.MediaChapter
 import com.personal.tunevault.domain.model.MediaItem
@@ -33,6 +34,7 @@ import com.personal.tunevault.domain.service.AlbumSliceWorkState
 import com.personal.tunevault.domain.service.AudioSlicerGateway
 import com.personal.tunevault.domain.service.EnqueueAlbumSliceParams
 import com.personal.tunevault.domain.service.PlaybackController
+import com.personal.tunevault.domain.service.ReleaseCatalogGateway
 import com.personal.tunevault.domain.service.StorageGateway
 import com.personal.tunevault.domain.service.TracklistProvider
 import com.personal.tunevault.domain.usecase.slice.DetectAudioSilencesUseCase
@@ -43,6 +45,7 @@ import com.personal.tunevault.playback.controller.LocalPreviewPlayer
 import com.personal.tunevault.playback.controller.PreviewMode
 import com.personal.tunevault.playback.controller.PreviewTransitionController
 import com.personal.tunevault.testing.MainDispatcherRule
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.Flow
@@ -169,6 +172,35 @@ class SlicingStudioViewModelTest {
             )
         )
 
+        val releaseCatalog = FakeReleaseCatalogGateway(
+            releases = listOf(
+                AlbumReleaseSummary(
+                    releaseId = "mbid-1",
+                    title = "Dark Side",
+                    artistName = "Pink Floyd",
+                    releaseYear = "1973",
+                    country = "US",
+                    mediaFormat = "CD",
+                    trackCount = 2,
+                    coverArtUrl = "https://coverartarchive.org/release/mbid-1/front-500"
+                )
+            ),
+            tracklistsById = mapOf(
+                "mbid-1" to AppResult.Success(
+                    TracklistCandidate(
+                        providerLabel = "MusicBrainz: US 1973 CD (2 faixas)",
+                        coverArtUrl = "https://coverartarchive.org/release/mbid-1/front-500",
+                        segments = listOf(
+                            TimeSegment("Speak to Me", 0L, 62_000L, SegmentSource.MUSICBRAINZ),
+                            TimeSegment("Breathe", 62_000L, 190_000L, SegmentSource.MUSICBRAINZ)
+                        ),
+                        source = SegmentSource.MUSICBRAINZ,
+                        releaseId = "mbid-1"
+                    )
+                )
+            )
+        )
+
         val viewModel = SlicingStudioViewModel(
             slicingDraftRepository = draftRepo,
             mediaRepository = mediaRepo,
@@ -177,6 +209,7 @@ class SlicingStudioViewModelTest {
             preferencesRepository = prefsRepo,
             storageGateway = storage,
             discoverTracklistsUseCase = DiscoverTracklistsUseCase(providers),
+            releaseCatalogGateway = releaseCatalog,
             detectAudioSilencesUseCase = DetectAudioSilencesUseCase(slicerGateway),
             saveTimelineAsChaptersUseCase = SaveTimelineAsChaptersUseCase(
                 mediaRepo, chapterRepo, draftRepo, prefsRepo, storage
@@ -206,14 +239,18 @@ class SlicingStudioViewModelTest {
         advanceUntilIdle()
         assertEquals(listOf("Abertura", "Meio"), viewModel.uiState.value.timeline.segments.map { it.title })
 
-        // 4. Import from MusicBrainz with official cover & metadata guess
+        // 4. Import from MusicBrainz in 2 on-demand steps (search summaries -> fetch selected detail)
         viewModel.onOpenMusicBrainzDialog()
         assertEquals("Pink Floyd", viewModel.uiState.value.musicBrainzDialog.artistQuery)
         assertEquals("Dark Side", viewModel.uiState.value.musicBrainzDialog.albumQuery)
         viewModel.onSearchMusicBrainz()
         advanceUntilIdle()
-        viewModel.onSelectMusicBrainzCandidate(viewModel.uiState.value.musicBrainzDialog.candidates.first())
+        assertEquals(1, releaseCatalog.searchCalls)
+        assertEquals(0, releaseCatalog.detailCalls.size)
+        assertEquals(1, viewModel.uiState.value.musicBrainzDialog.releases.size)
+        viewModel.onSelectMusicBrainzRelease(viewModel.uiState.value.musicBrainzDialog.releases.first())
         advanceUntilIdle()
+        assertEquals(listOf("mbid-1"), releaseCatalog.detailCalls)
         assertEquals(
             "https://coverartarchive.org/release/mbid-1/front-500",
             viewModel.uiState.value.activeDraft?.coverArtPath
@@ -286,10 +323,244 @@ class SlicingStudioViewModelTest {
         previewController.release()
     }
 
+    @Test
+    fun `MusicBrainz two-step flow shows loading per release, preserves list on incomplete error, and ignores duplicate taps`() = runTest {
+        val draft = SlicingDraft(
+            id = 1L,
+            sourceFilePath = "/tmp/album.m4a",
+            albumTitle = "Wish You Were Here",
+            artistName = "Pink Floyd",
+            targetRelativePath = "Rock",
+            segments = listOf(SliceSegment("s1", 1, "Existing", 0L, 60_000L))
+        )
+        val draftRepo = FakeStudioDraftRepo(listOf(draft))
+        val mediaRepo = FakeStudioMediaRepo(emptyList())
+        val chapterRepo = FakeStudioChapterRepo()
+        val playlistRepo = FakeStudioPlaylistRepo()
+        val prefsRepo = InMemoryPreferencesRepository(
+            UserPreferences(onboardingCompleted = true, primaryRootUri = "content://tree/TuneVault")
+        )
+        val storage = FakeStudioStorageGateway(durationMs = 300_000L)
+        val previewDispatcher = StandardTestDispatcher(testScheduler)
+        val previewController = PreviewTransitionController(
+            playerFactory = { FakeLocalPreviewPlayer(durationMs = 300_000L) },
+            dispatcherProvider = object : DispatcherProvider {
+                override val main: CoroutineDispatcher = previewDispatcher
+                override val io: CoroutineDispatcher = previewDispatcher
+                override val default: CoroutineDispatcher = previewDispatcher
+                override val unconfined: CoroutineDispatcher = previewDispatcher
+            }
+        )
+
+        val badRelease = AlbumReleaseSummary(
+            releaseId = "mbid-incomplete",
+            title = "Wish You Were Here (Bootleg)",
+            artistName = "Pink Floyd",
+            releaseYear = "1975",
+            country = "US",
+            mediaFormat = "Vinyl",
+            trackCount = 5
+        )
+        val goodRelease = AlbumReleaseSummary(
+            releaseId = "mbid-good",
+            title = "Wish You Were Here",
+            artistName = "Pink Floyd",
+            releaseYear = "1975",
+            country = "GB",
+            mediaFormat = "CD",
+            trackCount = 2,
+            coverArtUrl = "https://coverartarchive.org/release/mbid-good/front-500"
+        )
+        val pendingGoodDetail = CompletableDeferred<AppResult<TracklistCandidate, DomainError>>()
+        val releaseCatalog = FakeReleaseCatalogGateway(
+            releases = listOf(badRelease, goodRelease),
+            tracklistsById = mapOf(
+                "mbid-incomplete" to AppResult.Failure(
+                    DomainError.NotFound("Esta edição não possui durações completas.")
+                )
+            ),
+            deferredById = mapOf("mbid-good" to pendingGoodDetail)
+        )
+
+        val viewModel = SlicingStudioViewModel(
+            slicingDraftRepository = draftRepo,
+            mediaRepository = mediaRepo,
+            chapterRepository = chapterRepo,
+            playlistRepository = playlistRepo,
+            preferencesRepository = prefsRepo,
+            storageGateway = storage,
+            discoverTracklistsUseCase = DiscoverTracklistsUseCase(emptySet()),
+            releaseCatalogGateway = releaseCatalog,
+            detectAudioSilencesUseCase = DetectAudioSilencesUseCase(FakeStudioAudioSlicerGateway(emptyList())),
+            saveTimelineAsChaptersUseCase = SaveTimelineAsChaptersUseCase(
+                mediaRepo, chapterRepo, draftRepo, prefsRepo, storage
+            ),
+            albumSliceScheduler = FakeAlbumSliceScheduler(),
+            previewController = previewController,
+            playbackController = FakeStudioPlaybackController()
+        )
+        advanceUntilIdle()
+
+        viewModel.openDraft(1L)
+        advanceUntilIdle()
+
+        // Step 1: search lists summaries in 1 call
+        viewModel.onOpenMusicBrainzDialog()
+        viewModel.onSearchMusicBrainz()
+        advanceUntilIdle()
+        assertEquals(1, releaseCatalog.searchCalls)
+        assertEquals(2, viewModel.uiState.value.musicBrainzDialog.releases.size)
+
+        // Step 2a: selecting incomplete release keeps dialog open and preserves list
+        viewModel.onSelectMusicBrainzRelease(badRelease)
+        advanceUntilIdle()
+        assertTrue(viewModel.uiState.value.musicBrainzDialog.isVisible)
+        assertNull(viewModel.uiState.value.musicBrainzDialog.loadingReleaseId)
+        assertEquals(2, viewModel.uiState.value.musicBrainzDialog.releases.size)
+        assertTrue(viewModel.uiState.value.musicBrainzDialog.errorMessage!!.contains("durações completas"))
+        assertEquals(listOf("Existing"), viewModel.uiState.value.timeline.segments.map { it.title })
+
+        // Step 2b: selecting good release sets loadingReleaseId and blocks duplicate click
+        viewModel.onSelectMusicBrainzRelease(goodRelease)
+        advanceTimeBy(10L)
+        assertEquals("mbid-good", viewModel.uiState.value.musicBrainzDialog.loadingReleaseId)
+        assertTrue(viewModel.uiState.value.musicBrainzDialog.isBusy)
+        viewModel.onSelectMusicBrainzRelease(badRelease) // ignored while busy
+        assertEquals(listOf("mbid-incomplete", "mbid-good"), releaseCatalog.detailCalls)
+
+        pendingGoodDetail.complete(
+            AppResult.Success(
+                TracklistCandidate(
+                    providerLabel = "MusicBrainz: GB 1975 CD (2 faixas)",
+                    coverArtUrl = goodRelease.coverArtUrl,
+                    segments = listOf(
+                        TimeSegment("Shine On", 0L, 120_000L, SegmentSource.MUSICBRAINZ),
+                        TimeSegment("Welcome to the Machine", 120_000L, 240_000L, SegmentSource.MUSICBRAINZ)
+                    ),
+                    source = SegmentSource.MUSICBRAINZ,
+                    releaseId = "mbid-good"
+                )
+            )
+        )
+        advanceUntilIdle()
+
+        assertEquals(false, viewModel.uiState.value.musicBrainzDialog.isVisible)
+        assertEquals(listOf("Shine On", "Welcome to the Machine"), viewModel.uiState.value.timeline.segments.map { it.title })
+        assertEquals(goodRelease.coverArtUrl, viewModel.uiState.value.activeDraft?.coverArtPath)
+
+        previewController.release()
+    }
+
+    @Test
+    fun `MusicBrainz dialog surfaces Step 1 HTTP 503 diagnostic error and cancels in-flight fetch on dismiss`() = runTest {
+        val draft = SlicingDraft(
+            id = 1L,
+            sourceFilePath = "/tmp/album.m4a",
+            albumTitle = "Animals",
+            artistName = "Pink Floyd",
+            targetRelativePath = "",
+            segments = emptyList()
+        )
+        val draftRepo = FakeStudioDraftRepo(listOf(draft))
+        val mediaRepo = FakeStudioMediaRepo(emptyList())
+        val chapterRepo = FakeStudioChapterRepo()
+        val playlistRepo = FakeStudioPlaylistRepo()
+        val prefsRepo = InMemoryPreferencesRepository(
+            UserPreferences(onboardingCompleted = true, primaryRootUri = "content://tree/TuneVault")
+        )
+        val storage = FakeStudioStorageGateway(durationMs = 300_000L)
+        val previewDispatcher = StandardTestDispatcher(testScheduler)
+        val previewController = PreviewTransitionController(
+            playerFactory = { FakeLocalPreviewPlayer(durationMs = 300_000L) },
+            dispatcherProvider = object : DispatcherProvider {
+                override val main: CoroutineDispatcher = previewDispatcher
+                override val io: CoroutineDispatcher = previewDispatcher
+                override val default: CoroutineDispatcher = previewDispatcher
+                override val unconfined: CoroutineDispatcher = previewDispatcher
+            }
+        )
+        val pendingSearch = CompletableDeferred<AppResult<List<AlbumReleaseSummary>, DomainError>>()
+        val releaseCatalog = FakeReleaseCatalogGateway(
+            searchResultOverride = AppResult.Failure(
+                DomainError.Network("HTTP 503: sobrecarga global", httpCode = 503)
+            )
+        )
+        val viewModel = SlicingStudioViewModel(
+            slicingDraftRepository = draftRepo,
+            mediaRepository = mediaRepo,
+            chapterRepository = chapterRepo,
+            playlistRepository = playlistRepo,
+            preferencesRepository = prefsRepo,
+            storageGateway = storage,
+            discoverTracklistsUseCase = DiscoverTracklistsUseCase(emptySet()),
+            releaseCatalogGateway = releaseCatalog,
+            detectAudioSilencesUseCase = DetectAudioSilencesUseCase(FakeStudioAudioSlicerGateway(emptyList())),
+            saveTimelineAsChaptersUseCase = SaveTimelineAsChaptersUseCase(
+                mediaRepo, chapterRepo, draftRepo, prefsRepo, storage
+            ),
+            albumSliceScheduler = FakeAlbumSliceScheduler(),
+            previewController = previewController,
+            playbackController = FakeStudioPlaybackController()
+        )
+        advanceUntilIdle()
+        viewModel.openDraft(1L)
+        advanceUntilIdle()
+
+        viewModel.onOpenMusicBrainzDialog()
+        viewModel.onSearchMusicBrainz()
+        advanceUntilIdle()
+        assertTrue(viewModel.uiState.value.musicBrainzDialog.hasSearched)
+        assertEquals(false, viewModel.uiState.value.musicBrainzDialog.isLoading)
+        assertTrue(viewModel.uiState.value.musicBrainzDialog.errorMessage!!.contains("503"))
+
+        // Switch to deferred search and dismiss before completion
+        releaseCatalog.deferredSearch = pendingSearch
+        viewModel.onSearchMusicBrainz()
+        advanceTimeBy(10L)
+        viewModel.onDismissMusicBrainzDialog()
+        pendingSearch.complete(
+            AppResult.Success(listOf(AlbumReleaseSummary("mbid-stale", "Stale")))
+        )
+        advanceUntilIdle()
+        assertEquals(false, viewModel.uiState.value.musicBrainzDialog.isVisible)
+        assertTrue(viewModel.uiState.value.musicBrainzDialog.releases.isEmpty())
+
+        previewController.release()
+    }
+
     private fun fakeProvider(source: SegmentSource, candidate: TracklistCandidate) = object : TracklistProvider {
         override val sourceType: SegmentSource = source
         override suspend fun discover(query: TracklistQuery): AppResult<List<TracklistCandidate>, DomainError> =
             AppResult.Success(listOf(candidate))
+    }
+}
+
+private class FakeReleaseCatalogGateway(
+    private val releases: List<AlbumReleaseSummary> = emptyList(),
+    private val tracklistsById: Map<String, AppResult<TracklistCandidate, DomainError>> = emptyMap(),
+    private val deferredById: Map<String, CompletableDeferred<AppResult<TracklistCandidate, DomainError>>> = emptyMap(),
+    private val searchResultOverride: AppResult<List<AlbumReleaseSummary>, DomainError>? = null
+) : ReleaseCatalogGateway {
+    var searchCalls = 0
+    val detailCalls = mutableListOf<String>()
+    var deferredSearch: CompletableDeferred<AppResult<List<AlbumReleaseSummary>, DomainError>>? = null
+
+    override suspend fun searchReleases(
+        artist: String?,
+        album: String?
+    ): AppResult<List<AlbumReleaseSummary>, DomainError> {
+        searchCalls += 1
+        deferredSearch?.let { return it.await() }
+        return searchResultOverride ?: AppResult.Success(releases)
+    }
+
+    override suspend fun getReleaseTracklist(
+        releaseId: String
+    ): AppResult<TracklistCandidate, DomainError> {
+        detailCalls += releaseId
+        deferredById[releaseId]?.let { return it.await() }
+        return tracklistsById[releaseId]
+            ?: AppResult.Failure(DomainError.NotFound("Release not configured: $releaseId"))
     }
 }
 

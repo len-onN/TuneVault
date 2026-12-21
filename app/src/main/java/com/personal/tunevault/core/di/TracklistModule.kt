@@ -7,6 +7,7 @@ import com.personal.tunevault.data.tracklist.YoutubeCommentsTracklistProvider
 import com.personal.tunevault.data.tracklist.YoutubeMetadataTracklistProvider
 import com.personal.tunevault.domain.repository.ChapterRepository
 import com.personal.tunevault.domain.repository.MediaRepository
+import com.personal.tunevault.domain.service.ReleaseCatalogGateway
 import com.personal.tunevault.domain.service.TracklistProvider
 import com.personal.tunevault.domain.service.VideoExtractorGateway
 import com.personal.tunevault.domain.usecase.tracklist.DiscoverTracklistsUseCase
@@ -21,8 +22,10 @@ import dagger.multibindings.IntoSet
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.cio.CIO
 import io.ktor.client.plugins.HttpTimeout
+import io.ktor.client.plugins.UserAgent
 import io.ktor.client.plugins.contentnegotiation.ContentNegotiation
 import io.ktor.serialization.kotlinx.json.json
+import com.personal.tunevault.data.remote.musicbrainz.MusicBrainzApiClient
 import java.util.Optional
 import javax.inject.Singleton
 import kotlinx.serialization.json.Json
@@ -41,6 +44,9 @@ object TracklistNetworkModule {
     fun provideMusicBrainzHttpClient(json: Json): HttpClient = HttpClient(CIO) {
         expectSuccess = false
         followRedirects = true
+        install(UserAgent) {
+            agent = MusicBrainzApiClient.USER_AGENT
+        }
         install(ContentNegotiation) {
             json(json)
         }
@@ -73,6 +79,11 @@ abstract class TracklistBindingsModule {
     abstract fun bindMusicBrainzTracklistProvider(
         impl: MusicBrainzTracklistProvider
     ): TracklistProvider
+
+    @Binds
+    abstract fun bindReleaseCatalogGateway(
+        impl: MusicBrainzTracklistProvider
+    ): ReleaseCatalogGateway
 
     @Binds
     @IntoSet

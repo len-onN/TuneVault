@@ -25,6 +25,21 @@ data class TracklistCandidate(
     val mediaFormat: String? = null
 )
 
+/**
+ * Lightweight release summary returned in Step 1 of on-demand album discovery (RN-B03).
+ * Track durations are fetched only when the user selects a specific release (Step 2).
+ */
+data class AlbumReleaseSummary(
+    val releaseId: String,
+    val title: String,
+    val artistName: String? = null,
+    val releaseYear: String? = null,
+    val country: String? = null,
+    val mediaFormat: String? = null,
+    val trackCount: Int? = null,
+    val coverArtUrl: String? = null
+)
+
 data class VideoChapterInfo(
     val title: String,
     val startMs: Long,

@@ -6,6 +6,7 @@ import com.personal.tunevault.data.local.db.mapper.SliceSegmentsSerializer
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.HttpClientEngineBase
 import io.ktor.client.engine.HttpClientEngineConfig
+import io.ktor.client.plugins.UserAgent
 import io.ktor.client.plugins.contentnegotiation.ContentNegotiation
 import io.ktor.client.request.HttpRequestData
 import io.ktor.client.request.HttpResponseData
@@ -54,7 +55,7 @@ class MusicBrainzApiClientTest {
 
         assertEquals(1, capturedRequests.size)
         val req = capturedRequests.single()
-        assertEquals(MusicBrainzApiClient.USER_AGENT, req.headers[HttpHeaders.UserAgent])
+        assertEquals(listOf(MusicBrainzApiClient.USER_AGENT), req.headers.getAll(HttpHeaders.UserAgent))
         assertEquals("application/json", req.headers[HttpHeaders.Accept])
         assertEquals("json", req.url.parameters["fmt"])
         assertEquals("5", req.url.parameters["limit"])
@@ -62,7 +63,7 @@ class MusicBrainzApiClientTest {
             """artist:"Pink Floyd" AND release:"The Dark Side of the Moon"""",
             req.url.parameters["query"]
         )
-        assertTrue(req.url.encodedPath.endsWith("/ws/2/release/"))
+        assertEquals("/ws/2/release", req.url.encodedPath)
     }
 
     @Test
@@ -95,7 +96,7 @@ class MusicBrainzApiClientTest {
     }
 
     @Test
-    fun `rate limiter enforces minimum 1100ms interval between sequential and concurrent calls`() = runTest {
+    fun `rate limiter enforces minimum 1250ms interval between sequential and concurrent calls`() = runTest {
         var nowMs = 10_000L
         val recordedDelays = mutableListOf<Long>()
         val callTimestamps = mutableListOf<Long>()
@@ -120,21 +121,243 @@ class MusicBrainzApiClientTest {
         second.await()
         third.await()
 
-        assertEquals(listOf(1_100L, 1_100L), recordedDelays)
+        assertEquals(listOf(1_250L, 1_250L), recordedDelays)
         assertEquals(3, callTimestamps.size)
         assertTrue(callTimestamps[1] - callTimestamps[0] >= MusicBrainzApiClient.MIN_REQUEST_INTERVAL_MS)
         assertTrue(callTimestamps[2] - callTimestamps[1] >= MusicBrainzApiClient.MIN_REQUEST_INTERVAL_MS)
 
-        // Advance clock by 500ms after completion -> should wait only 600ms
+        // Advance clock by 500ms after completion -> should wait only 750ms
         nowMs += 500L
         api.searchReleases(artist = "Tool", album = null)
-        assertEquals(600L, recordedDelays.last())
+        assertEquals(750L, recordedDelays.last())
 
         // Advance clock by 1500ms after completion -> should wait 0ms (no delay recorded)
         val countBefore = recordedDelays.size
         nowMs += 1_500L
         api.searchReleases(artist = "Opeth", album = null)
         assertEquals(countBefore, recordedDelays.size)
+    }
+
+    @Test
+    fun `searchReleases retries on HTTP 503 with exponential backoff and succeeds`() = runTest {
+        var nowMs = 1_000L
+        var attempt = 0
+        val recordedDelays = mutableListOf<Long>()
+        val client = createHttpClient(followRedirects = true) {
+            attempt += 1
+            if (attempt <= 2) {
+                errorJsonResponse(
+                    status = HttpStatusCode.ServiceUnavailable,
+                    body = """{"error":"Service busy"}""",
+                    extraHeaders = arrayOf(MusicBrainzApiClient.HEADER_RATE_LIMIT_ZONE to "global")
+                )
+            } else {
+                jsonResponse(SEARCH_RELEASES_JSON)
+            }
+        }
+        val api = MusicBrainzApiClient(
+            httpClient = client,
+            clock = { nowMs },
+            delayFn = { ms ->
+                recordedDelays += ms
+                nowMs += ms
+            },
+            jitterFn = { 0L }
+        )
+
+        val result = api.searchReleases(artist = "Pink Floyd", album = "Animals")
+
+        assertTrue("Expected Success after retry but got $result", result is AppResult.Success)
+        assertEquals(3, attempt)
+        assertEquals(listOf(1_500L, 3_000L), recordedDelays)
+    }
+
+    @Test
+    fun `retry honors Retry-After header on HTTP 429 and enforces minimum spacing floor`() = runTest {
+        var nowMs = 1_000L
+        var attempt = 0
+        val recordedDelays = mutableListOf<Long>()
+        val client = createHttpClient(followRedirects = true) {
+            attempt += 1
+            when (attempt) {
+                1 -> errorJsonResponse(
+                    status = HttpStatusCode.TooManyRequests,
+                    body = """{"error":"Rate limit exceeded"}""",
+                    extraHeaders = arrayOf(
+                        HttpHeaders.RetryAfter to "4",
+                        MusicBrainzApiClient.HEADER_RATE_LIMIT_ZONE to "per-ip"
+                    )
+                )
+                2 -> errorJsonResponse(
+                    status = HttpStatusCode.ServiceUnavailable,
+                    body = """{"error":"Try again soon"}""",
+                    extraHeaders = arrayOf(HttpHeaders.RetryAfter to "0")
+                )
+                else -> jsonResponse(DARK_SIDE_RELEASE_DETAIL_JSON)
+            }
+        }
+        val api = MusicBrainzApiClient(
+            httpClient = client,
+            clock = { nowMs },
+            delayFn = { ms ->
+                recordedDelays += ms
+                nowMs += ms
+            },
+            jitterFn = { 250L }
+        )
+
+        val result = api.getReleaseDetails("f5093c06-23e3-404f-aeaa-40f72885ee3a")
+
+        assertTrue("Expected Success after Retry-After retries but got $result", result is AppResult.Success)
+        assertEquals(3, attempt)
+        assertEquals(listOf(4_000L, MusicBrainzApiClient.MIN_REQUEST_INTERVAL_MS), recordedDelays)
+    }
+
+    @Test
+    fun `computeRetryDelayMs parses HTTP-date Retry-After headers`() = runTest {
+        val nowMs = java.time.ZonedDateTime.parse(
+            "Mon, 21 Dec 2026 22:00:00 GMT",
+            java.time.format.DateTimeFormatter.RFC_1123_DATE_TIME
+        ).toInstant().toEpochMilli()
+        val client = createHttpClient(followRedirects = true) { jsonResponse(SEARCH_RELEASES_JSON) }
+        val api = MusicBrainzApiClient(client, clock = { nowMs }, delayFn = {}, jitterFn = { 0L })
+
+        val delay = api.computeRetryDelayMs("Mon, 21 Dec 2026 22:00:05 GMT", attempt = 1)
+        assertEquals(5_000L, delay)
+    }
+
+    @Test
+    fun `exhausted 503 retries return diagnostic message with JSON error and X-RateLimit-Zone`() = runTest {
+        var nowMs = 0L
+        var globalAttempts = 0
+        val recordedDelays = mutableListOf<Long>()
+        val globalClient = createHttpClient(followRedirects = true) {
+            globalAttempts += 1
+            errorJsonResponse(
+                status = HttpStatusCode.ServiceUnavailable,
+                body = """{"error":"Global server overload, please try again"}""",
+                extraHeaders = arrayOf(MusicBrainzApiClient.HEADER_RATE_LIMIT_ZONE to "global")
+            )
+        }
+        val globalApi = MusicBrainzApiClient(
+            httpClient = globalClient,
+            clock = { nowMs },
+            delayFn = { ms ->
+                recordedDelays += ms
+                nowMs += ms
+            },
+            jitterFn = { 0L }
+        )
+
+        val globalErr = globalApi.searchReleases(artist = "Artist", album = "Album")
+        assertTrue(globalErr is AppResult.Failure)
+        val globalNet = (globalErr as AppResult.Failure).error as DomainError.Network
+        assertEquals(503, globalNet.httpCode)
+        assertEquals(MusicBrainzApiClient.MAX_ATTEMPTS, globalAttempts)
+        assertEquals(listOf(1_500L, 3_000L, 6_000L), recordedDelays)
+        assertTrue(globalNet.message.contains("503"))
+        assertTrue(globalNet.message.contains("4 tentativas"))
+        assertTrue(globalNet.message.contains("global"))
+        assertTrue(globalNet.message.contains("Global server overload"))
+
+        var ipAttempts = 0
+        val ipClient = createHttpClient(followRedirects = true) {
+            ipAttempts += 1
+            errorJsonResponse(
+                status = HttpStatusCode.ServiceUnavailable,
+                body = """{"error":"Your requests are exceeding the allowable rate limit."}""",
+                extraHeaders = arrayOf(MusicBrainzApiClient.HEADER_RATE_LIMIT_ZONE to "per-ip")
+            )
+        }
+        val ipApi = MusicBrainzApiClient(
+            httpClient = ipClient,
+            clock = { nowMs },
+            delayFn = { ms -> nowMs += ms },
+            jitterFn = { 0L }
+        )
+
+        val ipErr = ipApi.searchReleases(artist = "Artist", album = "Other")
+        assertTrue(ipErr is AppResult.Failure)
+        val ipNet = (ipErr as AppResult.Failure).error as DomainError.Network
+        assertEquals(MusicBrainzApiClient.MAX_ATTEMPTS, ipAttempts)
+        assertTrue(ipNet.message.contains("per-ip"))
+        assertTrue(ipNet.message.contains("CGNAT"))
+        assertTrue(ipNet.message.contains("allowable rate limit"))
+    }
+
+    @Test
+    fun `in-memory TTL cache avoids duplicate calls, expires after TTL, and never caches failures`() = runTest {
+        var nowMs = 1_000L
+        var networkCalls = 0
+        var failNext = false
+        val delays = mutableListOf<Long>()
+        val client = createHttpClient(followRedirects = true) { request ->
+            networkCalls += 1
+            if (failNext) {
+                failNext = false
+                emptyResponse(HttpStatusCode.ServiceUnavailable)
+            } else if (request.url.encodedPath == "/ws/2/release") {
+                jsonResponse(SEARCH_RELEASES_JSON)
+            } else {
+                jsonResponse(DARK_SIDE_RELEASE_DETAIL_JSON)
+            }
+        }
+        val api = MusicBrainzApiClient(
+            httpClient = client,
+            clock = { nowMs },
+            delayFn = { ms ->
+                delays += ms
+                nowMs += ms
+            },
+            jitterFn = { 0L },
+            cacheTtlMs = 10L * 60L * 1_000L
+        )
+
+        // First search hits network
+        assertTrue(api.searchReleases("Pink Floyd", "Dark Side") is AppResult.Success)
+        assertEquals(1, networkCalls)
+
+        // Second search with different case/spacing hits cache immediately (no network, no delay)
+        assertTrue(api.searchReleases("  pink floyd ", "dark  side") is AppResult.Success)
+        assertEquals(1, networkCalls)
+        assertTrue(delays.isEmpty())
+
+        // Release detail cache hit (case-insensitive MBID)
+        assertTrue(api.getReleaseDetails("f5093c06-23e3-404f-aeaa-40f72885ee3a") is AppResult.Success)
+        assertEquals(2, networkCalls)
+        assertTrue(api.getReleaseDetails("F5093C06-23E3-404F-AEAA-40F72885EE3A") is AppResult.Success)
+        assertEquals(2, networkCalls)
+
+        // Advance clock by TTL (10 minutes) -> cache expired, hits network again
+        nowMs += MusicBrainzApiClient.CACHE_TTL_MS
+        assertTrue(api.searchReleases("Pink Floyd", "Dark Side") is AppResult.Success)
+        assertEquals(3, networkCalls)
+        assertTrue(api.getReleaseDetails("f5093c06-23e3-404f-aeaa-40f72885ee3a") is AppResult.Success)
+        assertEquals(4, networkCalls)
+
+        // Failures are never cached (exhausted 503 followed by success)
+        val failClient = createHttpClient(followRedirects = true) {
+            networkCalls += 1
+            if (failNext) {
+                emptyResponse(HttpStatusCode.ServiceUnavailable)
+            } else {
+                jsonResponse(SEARCH_RELEASES_JSON)
+            }
+        }
+        val failApi = MusicBrainzApiClient(
+            httpClient = failClient,
+            clock = { nowMs },
+            delayFn = { ms -> nowMs += ms },
+            jitterFn = { 0L }
+        )
+        failNext = true
+        val callsBeforeFail = networkCalls
+        assertTrue(failApi.searchReleases("Tool", "Lateralus") is AppResult.Failure)
+        assertEquals(callsBeforeFail + MusicBrainzApiClient.MAX_ATTEMPTS, networkCalls)
+
+        failNext = false
+        assertTrue(failApi.searchReleases("Tool", "Lateralus") is AppResult.Success)
+        assertEquals(callsBeforeFail + MusicBrainzApiClient.MAX_ATTEMPTS + 1, networkCalls)
     }
 
     @Test
@@ -223,13 +446,17 @@ class MusicBrainzApiClientTest {
         assertTrue(badMbid is AppResult.Failure)
         assertTrue((badMbid as AppResult.Failure).error is DomainError.InvalidInput)
 
+        var requests404 = 0
+
         val client404 = createHttpClient(followRedirects = true) {
+            requests404 += 1
             emptyResponse(HttpStatusCode.NotFound)
         }
         val api404 = MusicBrainzApiClient(client404, clock = { 0L }, delayFn = {})
         val err404 = api404.getReleaseDetails("00000000-0000-0000-0000-000000000000")
         assertTrue(err404 is AppResult.Failure)
         assertTrue((err404 as AppResult.Failure).error is DomainError.NotFound)
+        assertEquals(1, requests404)
 
         val clientIo = createHttpClient(followRedirects = true) {
             throw IOException("Network unreachable")
@@ -267,10 +494,29 @@ class MusicBrainzApiClientTest {
     ): HttpClient = HttpClient(FakeHttpClientEngine(handler)) {
         expectSuccess = false
         this.followRedirects = followRedirects
+        install(UserAgent) {
+            agent = MusicBrainzApiClient.USER_AGENT
+        }
         install(ContentNegotiation) {
             json(SliceSegmentsSerializer.defaultJson)
         }
     }
+
+    private fun errorJsonResponse(
+        status: HttpStatusCode,
+        body: String,
+        extraHeaders: Array<Pair<String, String>> = emptyArray()
+    ): HttpResponseData = HttpResponseData(
+        statusCode = status,
+        requestTime = GMTDate(),
+        headers = headersOf(
+            HttpHeaders.ContentType to listOf(ContentType.Application.Json.toString()),
+            *extraHeaders.map { (k, v) -> k to listOf(v) }.toTypedArray()
+        ),
+        version = HttpProtocolVersion.HTTP_1_1,
+        body = ByteReadChannel(body),
+        callContext = Dispatchers.Unconfined + Job()
+    )
 
     private fun jsonResponse(body: String): HttpResponseData = HttpResponseData(
         statusCode = HttpStatusCode.OK,

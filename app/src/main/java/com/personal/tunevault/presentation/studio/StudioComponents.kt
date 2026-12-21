@@ -68,6 +68,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -83,6 +84,7 @@ import com.personal.tunevault.core.designsystem.BannerTone
 import com.personal.tunevault.core.designsystem.TuneVaultBadgePill
 import com.personal.tunevault.core.designsystem.TuneVaultSpacing
 import com.personal.tunevault.core.designsystem.TuneVaultStatusBanner
+import com.personal.tunevault.domain.model.AlbumReleaseSummary
 import com.personal.tunevault.domain.model.AudioFormat
 import com.personal.tunevault.domain.model.MediaItem
 import com.personal.tunevault.domain.model.MediaType
@@ -588,7 +590,7 @@ fun MusicBrainzImporterDialog(
     onQueryChanged: (artist: String, album: String) -> Unit,
     onOptionsChanged: (applyCover: Boolean, updateMetadata: Boolean) -> Unit,
     onSearch: () -> Unit,
-    onSelectCandidate: (TracklistCandidate) -> Unit,
+    onSelectRelease: (AlbumReleaseSummary) -> Unit,
     onDismiss: () -> Unit
 ) {
     AlertDialog(
@@ -606,6 +608,7 @@ fun MusicBrainzImporterDialog(
                     onValueChange = { onQueryChanged(it, state.albumQuery) },
                     label = { Text("Artista") },
                     singleLine = true,
+                    enabled = !state.isBusy,
                     modifier = Modifier.fillMaxWidth()
                 )
                 OutlinedTextField(
@@ -613,8 +616,9 @@ fun MusicBrainzImporterDialog(
                     onValueChange = { onQueryChanged(state.artistQuery, it) },
                     label = { Text("Álbum") },
                     singleLine = true,
+                    enabled = !state.isBusy,
                     keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                    keyboardActions = KeyboardActions(onSearch = { onSearch() }),
+                    keyboardActions = KeyboardActions(onSearch = { if (!state.isBusy) onSearch() }),
                     modifier = Modifier.fillMaxWidth()
                 )
                 Row(
@@ -651,7 +655,7 @@ fun MusicBrainzImporterDialog(
                 }
                 Button(
                     onClick = onSearch,
-                    enabled = !state.isLoading,
+                    enabled = !state.isBusy,
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     if (state.isLoading) {
@@ -673,29 +677,41 @@ fun MusicBrainzImporterDialog(
                     TuneVaultStatusBanner(message = err, tone = BannerTone.ERROR)
                 }
 
-                if (state.hasSearched && state.candidates.isEmpty() && !state.isLoading && state.errorMessage == null) {
+                if (state.hasSearched && state.releases.isEmpty() && !state.isLoading && state.errorMessage == null) {
                     Text(
-                        text = "Nenhuma edição oficial com durações completas foi encontrada.",
+                        text = "Nenhuma edição oficial encontrada para esta busca.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
 
-                if (state.candidates.isNotEmpty()) {
+                if (state.releases.isNotEmpty()) {
+                    Text(
+                        text = if (state.loadingReleaseId != null) {
+                            "Carregando faixas e durações da edição selecionada..."
+                        } else {
+                            "Toque na edição desejada para carregar as faixas:"
+                        },
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
                     LazyColumn(
                         modifier = Modifier
                             .fillMaxWidth()
                             .heightIn(max = 220.dp),
                         verticalArrangement = Arrangement.spacedBy(TuneVaultSpacing.Small)
                     ) {
-                        items(state.candidates) { candidate ->
+                        items(state.releases, key = { it.releaseId }) { release ->
+                            val isItemLoading = state.loadingReleaseId == release.releaseId
+                            val isAnotherLoading = state.loadingReleaseId != null && !isItemLoading
                             Surface(
                                 shape = RoundedCornerShape(12.dp),
                                 color = MaterialTheme.colorScheme.surfaceContainerHigh,
                                 modifier = Modifier
                                     .fillMaxWidth()
+                                    .alpha(if (isAnotherLoading) 0.55f else 1f)
                                     .clip(RoundedCornerShape(12.dp))
-                                    .clickable { onSelectCandidate(candidate) }
+                                    .clickable(enabled = !state.isBusy) { onSelectRelease(release) }
                             ) {
                                 Row(
                                     modifier = Modifier.padding(TuneVaultSpacing.Small),
@@ -703,8 +719,8 @@ fun MusicBrainzImporterDialog(
                                     horizontalArrangement = Arrangement.spacedBy(TuneVaultSpacing.Small)
                                 ) {
                                     RemoteThumbnailImage(
-                                        imageUrl = candidate.coverArtUrl,
-                                        contentDescription = candidate.providerLabel,
+                                        imageUrl = release.coverArtUrl,
+                                        contentDescription = release.title,
                                         isVideoFallback = false,
                                         modifier = Modifier
                                             .size(56.dp)
@@ -712,25 +728,46 @@ fun MusicBrainzImporterDialog(
                                     )
                                     Column(modifier = Modifier.weight(1f)) {
                                         Text(
-                                            text = candidate.providerLabel,
+                                            text = release.title,
                                             style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
                                             maxLines = 2,
                                             overflow = TextOverflow.Ellipsis
                                         )
-                                        val totalMs = candidate.segments.lastOrNull()?.endMs ?: 0L
+                                        release.artistName?.takeIf { it.isNotBlank() }?.let { artist ->
+                                            Text(
+                                                text = artist,
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.primary,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+                                        val tracksLabel = release.trackCount?.let { count ->
+                                            if (count == 1) "1 faixa" else "$count faixas"
+                                        }
                                         val details = listOfNotNull(
-                                            candidate.releaseYear,
-                                            candidate.country,
-                                            candidate.mediaFormat,
-                                            if (totalMs > 0L) TimeFormatters.formatDisplay(totalMs) else null
+                                            release.releaseYear,
+                                            release.country,
+                                            release.mediaFormat,
+                                            tracksLabel
                                         ).joinToString(" • ")
                                         if (details.isNotEmpty()) {
                                             Text(
                                                 text = details,
                                                 style = MaterialTheme.typography.labelSmall,
-                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
                                             )
                                         }
+                                    }
+                                    if (isItemLoading) {
+                                        CircularProgressIndicator(
+                                            modifier = Modifier
+                                                .padding(horizontal = 4.dp)
+                                                .size(20.dp),
+                                            strokeWidth = 2.dp
+                                        )
                                     }
                                 }
                             }

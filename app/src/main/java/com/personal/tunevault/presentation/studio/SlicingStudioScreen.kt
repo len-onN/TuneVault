@@ -80,6 +80,7 @@ import com.personal.tunevault.core.designsystem.TuneVaultSectionCard
 import com.personal.tunevault.core.designsystem.TuneVaultSpacing
 import com.personal.tunevault.core.designsystem.TuneVaultStatusBanner
 import com.personal.tunevault.core.designsystem.rememberAdaptivePaneTier
+import com.personal.tunevault.domain.model.AlbumReleaseSummary
 import com.personal.tunevault.domain.model.MediaItem
 import com.personal.tunevault.domain.model.MediaType
 import com.personal.tunevault.domain.model.SlicingDraft
@@ -168,7 +169,7 @@ fun SlicingStudioRoute(
         onMusicBrainzQueryChanged = viewModel::onMusicBrainzQueryChanged,
         onMusicBrainzOptionsChanged = viewModel::onMusicBrainzOptionsChanged,
         onSearchMusicBrainz = viewModel::onSearchMusicBrainz,
-        onSelectMusicBrainzCandidate = viewModel::onSelectMusicBrainzCandidate,
+        onSelectMusicBrainzRelease = viewModel::onSelectMusicBrainzRelease,
         onOpenPasteDialog = viewModel::onOpenPasteDialog,
         onDismissPasteDialog = viewModel::onDismissPasteDialog,
         onPasteTextChanged = viewModel::onPasteTextChanged,
@@ -233,7 +234,7 @@ fun SlicingStudioScreen(
     onMusicBrainzQueryChanged: (String, String) -> Unit,
     onMusicBrainzOptionsChanged: (Boolean, Boolean) -> Unit,
     onSearchMusicBrainz: () -> Unit,
-    onSelectMusicBrainzCandidate: (com.personal.tunevault.domain.model.TracklistCandidate) -> Unit,
+    onSelectMusicBrainzRelease: (AlbumReleaseSummary) -> Unit,
     onOpenPasteDialog: () -> Unit,
     onDismissPasteDialog: () -> Unit,
     onPasteTextChanged: (String) -> Unit,
@@ -382,7 +383,7 @@ fun SlicingStudioScreen(
             onQueryChanged = onMusicBrainzQueryChanged,
             onOptionsChanged = onMusicBrainzOptionsChanged,
             onSearch = onSearchMusicBrainz,
-            onSelectCandidate = onSelectMusicBrainzCandidate,
+            onSelectRelease = onSelectMusicBrainzRelease,
             onDismiss = onDismissMusicBrainzDialog
         )
     }

@@ -1,5 +1,6 @@
 package com.personal.tunevault.presentation.studio
 
+import com.personal.tunevault.domain.model.AlbumReleaseSummary
 import com.personal.tunevault.domain.model.AudioFormat
 import com.personal.tunevault.domain.model.MediaItem
 import com.personal.tunevault.domain.model.Playlist
@@ -20,12 +21,16 @@ data class MusicBrainzDialogState(
     val artistQuery: String = "",
     val albumQuery: String = "",
     val isLoading: Boolean = false,
-    val candidates: List<TracklistCandidate> = emptyList(),
+    val releases: List<AlbumReleaseSummary> = emptyList(),
+    val loadingReleaseId: String? = null,
     val hasSearched: Boolean = false,
     val applyOfficialCover: Boolean = true,
     val updateAlbumMetadata: Boolean = true,
     val errorMessage: String? = null
-)
+) {
+    val isBusy: Boolean
+        get() = isLoading || loadingReleaseId != null
+}
 
 data class CommentsDialogState(
     val isVisible: Boolean = false,

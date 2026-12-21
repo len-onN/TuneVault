@@ -4,6 +4,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.personal.tunevault.core.common.AppResult
 import com.personal.tunevault.core.common.TimeFormatters
+import com.personal.tunevault.domain.model.AlbumReleaseSummary
 import com.personal.tunevault.domain.model.AudioFormat
 import com.personal.tunevault.domain.model.MediaItem
 import com.personal.tunevault.domain.model.SegmentSource
@@ -22,6 +23,7 @@ import com.personal.tunevault.domain.service.AlbumSliceScheduler
 import com.personal.tunevault.domain.service.AlbumSliceWorkState
 import com.personal.tunevault.domain.service.EnqueueAlbumSliceParams
 import com.personal.tunevault.domain.service.PlaybackController
+import com.personal.tunevault.domain.service.ReleaseCatalogGateway
 import com.personal.tunevault.domain.service.StorageGateway
 import com.personal.tunevault.domain.usecase.slice.DetectAudioSilencesUseCase
 import com.personal.tunevault.domain.usecase.slice.SaveTimelineAsChaptersSpec
@@ -52,6 +54,7 @@ class SlicingStudioViewModel @Inject constructor(
     private val preferencesRepository: PreferencesRepository,
     private val storageGateway: StorageGateway,
     private val discoverTracklistsUseCase: DiscoverTracklistsUseCase,
+    private val releaseCatalogGateway: ReleaseCatalogGateway,
     private val detectAudioSilencesUseCase: DetectAudioSilencesUseCase,
     private val saveTimelineAsChaptersUseCase: SaveTimelineAsChaptersUseCase,
     private val albumSliceScheduler: AlbumSliceScheduler,
@@ -66,6 +69,7 @@ class SlicingStudioViewModel @Inject constructor(
     private val detectedSilencesCache = mutableMapOf<String, List<LongRange>>()
 
     private var autoSaveJob: Job? = null
+    private var musicBrainzJob: Job? = null
     private var sliceWorkObserverJob: Job? = null
     private var observedSliceSawRunning = false
     private var sliceEnqueuedInCurrentEditor = false
@@ -242,6 +246,7 @@ class SlicingStudioViewModel @Inject constructor(
     fun closeActiveDraft() {
         viewModelScope.launch {
             flushDraftNow()
+            musicBrainzJob?.cancel()
             previewController.pause()
             sliceWorkObserverJob?.cancel()
             sliceEnqueuedInCurrentEditor = false
@@ -875,6 +880,8 @@ class SlicingStudioViewModel @Inject constructor(
     }
 
     fun onDismissMusicBrainzDialog() {
+        musicBrainzJob?.cancel()
+        musicBrainzJob = null
         _uiState.update { it.copy(musicBrainzDialog = MusicBrainzDialogState(isVisible = false)) }
     }
 
@@ -902,9 +909,10 @@ class SlicingStudioViewModel @Inject constructor(
     }
 
     fun onSearchMusicBrainz() {
-        val state = _uiState.value
-        val dialog = state.musicBrainzDialog
-        if (dialog.artistQuery.isBlank() && dialog.albumQuery.isBlank()) {
+        val dialog = _uiState.value.musicBrainzDialog
+        val artist = dialog.artistQuery.trim().takeIf { it.isNotEmpty() }
+        val album = dialog.albumQuery.trim().takeIf { it.isNotEmpty() }
+        if (artist == null && album == null) {
             _uiState.update {
                 it.copy(
                     musicBrainzDialog = dialog.copy(
@@ -915,28 +923,27 @@ class SlicingStudioViewModel @Inject constructor(
             return
         }
 
-        viewModelScope.launch {
+        musicBrainzJob?.cancel()
+        musicBrainzJob = viewModelScope.launch {
             _uiState.update {
                 it.copy(
                     musicBrainzDialog = it.musicBrainzDialog.copy(
                         isLoading = true,
+                        loadingReleaseId = null,
                         errorMessage = null
                     )
                 )
             }
-            val query = TracklistQuery(
-                artistQuery = dialog.artistQuery.trim().takeIf { it.isNotEmpty() },
-                albumQuery = dialog.albumQuery.trim().takeIf { it.isNotEmpty() },
-                totalDurationMs = state.effectiveDurationMs.takeIf { it > 0L }
-            )
-            when (val result = discoverTracklistsUseCase(SegmentSource.MUSICBRAINZ, query)) {
+            when (val result = releaseCatalogGateway.searchReleases(artist = artist, album = album)) {
                 is AppResult.Success -> {
                     _uiState.update {
                         it.copy(
                             musicBrainzDialog = it.musicBrainzDialog.copy(
                                 isLoading = false,
                                 hasSearched = true,
-                                candidates = result.data
+                                releases = result.data,
+                                loadingReleaseId = null,
+                                errorMessage = null
                             )
                         )
                     }
@@ -947,6 +954,7 @@ class SlicingStudioViewModel @Inject constructor(
                             musicBrainzDialog = it.musicBrainzDialog.copy(
                                 isLoading = false,
                                 hasSearched = true,
+                                loadingReleaseId = null,
                                 errorMessage = result.error.message
                             )
                         )
@@ -956,32 +964,68 @@ class SlicingStudioViewModel @Inject constructor(
         }
     }
 
-    fun onSelectMusicBrainzCandidate(candidate: TracklistCandidate) {
-        val dialog = _uiState.value.musicBrainzDialog
-        val draft = _uiState.value.activeDraft
-        if (draft != null) {
-            val updatedDraft = draft.copy(
-                coverArtPath = if (dialog.applyOfficialCover && !candidate.coverArtUrl.isNullOrBlank()) {
-                    candidate.coverArtUrl
-                } else {
-                    draft.coverArtPath
-                },
-                artistName = if (dialog.updateAlbumMetadata && dialog.artistQuery.isNotBlank()) {
-                    dialog.artistQuery.trim()
-                } else {
-                    draft.artistName
-                },
-                albumTitle = if (dialog.updateAlbumMetadata && dialog.albumQuery.isNotBlank()) {
-                    dialog.albumQuery.trim()
-                } else {
-                    draft.albumTitle
-                },
-                updatedAtEpochMs = System.currentTimeMillis()
-            )
-            _uiState.update { it.copy(activeDraft = updatedDraft) }
+    fun onSelectMusicBrainzRelease(release: AlbumReleaseSummary) {
+        val currentDialog = _uiState.value.musicBrainzDialog
+        if (currentDialog.isBusy) return
+
+        musicBrainzJob?.cancel()
+        musicBrainzJob = viewModelScope.launch {
+            _uiState.update {
+                it.copy(
+                    musicBrainzDialog = it.musicBrainzDialog.copy(
+                        loadingReleaseId = release.releaseId,
+                        errorMessage = null
+                    )
+                )
+            }
+
+            when (val result = releaseCatalogGateway.getReleaseTracklist(release.releaseId)) {
+                is AppResult.Success -> {
+                    val candidate = result.data
+                    val dialog = _uiState.value.musicBrainzDialog
+                    val draft = _uiState.value.activeDraft
+                    if (draft != null) {
+                        val resolvedCover = candidate.coverArtUrl ?: release.coverArtUrl
+                        val resolvedArtist = dialog.artistQuery.trim().takeIf { it.isNotEmpty() }
+                            ?: release.artistName?.trim()?.takeIf { it.isNotEmpty() }
+                        val resolvedAlbum = dialog.albumQuery.trim().takeIf { it.isNotEmpty() }
+                            ?: release.title.trim().takeIf { it.isNotEmpty() }
+
+                        val updatedDraft = draft.copy(
+                            coverArtPath = if (dialog.applyOfficialCover && !resolvedCover.isNullOrBlank()) {
+                                resolvedCover
+                            } else {
+                                draft.coverArtPath
+                            },
+                            artistName = if (dialog.updateAlbumMetadata && resolvedArtist != null) {
+                                resolvedArtist
+                            } else {
+                                draft.artistName
+                            },
+                            albumTitle = if (dialog.updateAlbumMetadata && resolvedAlbum != null) {
+                                resolvedAlbum
+                            } else {
+                                draft.albumTitle
+                            },
+                            updatedAtEpochMs = System.currentTimeMillis()
+                        )
+                        _uiState.update { it.copy(activeDraft = updatedDraft) }
+                    }
+                    _uiState.update { it.copy(musicBrainzDialog = MusicBrainzDialogState(isVisible = false)) }
+                    applyCandidate(candidate)
+                }
+                is AppResult.Failure -> {
+                    _uiState.update {
+                        it.copy(
+                            musicBrainzDialog = it.musicBrainzDialog.copy(
+                                loadingReleaseId = null,
+                                errorMessage = result.error.message
+                            )
+                        )
+                    }
+                }
+            }
         }
-        _uiState.update { it.copy(musicBrainzDialog = MusicBrainzDialogState(isVisible = false)) }
-        applyCandidate(candidate)
     }
 
     fun onOpenPasteDialog() {
@@ -1296,6 +1340,7 @@ class SlicingStudioViewModel @Inject constructor(
 
     override fun onCleared() {
         autoSaveJob?.cancel()
+        musicBrainzJob?.cancel()
         sliceWorkObserverJob?.cancel()
         previewController.release()
         super.onCleared()
