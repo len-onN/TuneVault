@@ -1,0 +1,62 @@
+package com.personal.tunevault.data.repository
+
+import com.personal.tunevault.data.local.db.dao.DownloadTaskDao
+import com.personal.tunevault.data.local.db.entity.DownloadTaskEntity
+import com.personal.tunevault.data.local.db.mapper.toDomain
+import com.personal.tunevault.data.local.db.mapper.toEntity
+import com.personal.tunevault.domain.model.DownloadStatus
+import com.personal.tunevault.domain.model.DownloadTask
+import com.personal.tunevault.domain.repository.DownloadTaskRepository
+import javax.inject.Inject
+import javax.inject.Singleton
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.map
+
+@Singleton
+class DownloadTaskRepositoryImpl @Inject constructor(
+    private val downloadTaskDao: DownloadTaskDao
+) : DownloadTaskRepository {
+
+    override fun observeTasks(): Flow<List<DownloadTask>> =
+        downloadTaskDao.observeTasks().map { rows -> rows.map(DownloadTaskEntity::toDomain) }
+
+    override fun observeTaskById(taskId: String): Flow<DownloadTask?> =
+        downloadTaskDao.observeTaskById(taskId).map { it?.toDomain() }
+
+    override suspend fun getTaskById(taskId: String): DownloadTask? =
+        downloadTaskDao.getTaskById(taskId)?.toDomain()
+
+    override suspend fun upsertTask(task: DownloadTask) {
+        downloadTaskDao.upsertTask(task.toEntity())
+    }
+
+    override suspend fun updateProgress(
+        taskId: String,
+        status: DownloadStatus,
+        progressPercent: Int,
+        errorMessage: String?
+    ) {
+        downloadTaskDao.updateProgress(
+            taskId = taskId,
+            status = status.name,
+            progressPercent = progressPercent.coerceIn(0, 100),
+            errorMessage = errorMessage
+        )
+    }
+
+    override suspend fun updateCompleted(taskId: String, rawTempFilePath: String?) {
+        downloadTaskDao.updateCompleted(
+            taskId = taskId,
+            status = DownloadStatus.COMPLETED.name,
+            rawTempFilePath = rawTempFilePath
+        )
+    }
+
+    override suspend fun deleteTask(taskId: String) {
+        downloadTaskDao.deleteTask(taskId)
+    }
+
+    override suspend fun clearCompletedTasks() {
+        downloadTaskDao.deleteByStatus(DownloadStatus.COMPLETED.name)
+    }
+}

@@ -1,0 +1,151 @@
+# 03 — Decisões Técnicas Críticas (ADRs — Architecture Decision Records)
+
+> **Propósito deste documento:** Resolver antecipadamente os desafios técnicos mais delicados do projeto (Android 13–16, binários nativos 16 KB, SAF + *Auto-Healing* rápido, MusicBrainz rate-limit, preview de transição sem corte prévio e FFmpeg lossless). Modelos executores (`Helium` / `Neon`) **devem seguir estas decisões à risca**, sem reinventar soluções alternativas.
+
+---
+
+## ADR-01: Stack Gradle, Fork Ativo do `youtubedl-android` e Binários 16 KB (Android 13–16)
+
+### Contexto
+O repositório antigo `com.github.yausername:youtubedl-android` foi descontinuado e falha em versões recentes do Android (14, 15 e 16). Além disso, o Android 15 e o Android 16 exigem alinhamento de páginas de memória de 16 KB para bibliotecas nativas e nossos dispositivos-alvo (Samsung M52, Redmi Pad 11" e smartphones modernos Android 16) são todos `arm64-v8a`.
+
+### Decisão Obrigatória
+1. **Dependência Correta (Maven Central):** Utilizar o fork mantido ativamente pela comunidade (*Seal* / `junkfood02`):
+   * `io.github.junkfood02.youtubedl-android:library:<latest-0.17.x+>`
+   * `io.github.junkfood02.youtubedl-android:ffmpeg:<latest-0.17.x+>`
+   * *(Opcional)* `io.github.junkfood02.youtubedl-android:aria2c:<latest-0.17.x+>` para conexões paralelas rápidas.
+2. **Filtro de ABI e Empacotamento JNI no `app/build.gradle.kts`:**
+   * Configurar `ndk { abiFilters += listOf("arm64-v8a") }` no `defaultConfig` (reduz o APK em ~65% eliminando `x86`, `x86_64` e `armeabi-v7a` desnecessários).
+   * **Regra Crítica de Inicialização:** O `youtubedl-android` empacota Python + `yt-dlp` + `FFmpeg` como arquivos `.zip.so` dentro de `jniLibs` que precisam ser extraídos no disco na primeira execução. Portanto, **é obrigatório** configurar no `build.gradle.kts`:
+     ```kotlin
+     packaging {
+         jniLibs {
+             useLegacyPackaging = true
+         }
+     }
+     ```
+   * Sem `useLegacyPackaging = true`, `YoutubeDL.getInstance().init(context)` lança falha de inicialização em runtime!
+3. **Auto-Update do Extrator:** Expor no `VideoExtractorGateway` a chamada `YoutubeDL.getInstance().updateYoutubeDL(context, YoutubeDL.UpdateChannel.STABLE)` executada em `Dispatchers.IO`.
+
+---
+
+## ADR-02: Armazenamento SAF Público + *Fast Content Hash* (128 KB via `FileChannel`) e *Auto-Healing*
+
+### Contexto
+No Android 13, 15 e 16, a pasta interna `Android/data/<package>` é inacessível aos gerenciadores de arquivos nativos (Samsung *Meus Arquivos* / Xiaomi *Gerenciador de Arquivos*). Ao mesmo tempo, ler centenas de megabytes via `InputStream` comum do SAF para calcular hash completo travaria a varredura de biblioteca.
+
+### Decisão Obrigatória
+1. **Pasta Pública via SAF (`ACTION_OPEN_DOCUMENT_TREE`):**
+   * O usuário seleciona uma pasta pública (ex: `Music/TuneVault`) e o app persiste a permissão com:
+     `contentResolver.takePersistableUriPermission(treeUri, Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION)`.
+   * Subpastas são criadas e navegadas como diretórios reais via `DocumentFile.fromTreeUri(...)`.
+2. **Algoritmo de *Fast Content Hash* em `O(1)` (`1–2 ms` até em vídeos de 2 GB):**
+   * **Nunca** ler o arquivo inteiro nem usar `InputStream.skip()` em arquivos grandes no SAF.
+   * Abrir `contentResolver.openFileDescriptor(documentUri, "r")` e usar `FileInputStream(pfd.fileDescriptor).channel` (`java.nio.channels.FileChannel`):
+     * Se `fileSize <= 131_072` (128 KB): calcular `SHA-256` de todos os bytes.
+     * Se `fileSize > 131_072`:
+       1. Ler os primeiros `65_536` bytes (`position(0)`);
+       2. Alimentar o `MessageDigest` com os 8 bytes do `fileSize` (big-endian);
+       3. Fazer *seek* direto no kernel `channel.position(fileSize - 65_536)` e ler os últimos `65_536` bytes;
+       4. Retornar string hexadecimal minúscula (`64 chars`).
+3. **Algoritmo de Reconciliação (*Auto-Healing*) em 4 Etapas:**
+   * **Passo 1 (Varredura):** Percorrer recursivamente todas as raízes `monitored_roots`, coletando `(documentUri, relativePath, fileName, fileSizeBytes)` para extensões suportadas (`mp3, m4a, aac, opus, ogg, flac, wav, mp4, mkv, webm`).
+   * **Passo 2 (Fast-Path Inalterados):** Se `documentUri` já consta em `media_items` com o mesmo `fileSizeBytes` e `isMissing == false` → manter como está sem recalcular hash.
+   * **Passo 3 (Detecção de Movidos/Ausentes):** Registros do banco cujos `documentUri` não apareceram no Passo 1 entram no conjunto `missingCandidates` (agrupados em memória por `Pair(fileSizeBytes, partialHashHex)`).
+   * **Passo 4 (Match & Heal vs. Novo Import):** Para cada arquivo desconhecido encontrado no Passo 1:
+     * Calcular `(fileSizeBytes, partialHashHex)`.
+     * Se houver correspondência em `missingCandidates`: executar `UPDATE` atualizando `documentUri`, `relativePath`, `fileName` e `isMissing = false` **mantendo o mesmo `id` primário** (isso preserva automaticamente todas as `playlist_entries` e `media_chapters`!).
+     * Se não houver correspondência: extrair metadados básicos via `MediaMetadataRetriever` e executar `INSERT` como nova mídia na biblioteca.
+     * Quaisquer `missingCandidates` restantes ao fim da varredura são marcados com `isMissing = true` (sem deletar suas playlists até que o usuário confirme limpeza de órfãos).
+4. **Gestão Hierárquica, Renomeação e Exclusão Segura de Subpastas SAF:**
+   * **Contratos no `StorageGateway` / `SafStorageManager`:**
+     * `inspectSubfolder(treeUri, relativePath)`: conta arquivos reais (inclusive não-mídia) e subpastas internas via `DocumentsContract` / `DocumentFile` antes de confirmar exclusões.
+     * `renameSubfolder(treeUri, oldRelativePath, newFolderName)`: bloqueia a raiz `""`, valida caracteres inválidos (`/\:*?"<>|`) e conflito de nome no mesmo nível, e renomeia via `DocumentsContract.renameDocument` (fallback `DocumentFile.renameTo`).
+     * `deleteSubfolder(treeUri, relativePath, moveContentsToParent: Boolean)`: bloqueia a raiz `""`; quando `moveContentsToParent = true`, move os filhos diretos para o diretório pai via `DocumentsContract.moveDocument` (com fallback seguro de cópia + remoção quando o provedor não suportar `moveDocument`) antes de apagar a pasta vazia; quando `false`, apaga recursivamente via SAF.
+   * **Orquestração Pura no `domain/` (`RenameFolderUseCase` e `DeleteFolderUseCase`):**
+     * Bloqueia a operação se houver download ou fatiamento ativo apontando para aquela subpasta.
+     * Em **Renomear**: atualiza o prefixo `relativePath` em `media_items`, `slicing_drafts.targetRelativePath` e `download_tasks.targetRelativePath`, e dispara reconciliação via `ReconcileLibraryUseCase` para curar eventuais alterações de `documentUri` feitas pelo `ExternalStorageProvider`, preservando `mediaId`, `playlist_entries` e `media_chapters`.
+     * Em **Excluir**: se `moveContentsToParent = true`, atualiza caminhos e reconcilia via `ReconcileLibraryUseCase` (preservando mídias, playlists e capítulos); se exclusão total, remove registros das mídias apagadas no `Room` e reseta `targetRelativePath` de rascunhos/tarefas afetados para a pasta pai (ou `""`).
+
+---
+
+## ADR-03: Extração YouTube (Descrição/Comentários) e Regras da API MusicBrainz
+
+### Contexto
+Precisamos extrair metadados, capítulos, descrições e top comentários sem lentidão, e consultar a API oficial do MusicBrainz sem sofrer bloqueio HTTP `403`/`503`.
+
+### Decisão Obrigatória
+0. **Sanitização de Links Compartilhados via Firefox / Navegadores Mobile (`YoutubeUrlSanitizer`):**
+   * No Android, o Firefox compartilha links via `Intent.ACTION_SEND` (`mimeType = "text/plain"`), mas o `Intent.EXTRA_TEXT` frequentemente contém **título da página + quebra de linha/espaço + URL mobile** (ex: `"Pink Floyd Full Album\nhttps://m.youtube.com/watch?v=abc123&list=RDabc123&pp=..."`).
+   * É **obrigatório** implementar uma classe pura e testável `YoutubeUrlSanitizer` no `domain` que:
+     1. Extraia via Regex a primeira URL válida dentro de qualquer texto livre (`EXTRA_TEXT`), aceitando todos os subdomínios e formatos (`m.youtube.com`, `www.youtube.com`, `youtube.com`, `music.youtube.com`, `youtu.be`, `/watch?v=`, `/shorts/`, `/live/`);
+     2. Remova parâmetros de rastreamento (`pp`, `si`, `feature`) e listas automáticas de *Radio Mix* (`list=RD...`) que fariam o `yt-dlp` tentar expandir dezenas de vídeos indesejados, normalizando para `https://www.youtube.com/watch?v=<11_CHAR_ID>`.
+   * Declarar uma `ShareReceiverActivity` com tema translúcido (*BottomSheet overlay*) e `<intent-filter>` para `android.intent.action.SEND` (`category.DEFAULT`, `mimeType="text/plain"`), permitindo enfileirar o download e voltar instantaneamente para a aba aberta do Firefox.
+1. **Inspeção Rápida do YouTube (`yt-dlp`):**
+   * Metadados + Descrição + Capítulos Nativos: `--dump-single-json --no-playlist --flat-playlist` (quando aplicável).
+   * Sempre persistir `videoInfo.description` na coluna `media_items.rawDescription` no momento do download. Se `videoInfo.chapters` não for vazio, converter e inserir automaticamente em `media_chapters` (`source = YOUTUBE_NATIVE`).
+2. **Busca Rápida de Top Comentários + Fixado (`yt-dlp`):**
+   * Executar apenas sob demanda do usuário com limitação estrita de páginas para responder em poucos segundos:
+     ```text
+     --dump-single-json --skip-download --write-comments --extractor-args "youtube:comment_sort=top;max_comments=30,15,0,0"
+     ```
+   * Filtrar comentários onde o `TimestampParser` encontrar **ao menos 2 linhas com timestamps em ordem estritamente crescente**.
+3. **Regras Obrigatórias do Cliente MusicBrainz + Cover Art Archive (Resiliência HTTP `503`):**
+   * **Base URL e Endpoints Canônicos:** Usar `https://musicbrainz.org/ws/2/release` (sem barra final desnecessária que possa gerar redirect extra contado contra o rate-limit) e `https://musicbrainz.org/ws/2/release/{mbid}?inc=recordings&fmt=json`.
+   * **Header `User-Agent` via Plugin Oficial do Ktor (`install(UserAgent)`):** Configurar `install(UserAgent)` no `HttpClient(CIO)` em `TracklistNetworkModule` para garantir header único (sem duplicidade nem fallback padrão do engine) no formato descritivo exigido pela MetaBrainz:
+     `TuneVaultPersonalAndroid/<version> ( <contato-ou-url> )` *(ex.: `TuneVaultPersonalAndroid/1.0 ( https://local.personal.app )` ou e-mail/URL real do projeto).*
+   * **Rate Limiting Estrito + Retry Automático com Backoff e `Retry-After` (`HTTP 503` / `429`):**
+     * Manter espaçamento mínimo de **1.250 ms** entre requisições consecutivas ao host `musicbrainz.org`, garantido por `Mutex` no `MusicBrainzApiClient` (medido após o término de cada chamada).
+     * Em respostas `503` ou `429`, executar automaticamente até **3–4 tentativas** dentro do `Mutex`, respeitando o header `Retry-After` quando enviado pelo servidor ou aplicando backoff exponencial com *jitter* (ex.: `1,5s → 3s → 6s`).
+     * Se todas as tentativas falharem, ler o corpo JSON (`error`) e o header `X-RateLimit-Zone` (`global` vs `per-ip`) para devolver mensagem diagnóstica clara ao usuário (sobrecarga global dos servidores MusicBrainz ou limite por IP compartilhado/CGNAT).
+   * **Busca em 2 Etapas Sob Demanda (de 6 para 2 requisições por fluxo):**
+     * **Etapa 1 (1 request):** `searchReleases` (`/ws/2/release?query=...&limit=5&fmt=json`) retorna os resumos (`MusicBrainzReleaseSummaryDto`: título, artista, ano, país, formato de mídia e contagem de faixas) com a URL de capa quadrada oficial no Cover Art Archive (`https://coverartarchive.org/release/{mbid}/front-500`, seguindo redirects `307` — host independente que não consome cota do MusicBrainz).
+     * **Etapa 2 (1 request):** `getReleaseDetails(mbid)` (`/ws/2/release/{mbid}?inc=recordings&fmt=json`) só é chamado **quando o usuário toca na edição escolhida**, somando cumulativamente o campo `length` (ms) de cada `track` nas mídias do release (`track[0].startMs = 0`, `track[0].endMs = length[0]`, `track[1].startMs = length[0]`, etc.).
+   * **Cache Leve em Memória (TTL curto, ex.: 10 min):** Cachear em memória (`Mutex`-safe) os resultados recentes de `searchReleases` e `getReleaseDetails` durante a sessão para evitar re-consultar o servidor ao reabrir o diálogo ou alternar entre edições do mesmo álbum.
+
+---
+
+## ADR-04: Estúdio de Fatiamento — Preview de Transição Zero-Copy, `silencedetect` e Corte Lossless
+
+### Contexto
+Cortar arquivos repetidamente a cada ajuste de `0.1s` desgastaria armazenamento e demoraria segundos. O usuário precisa ouvir a transição exata *antes* de cortar, ajustar silêncios facilmente e exportar com qualidade original intacta.
+
+### Decisão Obrigatória
+1. **Preview de Transição Virtual (`PreviewTransitionController` sobre `ExoPlayer`):**
+   * Para testar a transição da Faixa `i` (`endMs = E`) para a Faixa `i + 1` (`startMs = S`):
+     1. Posicionar o player local em `maxOf(0L, E - 3_000L)` e iniciar `play()`;
+     2. Rodar um *loop* leve em coroutine (`delay(25L)`) enquanto o preview estiver ativo;
+     3. Assim que `player.currentPosition >= E`: se `S > E`, executar imediatamente `player.seekTo(S)` (pulando o silêncio/trecho descartado!);
+     4. Continuar tocando até `minOf(totalDurationMs, S + 4_000L)` e chamar `player.pause()`.
+   * Resultado: o usuário ouve em 7 segundos exatamente como ficará o final da música anterior seguido da entrada da próxima música, com custo zero de CPU/disco!
+2. **Detecção Assistida de Silêncio (`FFmpeg silencedetect`):**
+   * Comando executado no arquivo local:
+     `ffmpeg -hide_banner -nostats -i "<inputPath>" -af silencedetect=noise=-35dB:d=0.4 -f null -`
+   * Fazer parse das linhas `silence_start: <sec>` e `silence_end: <sec>`.
+   * No `SlicingTimeline.snapToSilences`, ao encaixar uma fronteira no intervalo de silêncio `[sStart, sEnd]`, posicionar `prev.endMs = minOf(sEnd, sStart + 150L)` (preserva *decay* natural de 150ms) e `next.startMs = maxOf(sStart, sEnd - 100L)` (evita comer o ataque da primeira nota).
+3. **Exportação Rápida sem Perda (`Stream Copy`) + Escrita Segura no SAF:**
+   * O `FFmpeg` nativo opera melhor sobre caminhos POSIX locais (`cacheDir/slice_work/`) do que sobre descritores SAF diretos ao gravar containers MP4/M4A (`-movflags +faststart` exige *seek* de escrita no cabeçalho).
+   * **Fluxo de Escrita:** Gerar cada faixa fatiada em `context.cacheDir/slices/track_XX.<ext>` com `-ss <start> -to <end> -i <source> ... -c:a copy` (ou conversão apenas se o usuário solicitou MP3), embutir metadados (`-metadata title=...`, `-metadata artist=...`, `-metadata album=...`, `-metadata track=i/N`) e capa, copiar via stream bufferizado para o `DocumentFile` final na subpasta SAF escolhida, calcular o *Fast Content Hash*, registrar no `Room` e apagar o temporário de `cacheDir`.
+
+---
+
+## ADR-05: Player Unificado (Áudio + Vídeo em Background) e Foreground Services (Android 13–16)
+
+### Contexto
+O Android 14, 15 e 16 impõem regras rígidas para *Foreground Services* e notificações de mídia, e vídeos musicais/aulas não devem parar o áudio quando o usuário apaga a tela para economizar bateria na rua.
+
+### Decisão Obrigatória
+1. **Media3 `MediaSessionService` Único para Áudio e Vídeo:**
+   * Um único `ExoPlayer` gerenciado dentro de `PlaybackService : MediaSessionService()` toca tanto arquivos `AUDIO` quanto `VIDEO`.
+   * Quando a tela do Player é minimizada ou a tela do aparelho é bloqueada durante um `VIDEO`: a `PlayerView` da UI apenas se desanexa (`playerView.player = null` no `DisposableEffect`), permitindo que o `ExoPlayer` desative o renderizador de superfície de vídeo e **mantenha o stream de áudio tocando continuamente em segundo plano** com controles completos na tela de bloqueio!
+2. **Escopos de Reprodução (`PlayScopeUseCase`):**
+   * *Tocar Tudo:* Query `SELECT * FROM media_items WHERE isMissing = 0` (com filtro opcional `mediaType`).
+   * *Tocar Pasta Geral Isolada:* Query `WHERE relativePath = '' AND isMissing = 0`.
+   * *Tocar Subpasta Isolada:* Query `WHERE relativePath = :folderPath AND isMissing = 0` (ou `WHERE (relativePath = :folderPath OR relativePath LIKE :folderPath || '/%')` quando o usuário escolher *"Incluir subpastas internas"*).
+   * *Tocar Playlist:* Join `playlist_entries INNER JOIN media_items ORDER BY positionIndex ASC`.
+3. **Permissões e Tipos de Foreground Service no `AndroidManifest.xml` (Target SDK 36):**
+   * Declarar explicitamente:
+     * `PlaybackService` → `android:foregroundServiceType="mediaPlayback"`
+     * `SystemForegroundService` (WorkManager para Downloads) → `android:foregroundServiceType="dataSync"`
+     * `SystemForegroundService` (WorkManager para Fatiamento FFmpeg) → `android:foregroundServiceType="mediaProcessing"`
+   * Implementar tratamento gracioso de `onTimeout()` nos serviços/workers para conformidade estrita com Android 15 e Android 16.

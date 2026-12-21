@@ -1,0 +1,69 @@
+package com.personal.tunevault.domain.repository
+
+import com.personal.tunevault.domain.model.MediaItem
+import com.personal.tunevault.domain.model.MediaType
+import com.personal.tunevault.domain.model.MonitoredRoot
+import com.personal.tunevault.domain.model.PlayScope
+import kotlinx.coroutines.flow.Flow
+
+interface MediaRepository {
+    fun observeAllMedia(
+        mediaTypeFilter: MediaType? = null,
+        includeMissing: Boolean = false
+    ): Flow<List<MediaItem>>
+
+    fun observeMediaByFolder(
+        relativePath: String,
+        includeSubfolders: Boolean = false,
+        mediaTypeFilter: MediaType? = null
+    ): Flow<List<MediaItem>>
+
+    fun observeMediaById(mediaId: Long): Flow<MediaItem?>
+
+    fun searchMedia(
+        query: String,
+        mediaTypeFilter: MediaType? = null
+    ): Flow<List<MediaItem>>
+
+    fun observeDistinctFolderPaths(): Flow<List<String>>
+
+    fun observeMonitoredRoots(): Flow<List<MonitoredRoot>>
+
+    suspend fun getMediaById(mediaId: Long): MediaItem?
+
+    suspend fun getMediaByDocumentUri(documentUri: String): MediaItem?
+
+    suspend fun getAllMediaSnapshot(includeMissing: Boolean = true): List<MediaItem>
+
+    suspend fun getMediaForScope(scope: PlayScope): List<MediaItem>
+
+    suspend fun upsertMedia(item: MediaItem): Long
+
+    suspend fun upsertAllMedia(items: List<MediaItem>): List<Long>
+
+    suspend fun updateMediaLocation(
+        mediaId: Long,
+        documentUri: String,
+        relativePath: String,
+        fileName: String,
+        isMissing: Boolean = false
+    )
+
+    suspend fun markMissing(mediaIds: List<Long>, isMissing: Boolean = true)
+
+    suspend fun updateLastPlayedPosition(mediaId: Long, positionMs: Long)
+
+    suspend fun updateRawDescription(mediaId: Long, rawDescription: String?)
+
+    suspend fun deleteMediaById(mediaId: Long)
+
+    suspend fun deleteMissingMedia(): Int
+
+    suspend fun getMonitoredRootsSnapshot(): List<MonitoredRoot>
+
+    suspend fun upsertMonitoredRoot(root: MonitoredRoot): Long
+
+    suspend fun deleteMonitoredRoot(rootId: Long)
+
+    suspend fun setPrimaryRoot(rootId: Long)
+}

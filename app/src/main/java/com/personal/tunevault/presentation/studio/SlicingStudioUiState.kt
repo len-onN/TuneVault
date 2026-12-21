@@ -1,0 +1,138 @@
+package com.personal.tunevault.presentation.studio
+
+import com.personal.tunevault.domain.model.AudioFormat
+import com.personal.tunevault.domain.model.MediaItem
+import com.personal.tunevault.domain.model.Playlist
+import com.personal.tunevault.domain.model.SegmentSource
+import com.personal.tunevault.domain.model.SlicingDraft
+import com.personal.tunevault.domain.model.SlicingTimeline
+import com.personal.tunevault.domain.model.TracklistCandidate
+import com.personal.tunevault.domain.service.AlbumSliceWorkState
+import com.personal.tunevault.playback.controller.PreviewPlaybackState
+
+enum class StudioViewMode {
+    HUB,
+    EDITOR
+}
+
+data class MusicBrainzDialogState(
+    val isVisible: Boolean = false,
+    val artistQuery: String = "",
+    val albumQuery: String = "",
+    val isLoading: Boolean = false,
+    val candidates: List<TracklistCandidate> = emptyList(),
+    val hasSearched: Boolean = false,
+    val applyOfficialCover: Boolean = true,
+    val updateAlbumMetadata: Boolean = true,
+    val errorMessage: String? = null
+)
+
+data class CommentsDialogState(
+    val isVisible: Boolean = false,
+    val youtubeUrlInput: String = "",
+    val isLoading: Boolean = false,
+    val candidates: List<TracklistCandidate> = emptyList(),
+    val hasSearched: Boolean = false,
+    val errorMessage: String? = null
+)
+
+data class PasteTracklistDialogState(
+    val isVisible: Boolean = false,
+    val rawText: String = "",
+    val isLoading: Boolean = false,
+    val errorMessage: String? = null
+)
+
+data class DescriptionCandidatesDialogState(
+    val isVisible: Boolean = false,
+    val candidates: List<TracklistCandidate> = emptyList()
+)
+
+data class SegmentEditorDialogState(
+    val isVisible: Boolean = false,
+    val editingIndex: Int? = null,
+    val title: String = "",
+    val startText: String = "",
+    val endText: String = "",
+    val validationError: String? = null
+) {
+    val isEditing: Boolean
+        get() = editingIndex != null
+}
+
+data class DraftMetadataDialogState(
+    val isVisible: Boolean = false,
+    val albumTitle: String = "",
+    val artistName: String = "",
+    val coverArtPath: String = ""
+)
+
+data class SliceExportDialogState(
+    val isVisible: Boolean = false,
+    val targetRelativePath: String = "",
+    val createPlaylist: Boolean = true,
+    val playlistName: String = "",
+    val existingPlaylistId: Long? = null,
+    val outputFormat: AudioFormat? = null,
+    val deleteSourceAfterSlice: Boolean = false,
+    val isCreatingSubfolder: Boolean = false
+)
+
+data class LibraryMediaPickerDialogState(
+    val isVisible: Boolean = false,
+    val searchQuery: String = ""
+)
+
+data class SlicingStudioUiState(
+    val viewMode: StudioViewMode = StudioViewMode.HUB,
+    val drafts: List<SlicingDraft> = emptyList(),
+    val libraryMedia: List<MediaItem> = emptyList(),
+    val availableFolders: List<String> = emptyList(),
+    val availablePlaylists: List<Playlist> = emptyList(),
+    val primaryRootUri: String? = null,
+    val activeDraft: SlicingDraft? = null,
+    val linkedLibraryMedia: MediaItem? = null,
+    val timeline: SlicingTimeline = SlicingTimeline(totalDurationMs = 0L, segments = emptyList()),
+    val previewState: PreviewPlaybackState = PreviewPlaybackState(),
+    val focusedTransitionIndex: Int = 0,
+    val cascadeEnabled: Boolean = false,
+    val undoCount: Int = 0,
+    val lastSegmentSource: SegmentSource = SegmentSource.USER_MANUAL,
+    val isLoadingDraft: Boolean = false,
+    val isImportingDescription: Boolean = false,
+    val isDetectingSilences: Boolean = false,
+    val isSavingChapters: Boolean = false,
+    val sliceWorkState: AlbumSliceWorkState = AlbumSliceWorkState.Idle,
+    val musicBrainzDialog: MusicBrainzDialogState = MusicBrainzDialogState(),
+    val commentsDialog: CommentsDialogState = CommentsDialogState(),
+    val pasteDialog: PasteTracklistDialogState = PasteTracklistDialogState(),
+    val descriptionCandidatesDialog: DescriptionCandidatesDialogState = DescriptionCandidatesDialogState(),
+    val segmentEditorDialog: SegmentEditorDialogState = SegmentEditorDialogState(),
+    val metadataDialog: DraftMetadataDialogState = DraftMetadataDialogState(),
+    val exportDialog: SliceExportDialogState = SliceExportDialogState(),
+    val libraryPickerDialog: LibraryMediaPickerDialogState = LibraryMediaPickerDialogState(),
+    val snackbarMessage: String? = null,
+    val errorMessage: String? = null
+) {
+    val canUndo: Boolean
+        get() = undoCount > 0
+
+    val isSlicing: Boolean
+        get() = sliceWorkState is AlbumSliceWorkState.Running
+
+    val hasMultipleSegments: Boolean
+        get() = timeline.segments.size >= 2
+
+    val safeFocusedTransitionIndex: Int
+        get() = if (timeline.segments.size >= 2) {
+            focusedTransitionIndex.coerceIn(0, timeline.segments.lastIndex - 1)
+        } else {
+            0
+        }
+
+    val isLinkedLibraryItem: Boolean
+        get() = linkedLibraryMedia != null
+
+    val effectiveDurationMs: Long
+        get() = maxOf(timeline.totalDurationMs, previewState.durationMs)
+}

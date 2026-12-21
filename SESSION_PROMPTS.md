@@ -1,0 +1,316 @@
+# SESSION_PROMPTS.md — Guia de Inicialização de Sessões (1 Novo Chat por Sessão)
+
+> **Como usar este arquivo:**
+> 1. Abra um **Novo Chat** limpo no Antigravity para a próxima sessão pendente em `docs/04-agentic-task-plan.md`.
+> 2. Selecione no topo do chat o **Modelo Recomendado** indicado no cabeçalho da sessão abaixo.
+> 3. Copie e cole o bloco de prompt correspondente.
+> 4. Ao final de cada sessão, o próprio agente rodará os testes/build e deixará o `docs/04-agentic-task-plan.md` atualizado com `[x]` e notas de *Handoff* para a sessão seguinte.
+
+---
+
+## Sessão 01 — Bootstrap Android (API 29–36), Version Catalog, Hilt e Core Base
+- **Modelo para selecionar:** `Gemini Helium (High)`
+- **Usar `/compact`?** Não
+
+```text
+Vamos executar a **Sessão 01 (Bootstrap Android, Version Catalog, Hilt e Core Base)** do projeto TuneVault.
+
+1. Leia primeiro (e apenas):
+   - `AGENTS.md`
+   - `docs/04-agentic-task-plan.md` (Seção 1 de Status/Handoff e a ficha da **Sessão 01**)
+   - `docs/02-architecture-and-oop.md` (Seções 1 e 2)
+   - `docs/03-technical-adrs.md` (`ADR-01` e `ADR-05` item 3)
+   *(Se precisar localizar ou configurar o Android SDK na máquina, leia e use a skill `android-cli`).*
+
+2. Implemente integralmente todas as entregas da **Sessão 01** respeitando estritamente o filtro `arm64-v8a`, `useLegacyPackaging = true`, o fork `io.github.junkfood02.youtubedl-android`, `minSdk = 29` / `targetSdk = 36` e os tipos de Foreground Service no `AndroidManifest.xml`.
+
+3. Valide executando `.\gradlew.bat testDebugUnitTest assembleDebug` até passar sem erros. Ao concluir, marque `[x]` na Sessão 01 em `docs/04-agentic-task-plan.md` e registre até 3 linhas objetivas em `Handoff Notes Recentes` (versões exatas adotadas e detalhes úteis para a Sessão 02).
+```
+
+---
+
+## Sessão 02 — Camada `domain` Pura (Modelos Ricos, `SlicingTimeline` e Parsers)
+- **Modelo para selecionar:** `Gemini Helium (High)`
+- **Usar `/compact`?** Não
+
+```text
+Vamos executar a **Sessão 02 (Camada `domain` Pura: Modelos Ricos, `SlicingTimeline`, `TimestampParser` e `YoutubeUrlSanitizer`)**.
+
+1. Leia primeiro (e apenas):
+   - `AGENTS.md`
+   - `docs/04-agentic-task-plan.md` (Seção 1 de Status/Handoff Notes e a ficha da **Sessão 02**)
+   - `docs/01-product-and-ux.md` (Módulos B, C e regra `RN-E04`)
+   - `docs/02-architecture-and-oop.md` (Seções 3, 4 e 6)
+   - `docs/03-technical-adrs.md` (`ADR-03` item 0 — links do Firefox, e `ADR-04` item 2 — `snapToSilences`)
+
+2. Implemente toda a camada `domain` (100% Kotlin puro, zero imports `android.*`): entidades imutáveis, `SlicingTimeline` (com offset em cascata e `snapToSilences`), `YoutubeUrlSanitizer` (tratando compartilhamentos mobile do Firefox), `TimestampParser`, todas as interfaces de `domain/repository` e `domain/service`, e suíte completa de testes unitários (`SlicingTimelineTest`, `TimestampParserTest`, `YoutubeUrlSanitizerTest`).
+
+3. Valide com `.\gradlew.bat testDebugUnitTest`. Ao passar 100%, marque `[x]` na Sessão 02 em `docs/04-agentic-task-plan.md` e atualize `Handoff Notes Recentes` para a Sessão 03.
+```
+
+---
+
+## Sessão 03 — Persistência Local (`Room`, Índices, Mappers, DataStore e Repositories)
+- **Modelo para selecionar:** `Gemini Helium (High)`
+- **Usar `/compact`?** Não
+
+```text
+Vamos executar a **Sessão 03 (Persistência Local: Room com 7 Tabelas + Índices, Mappers, DataStore e Repositories)**.
+
+1. Leia primeiro (e apenas):
+   - `AGENTS.md`
+   - `docs/04-agentic-task-plan.md` (Status/Handoff Notes e ficha da **Sessão 03**)
+   - `docs/02-architecture-and-oop.md` (Seção 5 completa — Diagrama ER e Índices Obrigatórios)
+   - Os arquivos já criados em `app/src/main/java/com/personal/tunevault/domain/model/` e `domain/repository/`
+
+2. Implemente `TuneVaultDatabase`, as 7 entidades Room com chaves estrangeiras `CASCADE` e todos os índices da Seção 5.1, DAOs reativos (`Flow`), `UserPreferencesDataStore`, Mappers `Entity <-> Domain`, implementações dos repositórios locais, módulo Hilt de banco/repositórios e testes unitários de mapeamento/serialização.
+
+3. Valide com `.\gradlew.bat testDebugUnitTest assembleDebug`. Ao concluir com sucesso, marque `[x]` na Sessão 03 em `docs/04-agentic-task-plan.md` e atualize `Handoff Notes Recentes`.
+```
+
+---
+
+## Sessão 04 — Armazenamento SAF Público, *Fast Content Hash* e *Auto-Healing*
+- **Modelo para selecionar:** `Gemini Neon (High)`
+- **Usar `/compact`?** Não
+
+```text
+Vamos executar a **Sessão 04 (Armazenamento SAF Público, Fast Content Hash via FileChannel e Scanner de Auto-Healing)**.
+
+1. Leia primeiro (e apenas):
+   - `AGENTS.md`
+   - `docs/04-agentic-task-plan.md` (Status/Handoff Notes e ficha da **Sessão 04**)
+   - `docs/01-product-and-ux.md` (Módulo D completo)
+   - `docs/03-technical-adrs.md` (`ADR-02` completo)
+   - Os contratos `StorageGateway`, `LibraryScannerGateway` e `MediaRepository` no código do `domain/`
+
+2. Implemente `FastContentHasher` (`O(1)` via `FileChannel`, 64KB início + tamanho + 64KB fim), `SafStorageManager`, `LibraryAutoHealScanner` e `ReconcileLibraryUseCase` seguindo exatamente as 4 etapas do `ADR-02` (preservando `mediaId`, playlists e capítulos quando arquivos são movidos ou renomeados fora do app), mais testes unitários abrangentes do algoritmo de reconciliação.
+
+3. Valide com `.\gradlew.bat testDebugUnitTest assembleDebug`. Ao concluir, marque `[x]` na Sessão 04 em `docs/04-agentic-task-plan.md` e atualize `Handoff Notes Recentes`.
+```
+
+---
+
+## Sessão 05 — Motor de Descoberta de Tracklists (YouTube Strategies + MusicBrainz)
+- **Modelo para selecionar:** `Gemini Helium (High)`
+- **Usar `/compact`?** Não
+
+```text
+Vamos executar a **Sessão 05 (Motor de Descoberta de Tracklists: Strategies YouTube/Texto + Cliente MusicBrainz/CoverArt)**.
+
+1. Leia primeiro (e apenas):
+   - `AGENTS.md`
+   - `docs/04-agentic-task-plan.md` (Status/Handoff Notes e ficha da **Sessão 05**)
+   - `docs/01-product-and-ux.md` (Módulo B e `RN-E04`)
+   - `docs/02-architecture-and-oop.md` (Seções 3.1 e 4 — `TracklistProvider`)
+   - `docs/03-technical-adrs.md` (`ADR-03` itens 1, 2 e 3)
+   - Os contratos em `domain/service/TracklistProvider.kt` e `domain/util/TimestampParser.kt` (ou equivalente criado na Sessão 02)
+
+2. Implemente `MusicBrainzApiClient` (respeitando `User-Agent` obrigatório, rate-limit de `1.100ms` via `Mutex` e URL de capa do Cover Art Archive), as 4 implementações `TracklistProvider` injetadas via Hilt `@IntoSet`, `DiscoverTracklistsUseCase`, `ExtractOfflineChaptersFromDescriptionUseCase` e testes unitários com payloads JSON reais simulados.
+
+3. Valide com `.\gradlew.bat testDebugUnitTest assembleDebug`. Ao concluir, marque `[x]` na Sessão 05 em `docs/04-agentic-task-plan.md` e atualize `Handoff Notes Recentes`.
+```
+
+---
+
+## Sessão 06 — Gateways Nativos (`yt-dlp` & `FFmpeg`) e Workers em Segundo Plano
+- **Modelo para selecionar:** `Gemini Neon (High)` *(ou `Orchestrator (Carbon)`)*
+- **Usar `/compact`?** Não *(usar apenas se houver longas iterações de build)*
+
+```text
+Vamos executar a **Sessão 06 (Gateways Nativos `yt-dlp` & `FFmpeg` + `DownloadWorker` e `AlbumSliceWorker`)**.
+
+1. Leia primeiro (e apenas):
+   - `AGENTS.md`
+   - `docs/04-agentic-task-plan.md` (Status/Handoff Notes e ficha da **Sessão 06**)
+   - `docs/01-product-and-ux.md` (Módulo A, Módulo C `RN-C05/C06` e Módulo F `RN-F01`)
+   - `docs/03-technical-adrs.md` (`ADR-01`, `ADR-03` itens 1–2, `ADR-04` itens 2–3 e `ADR-05` item 3)
+   - As interfaces `VideoExtractorGateway`, `AudioSlicerGateway` e `StorageGateway` em `domain/`
+
+2. Implemente `YtDlpRequestBuilder`, `YtDlpExtractorAdapter` (incluindo top comments rápidos e auto-update), `FfmpegCommandBuilder`, `SilenceDetectorParser`, `FfmpegAudioSlicerAdapter` (silencedetect + corte em `cacheDir` -> SAF com tags/capa + Fast Hash), `DownloadWorker` (`dataSync`, salvando `rawDescription` e capítulos nativos automaticamente) e `AlbumSliceWorker` (`mediaProcessing`, com tratamento de `onTimeout`), além dos testes unitários dos Builders e do `SilenceDetectorParser`.
+
+3. Valide com `.\gradlew.bat testDebugUnitTest assembleDebug`. Ao concluir, marque `[x]` na Sessão 06 em `docs/04-agentic-task-plan.md` e atualize `Handoff Notes Recentes`.
+```
+
+---
+
+## Sessão 07 — Motor de Reprodução Media3 (`PlaybackService`, Escopos e Preview de Transição)
+- **Modelo para selecionar:** `Gemini Neon (High)`
+- **Usar `/compact`?** Não
+
+```text
+Vamos executar a **Sessão 07 (Motor de Reprodução Media3: `PlaybackService`, Vídeo-como-Áudio, Escopos e Preview de Transição)**.
+
+1. Leia primeiro (e apenas):
+   - `AGENTS.md`
+   - `docs/04-agentic-task-plan.md` (Status/Handoff Notes e ficha da **Sessão 07**)
+   - `docs/01-product-and-ux.md` (Módulo C `RN-C01/C02` e Módulo E completo)
+   - `docs/03-technical-adrs.md` (`ADR-04` item 1 e `ADR-05` completo)
+   - O contrato `PlaybackController` e repositórios de mídia/capítulos/playlists existentes
+
+2. Implemente `PlaybackService : MediaSessionService()` (com continuidade de áudio em background para vídeos quando a superfície visual é desanexada), `PlaybackControllerImpl` (fila, shuffle, repeat, velocidade, sleep timer, destaque reativo do capítulo atual e gravação periódica de `lastPlayedPositionMs`), `PlayScopeUseCase` (Tudo, Pasta Geral, Subpasta isolada/recursiva e Playlist) e `PreviewTransitionController` (`-3s / +4s` virtual sem corte de arquivo).
+
+3. Valide com `.\gradlew.bat testDebugUnitTest assembleDebug`. Ao concluir, marque `[x]` na Sessão 07 em `docs/04-agentic-task-plan.md` e atualize `Handoff Notes Recentes`.
+```
+
+---
+
+## Sessão 08 — Scaffold Adaptativo (Phone & Tablet 11"), Onboarding SAF e Ajustes
+- **Modelo para selecionar:** `Gemini Helium (High)`
+- **Usar `/compact`?** Não
+
+```text
+Vamos executar a **Sessão 08 (Design System Adaptativo, Scaffold Phone/Tablet, Onboarding SAF e Tela de Ajustes)**.
+
+1. Leia primeiro (e apenas):
+   - `AGENTS.md`
+   - `docs/04-agentic-task-plan.md` (Status/Handoff Notes e ficha da **Sessão 08**)
+   - `docs/01-product-and-ux.md` (`RN-D01`, Módulo F e Seção `3.1` a `3.3`)
+   - Os UseCases/Gateways de SAF, Reconciliação, Preferências e Auto-Update do `yt-dlp` já implementados
+
+2. Implemente o `AdaptiveAppScaffold` (`NavigationBar` em `<600dp` para celular vs `NavigationRail` em telas grandes para o Redmi Pad 11" / Android 16, Edge-to-Edge e slot do Mini-Player), o fluxo de Onboarding (seleção da Pasta Raiz SAF + permissão `POST_NOTIFICATIONS` no Android 13+) e a Tela de **Ajustes** completa (pastas monitoradas, botão "Escanear e Reconciliar Agora" com relatório detalhado, qualidades padrão e botão "Atualizar `yt-dlp`").
+
+3. Valide com `.\gradlew.bat testDebugUnitTest assembleDebug`. Ao concluir, marque `[x]` na Sessão 08 em `docs/04-agentic-task-plan.md` e atualize `Handoff Notes Recentes`.
+```
+
+---
+
+## Sessão 09 — Fluxo de Download, Fila Reativa e Overlay Rápido do Firefox
+- **Modelo para selecionar:** `Gemini Helium (High)`
+- **Usar `/compact`?** Não
+
+```text
+Vamos executar a **Sessão 09 (Fluxo de Download, Fila Reativa e Overlay Rápido do Firefox via `ShareReceiverActivity`)**.
+
+1. Leia primeiro (e apenas):
+   - `AGENTS.md`
+   - `docs/04-agentic-task-plan.md` (Status/Handoff Notes e ficha da **Sessão 09**)
+   - `docs/01-product-and-ux.md` (Módulo A completo e Fluxo 1 da Seção 4)
+   - `docs/03-technical-adrs.md` (`ADR-03` item 0 — compartilhamento pelo Firefox e `ShareReceiverActivity`)
+
+2. Implemente `DownloadConfigSheetContent` (modos Vídeo, Música com Recorte Rápido e Álbum para Fatiar; escolha/criação rápida de Subpasta e vínculo a Playlist), a Tela **Baixar** com a fila reativa de downloads e ações, e a **`ShareReceiverActivity` translúcida** registrada no `AndroidManifest.xml` para `ACTION_SEND` (`text/plain`), sanitizando links do Firefox via `YoutubeUrlSanitizer` e permitindo enfileirar o download sem tirar o usuário da aba do navegador.
+
+3. Valide com `.\gradlew.bat testDebugUnitTest assembleDebug`. Ao concluir, marque `[x]` na Sessão 09 em `docs/04-agentic-task-plan.md` e atualize `Handoff Notes Recentes`.
+```
+
+---
+
+## Sessão 10 — UI Biblioteca Offline + Mini-Player & Player Expandido com Aba `[📑 Índice]`
+- **Modelo para selecionar:** `Orchestrator (Neon)` *(ou `Gemini Neon (High)`)*
+- **Usar `/compact`?** **Sim (no checkpoint entre a Etapa A e a Etapa B se o chat estiver longo)**
+
+```text
+Vamos executar a **Sessão 10 (UI da Biblioteca Offline Adaptativa + Mini-Player e Player Expandido com Aba de Índice Clicável)** em duas etapas bem verificadas:
+
+1. Leia primeiro (e apenas):
+   - `AGENTS.md`
+   - `docs/04-agentic-task-plan.md` (Status/Handoff Notes e ficha da **Sessão 10**)
+   - `docs/01-product-and-ux.md` (Módulos D e E, e Wireframes `3.2`, `3.3-A` e `3.4`)
+   - `PlaybackController`, `PlayScopeUseCase`, `ChapterRepository` e `PlaylistRepository` existentes
+
+2. **Etapa A — Biblioteca Adaptativa (`LibraryScreen` + `LibraryViewModel`):**
+   - Implemente as abas `Tudo`, `Pastas` e `Playlists`, busca instantânea, chips `Todos / Músicas / Vídeos`, botão `[▶]` direto para tocar subpastas/playlists isoladamente, CRUD/reordenação de playlists, selo `📑 N tópicos` e layout **Two-Pane** para Tablet (`≥840dp`) vs **Single-Pane** para Smartphone.
+   - Rode `.\gradlew.bat assembleDebug` para confirmar que a Etapa A compila limpa. *(Se a conversa estiver longa neste ponto, me avise para rodarmos `/compact` antes da Etapa B; caso contrário, prossiga direto).*
+
+3. **Etapa B — Mini-Player e Player Expandido (`ExpandedPlayerScreen` + `PlayerViewModel`):**
+   - Implemente o Mini-Player persistente no `AdaptiveAppScaffold` e o Player Expandido adaptativo com suporte a Vídeo (`PlayerView` desanexável para áudio contínuo em background + PiP), barra de progresso com marcadores de capítulos, controles completos e as abas **`[ Fila ]`** e **`[ 📑 Índice ]`** (com `[+ Marcar momento atual]`, `[🪄 Extrair da Descrição]` offline, destaque `🔊` do tópico atual e editar `✏️` / excluir `🗑️`).
+
+4. Valide tudo com `.\gradlew.bat testDebugUnitTest assembleDebug`. Ao concluir, marque `[x]` na Sessão 10 em `docs/04-agentic-task-plan.md` e atualize `Handoff Notes Recentes`.
+```
+
+---
+
+## Sessão 11 — UI Estúdio de Fatiamento Adaptativo + Integração Geral & APK Final
+- **Modelo para selecionar:** `Orchestrator (Carbon)` *(ou `Gemini Neon (High)`)*
+- **Usar `/compact`?** **Opcional (antes da bateria final de Lint/APK)**
+
+```text
+Vamos executar a **Sessão 11 (UI do Estúdio de Fatiamento Adaptativo + Integração Final e Geração do APK)**.
+
+1. Leia primeiro (e apenas):
+   - `AGENTS.md`
+   - `docs/04-agentic-task-plan.md` (Status/Handoff Notes e ficha da **Sessão 11**)
+   - `docs/01-product-and-ux.md` (Módulos B e C, Wireframe `3.3-B` e Fluxo 2 da Seção 4)
+   - `docs/03-technical-adrs.md` (`ADR-04` completo)
+   - `SlicingTimeline`, `PreviewTransitionController`, `DiscoverTracklistsUseCase` e `AlbumSliceWorker` existentes
+
+2. Implemente a lista de projetos/rascunhos do Estúdio (incluindo atalho para abrir qualquer mídia local da biblioteca no Estúdio) e a `SlicingStudioScreen` + `SlicingStudioViewModel` adaptativa (Two-Pane no Tablet 11" e layout vertical com cabeçalho compacto fixo no Smartphone):
+   - Importação das 4 fontes (`YT Descrição`, `💬 Comentários`, `🎵 MusicBrainz` com escolha de Release e capa oficial quadrada, e `Colar Texto`);
+   - Controles por faixa (`[-1s] [-.1s] [+.1s] [+1s]`, `[▶ Início]`, `[▶ Fim]`, `[⇄ Testar Transição (-3s/+4s)]`), chave **Propagar em Cascata**, `[🪄 Alinhar aos Silêncios]`, botão `[↩ Desfazer]` (pilha imutável) e salvamento automático em `slicing_drafts`;
+   - Ações finais `[✂ Fatiar em Arquivos]` e `[📑 Salvar apenas como Índice Clicável]`.
+
+3. Conecte todas as navegações finais do app e execute `.\gradlew.bat testDebugUnitTest lintDebug assembleDebug`, corrigindo qualquer pendência até o APK `arm64-v8a` compilar limpo. Marque `[x]` na Sessão 11 em `docs/04-agentic-task-plan.md` e registre o resumo final de entrega.
+```
+
+---
+
+## Sessão 12 — Resiliência MusicBrainz (HTTP 503): Retry/Backoff, Busca em 2 Etapas e Cache
+- **Modelo para selecionar:** `Gemini Helium (High)`
+- **Usar `/compact`?** Não
+
+```text
+Vamos executar a **Sessão 12 (Resiliência MusicBrainz HTTP 503: Retry/Backoff, Busca em 2 Etapas, `User-Agent` Ktor, Diagnóstico e Cache)**.
+
+1. Leia primeiro (e apenas):
+   - `AGENTS.md`
+   - `docs/04-agentic-task-plan.md` (Status/Handoff Notes e ficha da **Sessão 12**)
+   - `docs/01-product-and-ux.md` (`RN-B03`)
+   - `docs/03-technical-adrs.md` (`ADR-03` item 3)
+   - `MusicBrainzApiClient.kt`, `MusicBrainzDtos.kt`, `MusicBrainzTracklistProvider.kt`, `TracklistModule.kt`, `SlicingStudioViewModel.kt`, `SlicingStudioUiState.kt` e `StudioComponents.kt`
+
+2. Implemente as 4 melhorias especificadas na ficha da Sessão 12, mantendo `domain/` 100% Kotlin puro:
+   - Plugin oficial `UserAgent` no `HttpClient(CIO)` (`TracklistNetworkModule`), endpoint canônico `/ws/2/release` e leitura do erro real (`error` JSON + `X-RateLimit-Zone`) para mensagens diagnósticas claras;
+   - Espaçamento base de `1.250 ms` no `Mutex` e retry automático (3–4 tentativas) em HTTP `503`/`429` respeitando `Retry-After` ou backoff exponencial com jitter;
+   - Busca em 2 etapas sob demanda no Estúdio (Etapa 1 lista os releases em 1 chamada; Etapa 2 chama `getReleaseDetails(mbid)` apenas ao tocar na edição escolhida, com feedback de loading e tratamento limpo de durações incompletas);
+   - Cache leve em memória com TTL (~10 min) para buscas e detalhes, mais atualização/expansão dos testes unitários (`MusicBrainzApiClientTest`, `MusicBrainzTracklistProvider` e `SlicingStudioViewModelTest`).
+
+3. Valide com `.\gradlew.bat testDebugUnitTest lintDebug assembleDebug` até passar sem erros. Ao concluir, marque `[x]` na Sessão 12 em `docs/04-agentic-task-plan.md` e atualize `Handoff Notes Recentes`.
+```
+
+---
+
+## Sessão 13 — Gerência Hierárquica de Pastas (Navegador Banda → Álbum, Renomear e Excluir Subpastas SAF)
+- **Modelo para selecionar:** `Gemini Neon (High)`
+- **Usar `/compact`?** Não *(opcional antes da bateria final de testes/build)*
+
+```text
+Vamos executar a **Sessão 13 (Gerência Hierárquica de Pastas: Navegador Banda → Álbum, Renomear e Excluir Subpastas SAF)**.
+
+1. Leia primeiro (e apenas):
+   - `AGENTS.md`
+   - `docs/04-agentic-task-plan.md` (Status/Handoff Notes e ficha da **Sessão 13**)
+   - `docs/01-product-and-ux.md` (`RN-A03` e `RN-D02`)
+   - `docs/03-technical-adrs.md` (`ADR-02` completo, especialmente item 4)
+   - `StorageGateway.kt`, `SafStorageManager.kt`, `ReconcileLibraryUseCase.kt`, `DownloadConfigSheetContent.kt`, `DownloadConfigController.kt`, `StudioComponents.kt` (`SliceExportDialog`), `SlicingStudioViewModel.kt`, `LibraryScreen.kt` e `LibraryViewModel.kt`
+
+2. Implemente todas as entregas da ficha da Sessão 13, mantendo `domain/` 100% Kotlin puro:
+   - Estender `StorageGateway` (`inspectSubfolder`, `renameSubfolder`, `deleteSubfolder` e `SubfolderInspection`) e criar `RenameFolderUseCase` e `DeleteFolderUseCase` (bloqueando raiz e tarefas ativas, validando nome/conflito, atualizando `media_items`/`slicing_drafts`/`download_tasks` e reconciliando via `ReconcileLibraryUseCase`);
+   - Implementar as operações SAF em `SafStorageManager` (`DocumentsContract.renameDocument` / fallback `DocumentFile.renameTo`, e exclusão com `moveContentsToParent` via `DocumentsContract.moveDocument` / fallback seguro) + queries de atualização de prefixo `relativePath` nos DAOs/Repositories;
+   - Criar o componente reutilizável `FolderBrowserDialog` / `FolderBrowserSheet` em `presentation/common/` com *breadcrumbs* (`Pasta Geral › Banda › Álbum`), `[+ Nova Pasta aqui]`, chip opcional `✨ Sugerir: Artista / Álbum`, `[✓ Selecionar esta pasta]` e menu `⋮` (`+ Criar subpasta aqui`, `✏️ Renomear`, `🗑️ Excluir` com proteção para pastas não vazias e opção de mover conteúdo para a pasta pai ou excluir tudo);
+   - Integrar nos 3 pontos de uso: `DownloadConfigSheetContent` (Download + overlay Firefox `ShareReceiverActivity`), `SliceExportDialog` (Estúdio de Fatiamento) e aba **Pastas** da `LibraryScreen`;
+   - Criar/atualizar testes unitários (`RenameFolderUseCase`, `DeleteFolderUseCase` e ViewModels afetados).
+
+3. Valide com `.\gradlew.bat testDebugUnitTest lintDebug assembleDebug` até passar sem erros. Ao concluir, marque `[x]` na Sessão 13 em `docs/04-agentic-task-plan.md` e atualize `Handoff Notes Recentes`.
+```
+
+---
+
+## Prompts Utilitários Extras
+
+### A) Prompt de Retomada (Caso uma sessão seja interrompida no meio)
+- **Modelo:** O mesmo modelo recomendado da sessão interrompida
+
+```text
+A execução da **Sessão XX** foi interrompida antes do fechamento.
+Leia `AGENTS.md`, a ficha da **Sessão XX** em `docs/04-agentic-task-plan.md`, verifique os arquivos já criados no workspace com uma listagem rápida, identifique o que falta para completar a Sessão XX, implemente o restante, rode o comando Gradle de verificação da sessão e finalize atualizando o checklist `[x]` e `Handoff Notes Recentes`.
+```
+
+### B) Prompt de Diagnóstico em Dispositivo Físico (Samsung M52 / Redmi Pad 11" via ADB)
+- **Modelo:** `Gemini Carbon (High)` ou `Gemini Neon (High)`
+
+```text
+Conectei meu dispositivo físico via USB/ADB para testar o APK do TuneVault.
+Leia `AGENTS.md`, `docs/03-technical-adrs.md` e a skill `android-cli`. Verifique o dispositivo conectado, instale/execute o APK debug, inspecione eventuais problemas reportados (abaixo descrevo o comportamento observado) e proponha/aplique a correção mantendo os testes unitários e o build verdes:
+
+[DESCREVA AQUI O QUE ACONTECEU NO APARELHO]
+```

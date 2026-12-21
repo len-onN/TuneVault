@@ -1,0 +1,165 @@
+package com.personal.tunevault.domain.model
+
+data class TracklistQuery(
+    val youtubeUrl: String? = null,
+    val youtubeId: String? = null,
+    val rawDescription: String? = null,
+    val nativeChapters: List<TimeSegment> = emptyList(),
+    val artistQuery: String? = null,
+    val albumQuery: String? = null,
+    val pastedText: String? = null,
+    val totalDurationMs: Long? = null
+)
+
+/**
+ * Candidate tracklist returned by any [com.personal.tunevault.domain.service.TracklistProvider].
+ */
+data class TracklistCandidate(
+    val providerLabel: String,
+    val coverArtUrl: String? = null,
+    val segments: List<TimeSegment>,
+    val source: SegmentSource? = null,
+    val releaseId: String? = null,
+    val releaseYear: String? = null,
+    val country: String? = null,
+    val mediaFormat: String? = null
+)
+
+data class VideoChapterInfo(
+    val title: String,
+    val startMs: Long,
+    val endMs: Long?
+)
+
+data class VideoInfo(
+    val youtubeId: String,
+    val canonicalUrl: String,
+    val title: String,
+    val uploader: String? = null,
+    val durationMs: Long,
+    val thumbnailUrl: String? = null,
+    val description: String? = null,
+    val availableHeights: List<Int> = emptyList(),
+    val chapters: List<VideoChapterInfo> = emptyList()
+)
+
+data class VideoComment(
+    val id: String,
+    val author: String,
+    val text: String,
+    val likeCount: Int = 0,
+    val isPinned: Boolean = false
+)
+
+data class DownloadRequest(
+    val processId: String,
+    val url: String,
+    val mode: DownloadMode,
+    val outputDirectoryPath: String,
+    val videoQuality: VideoQuality? = null,
+    val audioFormat: AudioFormat = AudioFormat.M4A,
+    val trimStartMs: Long? = null,
+    val trimEndMs: Long? = null
+)
+
+sealed interface DownloadProgress {
+    data class Progress(
+        val percent: Int,
+        val etaSeconds: Long? = null,
+        val line: String? = null
+    ) : DownloadProgress
+
+    data class Completed(val result: DownloadResult) : DownloadProgress
+
+    data class Failed(val message: String, val cause: Throwable? = null) : DownloadProgress
+
+    data object Cancelled : DownloadProgress
+}
+
+data class DownloadResult(
+    val outputFilePath: String,
+    val fileName: String,
+    val mediaType: MediaType,
+    val durationMs: Long,
+    val fileSizeBytes: Long,
+    val videoInfo: VideoInfo? = null
+)
+
+data class ExtractorUpdateStatus(
+    val updated: Boolean,
+    val version: String? = null,
+    val message: String
+)
+
+data class SliceRequest(
+    val processId: String,
+    val sourceFilePath: String,
+    val workDirectoryPath: String,
+    val targetTreeUri: String,
+    val targetRelativePath: String,
+    val albumTitle: String,
+    val artistName: String? = null,
+    val coverArtPath: String? = null,
+    val outputFormat: AudioFormat? = null,
+    val segments: List<SliceSegment>
+)
+
+sealed interface SliceProgress {
+    data class ProcessingTrack(
+        val currentTrackIndex: Int,
+        val totalTracks: Int,
+        val trackTitle: String
+    ) : SliceProgress
+
+    data class Completed(val outputs: List<SlicedTrackOutput>) : SliceProgress
+
+    data class Failed(val message: String, val cause: Throwable? = null) : SliceProgress
+
+    data object Cancelled : SliceProgress
+}
+
+data class SlicedTrackOutput(
+    val segment: SliceSegment,
+    val safEntry: SafFileEntry,
+    val partialHashHex: String
+)
+
+data class SafFileEntry(
+    val documentUri: String,
+    val relativePath: String,
+    val fileName: String,
+    val fileSizeBytes: Long,
+    val mediaType: MediaType
+)
+
+data class LocalMediaMetadata(
+    val title: String?,
+    val artist: String?,
+    val album: String?,
+    val trackNumber: Int?,
+    val durationMs: Long
+)
+
+data class PlaybackState(
+    val currentItem: MediaItem? = null,
+    val queue: List<MediaItem> = emptyList(),
+    val currentIndex: Int = -1,
+    val isPlaying: Boolean = false,
+    val isBuffering: Boolean = false,
+    val positionMs: Long = 0L,
+    val durationMs: Long = 0L,
+    val playbackSpeed: Float = 1.0f,
+    val repeatMode: RepeatMode = RepeatMode.OFF,
+    val shuffleEnabled: Boolean = false,
+    val sleepTimer: SleepTimerOption = SleepTimerOption.Off,
+    val chapters: List<MediaChapter> = emptyList(),
+    val isConnected: Boolean = false
+) {
+    /**
+     * Active chapter corresponding to [positionMs], or null when before the first chapter or empty.
+     */
+    val activeChapter: MediaChapter?
+        get() = chapters.lastOrNull { chapter ->
+            positionMs >= chapter.startMs && (chapter.endMs == null || positionMs < chapter.endMs)
+        }
+}

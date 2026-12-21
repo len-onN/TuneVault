@@ -1,0 +1,314 @@
+# 02 — Arquitetura de Software, POO, SOLID e Design Patterns
+
+> **Propósito deste documento:** Definir a estrutura arquitetural da aplicação, as fronteiras entre camadas, o uso pragmático de Programação Orientada a Objetos (POO), Clean Code e Design Patterns em Kotlin, os contratos principais do Domínio e o esquema relacional do banco de dados (`Room`).
+
+---
+
+## 1. Visão Macro: Clean Architecture Pragmática + UDF
+
+A aplicação adota **Clean Architecture em 3 camadas concêntricas** combinada com **Fluxo Unidirecional de Dados (UDF / MVI)** na interface em Jetpack Compose.
+
+```mermaid
+flowchart TD
+    subgraph Presentation["Camada Presentation (Jetpack Compose + ViewModels)"]
+        UI["Telas Adaptativas (Phone / Tablet)"]
+        VM["ViewModels (StateFlow<UiState> + Intents)"]
+    end
+
+    subgraph PlaybackAndWorkers["Camada Platform Services (Android 13-16)"]
+        MS["MediaSessionService (ExoPlayer)"]
+        WM["WorkManager (DownloadWorker / SliceWorker)"]
+    end
+
+    subgraph Domain["Camada Domain (Kotlin Puro — Zero Android SDK)"]
+        UC["Use Cases / Interactors"]
+        MODEL["Rich Domain Models (Imutáveis)"]
+        PORTS["Interfaces / Gateways (Repositories & Engines)"]
+    end
+
+    subgraph Data["Camada Data (Infraestrutura & Persistência)"]
+        REPO["Repository Implementations"]
+        ROOM["Room SQLite + DataStore"]
+        SAF["SAF Storage + Fast Fingerprint Scanner"]
+        YTDLP["youtubedl-android (yt-dlp + FFmpeg)"]
+        MB["MusicBrainz & CoverArt HTTP Client"]
+    end
+
+    UI --> VM
+    VM --> UC
+    VM --> MS
+    WM --> UC
+    MS --> PORTS
+    UC --> MODEL
+    UC --> PORTS
+    REPO -.->|implementa| PORTS
+    REPO --> ROOM
+    REPO --> SAF
+    REPO --> YTDLP
+    REPO --> MB
+```
+
+### 1.1. Regra de Dependência Estrita
+1. **`domain` não conhece ninguém:** É composto 100% por Kotlin padrão (`kotlin.*`, `kotlinx.coroutines.flow.*`). **É proibido** importar `android.*`, `androidx.*`, `Room`, `Retrofit/Ktor` ou `YoutubeDL` dentro de `domain`. Isso garante lógica de negócio 100% testável na JVM em milissegundos.
+2. **`data` e `service` dependem de `domain`:** Implementam as interfaces (*Ports/Gateways*) definidas no `domain` (Inversão de Dependência — **D** do SOLID).
+3. **`presentation` depende de `domain`:** Consome `UseCases` e modelos do `domain`, expondo `StateFlow<UiState>` imutáveis para os `@Composable`.
+
+---
+
+## 2. Estrutura de Pacotes do Projeto
+
+Para manter compilação rápida em um projeto pessoal sem o peso de configurar dezenas de `build.gradle.kts`, iniciamos em módulo `:app` com **isolamento estrito de pacotes** (pronto para extração multi-módulo caso desejado no futuro):
+
+```text
+com.personal.tunevault/
+├── core/
+│   ├── common/          # AppResult<T, E>, DispatcherProvider, extensões puras de tempo/formatação
+│   ├── di/              # Módulos Hilt (@Module, @Binds, @Provides)
+│   └── designsystem/    # Tema Material 3, tipografia, componentes base adaptativos
+├── domain/
+│   ├── model/           # Entidades ricas: MediaItem, MediaChapter, SlicingTimeline, SliceSegment, Playlist...
+│   ├── repository/      # Contratos de persistência: MediaRepository, PlaylistRepository, ChapterRepository
+│   ├── service/         # Gateways externos: VideoExtractorGateway, AudioSlicerGateway, TracklistProvider...
+│   └── usecase/         # Casos de uso orquestradores (download, fatiamento, auto-healing, capítulos, playback)
+├── data/
+│   ├── local/
+│   │   ├── db/          # TuneVaultDatabase, Entities Room, DAOs, Mappers DB <-> Domain
+│   │   ├── datastore/   # UserPreferencesDataStore (pasta raiz SAF, qualidades padrão)
+│   │   └── saf/         # SafStorageManager, FastContentHasher, LibraryAutoHealScanner
+│   ├── remote/
+│   │   ├── youtube/     # YtDlpExtractorAdapter, YtDlpRequestBuilder
+│   │   └── musicbrainz/ # MusicBrainzApiClient, DTOs JSON, RateLimiter
+│   ├── media/
+│   │   └── ffmpeg/      # FfmpegAudioSlicerAdapter, FfmpegCommandBuilder, SilenceDetectorParser
+│   └── repository/      # Implementações concretas dos repositórios do Domain
+├── playback/
+│   ├── service/         # PlaybackService (MediaSessionService), notificações de mídia
+│   └── controller/      # PlaybackControllerImpl, PreviewTransitionPlayer (para o Estúdio)
+├── worker/
+│   ├── DownloadWorker.kt
+│   └── AlbumSliceWorker.kt
+└── presentation/
+    ├── navigation/      # AdaptiveAppScaffold (NavigationBar vs NavigationRail), Rotas tipadas
+    ├── library/         # Telas Tudo, Pastas, Playlists (Single-pane e Two-pane)
+    ├── download/        # Tela/BottomSheet de captura de URL + Share Intent Receiver Activity
+    ├── studio/          # Estúdio de Fatiamento + Importador de Tracklist
+    ├── player/          # MiniPlayer + ExpandedPlayer (com abas Fila e Índice/Capítulos)
+    └── settings/        # Ajustes SAF, Reconciliação e Auto-Update do yt-dlp
+```
+
+---
+
+## 3. Uso Adequado de POO, SOLID e Design Patterns (Sem *Overengineering*)
+
+Em Kotlin moderno, a melhor engenharia combina **POO (polimorfismo por interfaces, encapsulamento de invariantes em objetos de domínio)** com **Programação Funcional/Reativa (imutabilidade, `sealed interface`, `Flow`)**. Abaixo estão os padrões aplicados onde realmente resolvem problemas do projeto:
+
+### 3.1. Catálogo de Design Patterns Aplicados
+
+| Design Pattern | Onde é Aplicado | Problema Real que Resolve | Princípio SOLID |
+| :--- | :--- | :--- | :--- |
+| **Strategy** | `TracklistProvider` (4 implementações: *YT Metadata*, *YT Comments*, *MusicBrainz*, *Raw Text*) | Permite extrair minutagens de fontes totalmente distintas entregando uma mesma lista `List<TimeSegment>` tanto para o **Estúdio de Fatiamento** quanto para o **Índice Clicável de Podcasts** | **OCP** (Aberto para novas fontes sem tocar no Estúdio/Player) e **LSP** |
+| **Rich Domain Model + Memento Imutável** | `SlicingTimeline` e `SliceSegment` | Encapsula regras críticas (Offset em Cascata, validação de sobreposição/limites, *Snap* em silêncios). Por ser imutável, uma simples pilha `ArrayDeque<SlicingTimeline>` entrega **Undo/Redo (`Desfazer`)** instantâneo e livre de *bugs* de mutação | **SRP** (Regras matemáticas de corte não vazam para a UI/ViewModel) |
+| **Adapter / Gateway** | `YtDlpExtractorAdapter`, `FfmpegAudioSlicerAdapter`, `SafStorageManager`, `PlaybackControllerImpl` | Isola bibliotecas pesadas C++/Java/Android (`youtubedl-android`, `FFmpeg`, `ExoPlayer`, `DocumentFile`) atrás de interfaces Kotlin limpas baseadas em `suspend` e `Flow` | **DIP** (Domínio não depende de detalhes de frameworks) e **ISP** |
+| **Builder** | `YtDlpRequestBuilder` e `FfmpegCommandBuilder` | Evita concatenação frágil de flags CLI (`-ss`, `-to`, `-c copy`, metadados com aspas/acentos), permitindo testar unitariamente a geração exata dos comandos antes mesmo de invocar binários nativos | **SRP** |
+| **Repository (SSOT)** | `MediaRepositoryImpl`, `PlaylistRepositoryImpl`, `ChapterRepositoryImpl` | Faz do banco `Room` a *Single Source of Truth* (Fonte Única da Verdade): workers e scanners gravam no banco, e a UI atualiza automaticamente observando `Flow` | **SRP** e **DIP** |
+| **Observer Reativo (UDF)** | `StateFlow<UiState>` nos ViewModels + `Flow` nos DAOs Room | Sincroniza barra de progresso do player, destaque automático do capítulo atual do podcast e progresso de downloads sem *callbacks* manuais ou *memory leaks* | Baixo acoplamento |
+
+### 3.2. Onde **NÃO** Usar Herança / POO Clássica (Anti-Patterns Evitados)
+1. **Proibido `BaseViewModel`, `BaseActivity` ou hierarquias de herança na UI:** Em Jetpack Compose utiliza-se **Composição sobre Herança** (*Stateless Composables* recebendo estado e lambdas).
+2. **Proibido "Use Case Pass-Through" vazio sem critério:** Se uma leitura é apenas observar uma lista direta do repositório sem regra adicional (ex: listar pastas), o ViewModel pode observar o repositório ou um UseCase enxuto, mas **toda operação que coordena regras ou múltiplos gateways** (ex: `ReconcileLibraryUseCase`, `SliceAlbumUseCase`, `ImportTracklistUseCase`, `PlayScopeUseCase`) **deve** residir em um Use Case testável no `domain`.
+3. **Proibido exceções não checadas para fluxo esperado de erro:** Falhas previsíveis (rede indisponível, link inválido do YouTube, permissão SAF revogada, MusicBrainz sem resultados) retornam tipos explícitos `sealed interface AppResult<out D, out E : DomainError>` em vez de estourar `try/catch` genéricos pela UI.
+
+---
+
+## 4. Contratos Principais do Domínio (Referência para Implementação)
+
+Estes contratos servem de âncora para que todas as sessões de desenvolvimento mantenham compatibilidade exata:
+
+```kotlin
+package com.personal.tunevault.domain.model
+
+enum class MediaType { AUDIO, VIDEO }
+
+enum class SegmentSource {
+    YOUTUBE_NATIVE,
+    YOUTUBE_DESCRIPTION,
+    YOUTUBE_COMMENT,
+    MUSICBRAINZ,
+    USER_MANUAL
+}
+
+/** Representa um intervalo de tempo reutilizável tanto para Capítulos Clicáveis quanto para Fatiamento. */
+data class TimeSegment(
+    val title: String,
+    val startMs: Long,
+    val endMs: Long?, // Pode ser null durante parsing antes de conhecer a duração final
+    val source: SegmentSource
+) {
+    init {
+        require(startMs >= 0) { "startMs cannot be negative: $startMs" }
+        require(endMs == null || endMs > startMs) { "endMs ($endMs) must be greater than startMs ($startMs)" }
+    }
+}
+
+/** Entidade Rica do Estúdio de Fatiamento: imutável e 100% testável em memória. */
+data class SliceSegment(
+    val id: String,
+    val trackNumber: Int,
+    val title: String,
+    val startMs: Long,
+    val endMs: Long
+) {
+    init {
+        require(startMs >= 0 && endMs > startMs) { "Invalid slice range: [$startMs, $endMs]" }
+    }
+    val durationMs: Long get() = endMs - startMs
+}
+
+data class SlicingTimeline(
+    val totalDurationMs: Long,
+    val segments: List<SliceSegment>
+) {
+    /** Ajusta uma faixa e, se cascade=true, propaga o mesmo deltaMs para todas as faixas seguintes (k..N). */
+    fun adjustStart(index: Int, deltaMs: Long, cascade: Boolean): SlicingTimeline { /* ... */ }
+    fun adjustEnd(index: Int, deltaMs: Long, cascade: Boolean): SlicingTimeline { /* ... */ }
+
+    /** Encaixa fronteiras próximas (dentro de toleranceMs) aos intervalos reais de silêncio detectados. */
+    fun snapToSilences(silences: List<LongRange>, toleranceMs: Long = 5_000L): SlicingTimeline { /* ... */ }
+}
+```
+
+```kotlin
+package com.personal.tunevault.domain.service
+
+import com.personal.tunevault.core.common.AppResult
+import com.personal.tunevault.domain.model.*
+
+/** Strategy Pattern: cada fonte de minutagem implementa este contrato. */
+interface TracklistProvider {
+    val sourceType: SegmentSource
+    suspend fun discover(query: TracklistQuery): AppResult<List<TracklistCandidate>, DomainError>
+}
+
+data class TracklistCandidate(
+    val providerLabel: String,      // Ex: "Comentário de @RockFan (420 likes)" ou "MusicBrainz: UK 1973 CD (10 faixas)"
+    val coverArtUrl: String? = null,
+    val segments: List<TimeSegment>
+)
+```
+
+---
+
+## 5. Modelo Relacional do Banco de Dados (`Room` — SQLite)
+
+O banco local gerencia **metadados, playlists, capítulos clicáveis, fila de downloads, rascunhos do estúdio e impressões digitais do Auto-Healing**.
+
+```mermaid
+erDiagram
+    MONITORED_ROOTS {
+        long id PK
+        string treeUri UK
+        string displayName
+        boolean isPrimaryRoot
+        long addedAtEpochMs
+    }
+
+    MEDIA_ITEMS {
+        long id PK
+        string documentUri UK
+        string relativePath "'' = Pasta Geral, 'Rock/Floyd' = Subpasta"
+        string fileName
+        string title
+        string artist
+        string album
+        int trackNumber
+        string mediaType "AUDIO | VIDEO"
+        long durationMs
+        long fileSizeBytes
+        string partialHashHex "Fast Hash 128KB para Auto-Healing"
+        string thumbnailPath
+        string sourceYoutubeId
+        string rawDescription "Cache offline para extrair capítulos sem internet"
+        long lastPlayedPositionMs "Retomada de podcasts e vídeos longos"
+        boolean isMissing
+        long createdAtEpochMs
+    }
+
+    MEDIA_CHAPTERS {
+        long id PK
+        long mediaId FK
+        string title
+        long startMs
+        long endMs
+        string source "YOUTUBE_NATIVE | DESCRIPTION | COMMENT | USER_MANUAL"
+        int orderIndex
+    }
+
+    PLAYLISTS {
+        long id PK
+        string name
+        string description
+        long createdAtEpochMs
+        long updatedAtEpochMs
+    }
+
+    PLAYLIST_ENTRIES {
+        long id PK
+        long playlistId FK
+        long mediaId FK
+        int positionIndex
+        long addedAtEpochMs
+    }
+
+    DOWNLOAD_TASKS {
+        string id PK
+        string youtubeUrl
+        string title
+        string mode "VIDEO | SINGLE_AUDIO | ALBUM_TO_SLICE"
+        string targetRelativePath
+        long targetPlaylistId
+        long trimStartMs
+        long trimEndMs
+        string status
+        int progressPercent
+        string rawTempFilePath
+        string errorMessage
+        long createdAtEpochMs
+    }
+
+    SLICING_DRAFTS {
+        long id PK
+        string sourceFilePath
+        string sourceYoutubeUrl
+        string albumTitle
+        string artistName
+        string coverArtPath
+        string targetRelativePath
+        boolean createPlaylist
+        string segmentsJson
+        long updatedAtEpochMs
+    }
+
+    MEDIA_ITEMS ||--o{ MEDIA_CHAPTERS : "possui capítulos/marcadores (CASCADE)"
+    PLAYLISTS ||--o{ PLAYLIST_ENTRIES : "contém itens (CASCADE)"
+    MEDIA_ITEMS ||--o{ PLAYLIST_ENTRIES : "referenciado em (CASCADE)"
+```
+
+### 5.1. Índices Obrigatórios de Performance no Room
+* `media_items`:
+  * `Index(value = ["fileSizeBytes", "partialHashHex"])` → Garante busca `O(1)` durante a reconciliação (*Auto-Healing*) mesmo com milhares de músicas movidas de pasta.
+  * `Index(value = ["relativePath"])` → Acelera a filtragem instantânea de *"Tocar apenas Pasta Geral"* vs *"Tocar Subpasta X"*.
+  * `Index(value = ["documentUri"], unique = true)` → Evita duplicidade na varredura SAF.
+* `media_chapters`:
+  * `Index(value = ["mediaId", "startMs"])` → Carrega o índice clicável ordenado de qualquer podcast/vídeo instantaneamente.
+* `playlist_entries`:
+  * `Index(value = ["playlistId", "positionIndex"])` → Ordenação rápida de playlists e *drag-and-drop*.
+
+---
+
+## 6. Estratégia de Testes Automatizados (Clean Code Verification)
+
+Cada sessão agêntica deve validar seu código com testes rápidos na JVM (`./gradlew testDebugUnitTest`), focando onde o retorno sobre investimento é alto:
+1. **`TimestampParserTest`:** Dezenas de variações reais de descrições e comentários do YouTube (`00:00`, `1:02:34`, `[03:12]`, timestamps no fim da linha, linhas de texto comuns misturadas).
+2. **`SlicingTimelineTest`:** Offset em cascata positivo/negativo, trava em `0ms` e `totalDurationMs`, hiatos de silêncio desvinculados, *Auto-Snap* em silêncios simulados e pilha de *Undo*.
+3. **`LibraryAutoHealScannerTest`:** Simulação de arquivos movidos de `Pasta Geral` para `Subpasta A/B` e renomeados, comprovando que o `mediaId` original e as `PlaylistEntries`/`MediaChapters` permanecem 100% intactos.
+4. **`FfmpegCommandBuilderTest` & `SilenceDetectorParserTest`:** Validação determinística das listas de argumentos e parsing de logs do `silencedetect`.

@@ -1,0 +1,392 @@
+package com.personal.tunevault.data.remote.musicbrainz
+
+import com.personal.tunevault.core.common.AppResult
+import com.personal.tunevault.core.common.DomainError
+import com.personal.tunevault.data.local.db.mapper.SliceSegmentsSerializer
+import io.ktor.client.HttpClient
+import io.ktor.client.engine.HttpClientEngineBase
+import io.ktor.client.engine.HttpClientEngineConfig
+import io.ktor.client.plugins.contentnegotiation.ContentNegotiation
+import io.ktor.client.request.HttpRequestData
+import io.ktor.client.request.HttpResponseData
+import io.ktor.http.ContentType
+import io.ktor.http.HttpHeaders
+import io.ktor.http.HttpMethod
+import io.ktor.http.HttpProtocolVersion
+import io.ktor.http.HttpStatusCode
+import io.ktor.http.headersOf
+import io.ktor.serialization.kotlinx.json.json
+import io.ktor.util.date.GMTDate
+import io.ktor.utils.io.ByteReadChannel
+import io.ktor.utils.io.InternalAPI
+import java.io.IOException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
+import kotlinx.coroutines.test.runTest
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class MusicBrainzApiClientTest {
+
+    @Test
+    fun `searchReleases sends mandatory User-Agent, Lucene query, limit, and parses realistic JSON`() = runTest {
+        val capturedRequests = mutableListOf<HttpRequestData>()
+        val client = createHttpClient(followRedirects = true) { request ->
+            capturedRequests += request
+            jsonResponse(SEARCH_RELEASES_JSON)
+        }
+        val api = MusicBrainzApiClient(client, clock = { 1_000L }, delayFn = {})
+
+        val result = api.searchReleases(artist = "Pink Floyd", album = "The Dark Side of the Moon", limit = 5)
+
+        assertTrue("Expected Success but got $result", result is AppResult.Success)
+        val releases = (result as AppResult.Success).data
+        assertEquals(2, releases.size)
+        assertEquals("f5093c06-23e3-404f-aeaa-40f72885ee3a", releases[0].id)
+        assertEquals("The Dark Side of the Moon", releases[0].title)
+        assertEquals("GB", releases[0].country)
+        assertEquals("1973-03-01", releases[0].date)
+        assertEquals(10, releases[0].trackCount)
+        assertEquals("Vinyl", releases[0].media.first().format)
+
+        assertEquals(1, capturedRequests.size)
+        val req = capturedRequests.single()
+        assertEquals(MusicBrainzApiClient.USER_AGENT, req.headers[HttpHeaders.UserAgent])
+        assertEquals("application/json", req.headers[HttpHeaders.Accept])
+        assertEquals("json", req.url.parameters["fmt"])
+        assertEquals("5", req.url.parameters["limit"])
+        assertEquals(
+            """artist:"Pink Floyd" AND release:"The Dark Side of the Moon"""",
+            req.url.parameters["query"]
+        )
+        assertTrue(req.url.encodedPath.endsWith("/ws/2/release/"))
+    }
+
+    @Test
+    fun `getReleaseDetails hits recordings endpoint and parses track lengths and cover art info`() = runTest {
+        val capturedRequests = mutableListOf<HttpRequestData>()
+        val client = createHttpClient(followRedirects = true) { request ->
+            capturedRequests += request
+            jsonResponse(DARK_SIDE_RELEASE_DETAIL_JSON)
+        }
+        val api = MusicBrainzApiClient(client, clock = { 5_000L }, delayFn = {})
+
+        val result = api.getReleaseDetails("f5093c06-23e3-404f-aeaa-40f72885ee3a")
+
+        assertTrue("Expected Success but got $result", result is AppResult.Success)
+        val detail = (result as AppResult.Success).data
+        assertEquals("f5093c06-23e3-404f-aeaa-40f72885ee3a", detail.id)
+        assertEquals("GB", detail.country)
+        assertEquals(true, detail.coverArtArchive?.front)
+        assertEquals(1, detail.media.size)
+        assertEquals("CD", detail.media[0].format)
+        assertEquals(10, detail.media[0].tracks.size)
+        assertEquals("Speak to Me", detail.media[0].tracks[0].title)
+        assertEquals(65_000L, detail.media[0].tracks[0].length)
+
+        val req = capturedRequests.single()
+        assertEquals(MusicBrainzApiClient.USER_AGENT, req.headers[HttpHeaders.UserAgent])
+        assertEquals("recordings", req.url.parameters["inc"])
+        assertEquals("json", req.url.parameters["fmt"])
+        assertEquals("/ws/2/release/f5093c06-23e3-404f-aeaa-40f72885ee3a", req.url.encodedPath)
+    }
+
+    @Test
+    fun `rate limiter enforces minimum 1100ms interval between sequential and concurrent calls`() = runTest {
+        var nowMs = 10_000L
+        val recordedDelays = mutableListOf<Long>()
+        val callTimestamps = mutableListOf<Long>()
+        val client = createHttpClient(followRedirects = true) {
+            callTimestamps += nowMs
+            nowMs += 100L // simulate 100ms request latency
+            jsonResponse(SEARCH_RELEASES_JSON)
+        }
+        val api = MusicBrainzApiClient(
+            httpClient = client,
+            clock = { nowMs },
+            delayFn = { ms ->
+                recordedDelays += ms
+                nowMs += ms
+            }
+        )
+
+        val first = async { api.searchReleases(artist = "Pink Floyd", album = null) }
+        val second = async { api.searchReleases(artist = "Led Zeppelin", album = null) }
+        val third = async { api.searchReleases(artist = "Radiohead", album = null) }
+        first.await()
+        second.await()
+        third.await()
+
+        assertEquals(listOf(1_100L, 1_100L), recordedDelays)
+        assertEquals(3, callTimestamps.size)
+        assertTrue(callTimestamps[1] - callTimestamps[0] >= MusicBrainzApiClient.MIN_REQUEST_INTERVAL_MS)
+        assertTrue(callTimestamps[2] - callTimestamps[1] >= MusicBrainzApiClient.MIN_REQUEST_INTERVAL_MS)
+
+        // Advance clock by 500ms after completion -> should wait only 600ms
+        nowMs += 500L
+        api.searchReleases(artist = "Tool", album = null)
+        assertEquals(600L, recordedDelays.last())
+
+        // Advance clock by 1500ms after completion -> should wait 0ms (no delay recorded)
+        val countBefore = recordedDelays.size
+        nowMs += 1_500L
+        api.searchReleases(artist = "Opeth", album = null)
+        assertEquals(countBefore, recordedDelays.size)
+    }
+
+    @Test
+    fun `resolveCoverArtUrl follows 307 redirect from Cover Art Archive`() = runTest {
+        val mbid = "f5093c06-23e3-404f-aeaa-40f72885ee3a"
+        val redirectedUrl = "https://ia800100.us.archive.org/12/items/mbid-$mbid/front-500.jpg"
+        val requests = mutableListOf<HttpRequestData>()
+
+        val client = createHttpClient(followRedirects = true) { request ->
+            requests += request
+            if (request.url.host == "coverartarchive.org") {
+                HttpResponseData(
+                    statusCode = HttpStatusCode.TemporaryRedirect,
+                    requestTime = GMTDate(),
+                    headers = headersOf(HttpHeaders.Location, redirectedUrl),
+                    version = HttpProtocolVersion.HTTP_1_1,
+                    body = ByteReadChannel.Empty,
+                    callContext = Dispatchers.Unconfined + Job()
+                )
+            } else {
+                HttpResponseData(
+                    statusCode = HttpStatusCode.OK,
+                    requestTime = GMTDate(),
+                    headers = headersOf(HttpHeaders.ContentType, ContentType.Image.JPEG.toString()),
+                    version = HttpProtocolVersion.HTTP_1_1,
+                    body = ByteReadChannel.Empty,
+                    callContext = Dispatchers.Unconfined + Job()
+                )
+            }
+        }
+        val api = MusicBrainzApiClient(client, clock = { 0L }, delayFn = {})
+
+        val result = api.resolveCoverArtUrl(mbid)
+
+        assertTrue("Expected Success but got $result", result is AppResult.Success)
+        assertEquals(redirectedUrl, (result as AppResult.Success).data)
+        assertEquals(2, requests.size)
+        assertEquals(HttpMethod.Head, requests[0].method)
+        assertEquals(MusicBrainzApiClient.USER_AGENT, requests[0].headers[HttpHeaders.UserAgent])
+        assertEquals(redirectedUrl, requests[1].url.toString())
+    }
+
+    @Test
+    fun `resolveCoverArtUrl falls back to GET on 405 and returns null on 404`() = runTest {
+        val mbid = "a1b2c3d4-e5f6-4789-8012-3456789abcde"
+        val methods = mutableListOf<HttpMethod>()
+        val client405 = createHttpClient(followRedirects = true) { request ->
+            methods += request.method
+            if (request.method == HttpMethod.Head) {
+                emptyResponse(HttpStatusCode.MethodNotAllowed)
+            } else {
+                emptyResponse(HttpStatusCode.OK)
+            }
+        }
+        val api405 = MusicBrainzApiClient(client405, clock = { 0L }, delayFn = {})
+        val res405 = api405.resolveCoverArtUrl(mbid)
+        assertTrue("Expected Success for 405 fallback but got $res405", res405 is AppResult.Success)
+        assertEquals(api405.buildCoverArtUrl(mbid), (res405 as AppResult.Success).data)
+        assertEquals(listOf(HttpMethod.Head, HttpMethod.Get), methods)
+
+        val client404 = createHttpClient(followRedirects = true) {
+            emptyResponse(HttpStatusCode.NotFound)
+        }
+        val api404 = MusicBrainzApiClient(client404, clock = { 0L }, delayFn = {})
+        val res404 = api404.resolveCoverArtUrl(mbid)
+        assertTrue("Expected Success(null) for 404 but got $res404", res404 is AppResult.Success)
+        assertNull((res404 as AppResult.Success).data)
+    }
+
+    @Test
+    fun `HTTP errors, blank queries, invalid MBID, and IOException map to typed DomainErrors`() = runTest {
+        val client503 = createHttpClient(followRedirects = true) {
+            emptyResponse(HttpStatusCode.ServiceUnavailable)
+        }
+        val api503 = MusicBrainzApiClient(client503, clock = { 0L }, delayFn = {})
+        val err503 = api503.searchReleases(artist = "Artist", album = "Album")
+        assertTrue("Expected Failure but got $err503", err503 is AppResult.Failure)
+        val net503 = (err503 as AppResult.Failure).error as DomainError.Network
+        assertEquals("Unexpected 503 error: $net503", 503, net503.httpCode)
+
+        val blankErr = api503.searchReleases(artist = "  ", album = "")
+        assertTrue(blankErr is AppResult.Failure)
+        assertTrue((blankErr as AppResult.Failure).error is DomainError.InvalidInput)
+
+        val badMbid = api503.getReleaseDetails("../evil")
+        assertTrue(badMbid is AppResult.Failure)
+        assertTrue((badMbid as AppResult.Failure).error is DomainError.InvalidInput)
+
+        val client404 = createHttpClient(followRedirects = true) {
+            emptyResponse(HttpStatusCode.NotFound)
+        }
+        val api404 = MusicBrainzApiClient(client404, clock = { 0L }, delayFn = {})
+        val err404 = api404.getReleaseDetails("00000000-0000-0000-0000-000000000000")
+        assertTrue(err404 is AppResult.Failure)
+        assertTrue((err404 as AppResult.Failure).error is DomainError.NotFound)
+
+        val clientIo = createHttpClient(followRedirects = true) {
+            throw IOException("Network unreachable")
+        }
+        val apiIo = MusicBrainzApiClient(clientIo, clock = { 0L }, delayFn = {})
+        val errIo = apiIo.searchReleases(artist = "Pink Floyd", album = null)
+        assertTrue(errIo is AppResult.Failure)
+        assertTrue((errIo as AppResult.Failure).error is DomainError.Network)
+
+        val clientBadJson = createHttpClient(followRedirects = true) {
+            jsonResponse("{ invalid json")
+        }
+        val apiBadJson = MusicBrainzApiClient(clientBadJson, clock = { 0L }, delayFn = {})
+        val errBadJson = apiBadJson.searchReleases(artist = "Pink Floyd", album = null)
+        assertTrue(errBadJson is AppResult.Failure)
+        assertTrue((errBadJson as AppResult.Failure).error is DomainError.Network)
+    }
+
+    @Test
+    fun `buildLuceneQuery escapes Lucene special characters`() = runTest {
+        val client = createHttpClient(followRedirects = true) { jsonResponse(SEARCH_RELEASES_JSON) }
+        val api = MusicBrainzApiClient(client, clock = { 0L }, delayFn = {})
+
+        assertEquals(
+            """artist:"AC\/DC" AND release:"Back in Black \(Remaster\)"""",
+            api.buildLuceneQuery("AC/DC", "Back in Black (Remaster)")
+        )
+        assertEquals("""release:"Animals"""", api.buildLuceneQuery(null, "  Animals  "))
+        assertNull(api.buildLuceneQuery(" ", null))
+    }
+
+    private fun createHttpClient(
+        followRedirects: Boolean,
+        handler: suspend (HttpRequestData) -> HttpResponseData
+    ): HttpClient = HttpClient(FakeHttpClientEngine(handler)) {
+        expectSuccess = false
+        this.followRedirects = followRedirects
+        install(ContentNegotiation) {
+            json(SliceSegmentsSerializer.defaultJson)
+        }
+    }
+
+    private fun jsonResponse(body: String): HttpResponseData = HttpResponseData(
+        statusCode = HttpStatusCode.OK,
+        requestTime = GMTDate(),
+        headers = headersOf(HttpHeaders.ContentType, ContentType.Application.Json.toString()),
+        version = HttpProtocolVersion.HTTP_1_1,
+        body = ByteReadChannel(body),
+        callContext = Dispatchers.Unconfined + Job()
+    )
+
+    private fun emptyResponse(status: HttpStatusCode): HttpResponseData = HttpResponseData(
+        statusCode = status,
+        requestTime = GMTDate(),
+        headers = headersOf(),
+        version = HttpProtocolVersion.HTTP_1_1,
+        body = ByteReadChannel.Empty,
+        callContext = Dispatchers.Unconfined + Job()
+    )
+
+    private class FakeHttpClientEngine(
+        private val handler: suspend (HttpRequestData) -> HttpResponseData
+    ) : HttpClientEngineBase("fake") {
+        override val config: HttpClientEngineConfig = HttpClientEngineConfig()
+        @OptIn(InternalAPI::class)
+        override suspend fun execute(data: HttpRequestData): HttpResponseData = handler(data)
+    }
+
+    companion object {
+        val SEARCH_RELEASES_JSON = """
+            {
+              "created": "2026-12-21T16:00:00.000Z",
+              "count": 2,
+              "offset": 0,
+              "releases": [
+                {
+                  "id": "f5093c06-23e3-404f-aeaa-40f72885ee3a",
+                  "score": 100,
+                  "status": "Official",
+                  "title": "The Dark Side of the Moon",
+                  "date": "1973-03-01",
+                  "country": "GB",
+                  "track-count": 10,
+                  "artist-credit": [
+                    {
+                      "name": "Pink Floyd",
+                      "artist": {
+                        "id": "83d91898-7763-47d7-b03b-b92132375c47",
+                        "name": "Pink Floyd",
+                        "sort-name": "Pink Floyd"
+                      }
+                    }
+                  ],
+                  "release-group": {
+                    "id": "f5093c06-23e3-404f-aeaa-40f72885ee3a",
+                    "primary-type": "Album",
+                    "first-release-date": "1973-03-01"
+                  },
+                  "media": [
+                    {
+                      "format": "Vinyl",
+                      "track-count": 10
+                    }
+                  ]
+                },
+                {
+                  "id": "b84ee12a-09ef-421b-82de-0441a926375b",
+                  "score": 96,
+                  "status": "Official",
+                  "title": "The Dark Side of the Moon",
+                  "date": "1994",
+                  "country": "US",
+                  "track-count": 10,
+                  "media": [
+                    {
+                      "format": "CD",
+                      "track-count": 10
+                    }
+                  ]
+                }
+              ]
+            }
+        """.trimIndent()
+
+        val DARK_SIDE_RELEASE_DETAIL_JSON = """
+            {
+              "id": "f5093c06-23e3-404f-aeaa-40f72885ee3a",
+              "title": "The Dark Side of the Moon",
+              "status": "Official",
+              "date": "1973-03-01",
+              "country": "GB",
+              "cover-art-archive": {
+                "artwork": true,
+                "count": 4,
+                "front": true,
+                "back": true
+              },
+              "media": [
+                {
+                  "position": 1,
+                  "format": "CD",
+                  "track-count": 10,
+                  "tracks": [
+                    { "id": "t1", "number": "1", "position": 1, "title": "Speak to Me", "length": 65000, "recording": { "id": "r1", "title": "Speak to Me", "length": 65000 } },
+                    { "id": "t2", "number": "2", "position": 2, "title": "Breathe (In the Air)", "length": 169000, "recording": { "id": "r2", "title": "Breathe (In the Air)", "length": 169000 } },
+                    { "id": "t3", "number": "3", "position": 3, "title": "On the Run", "length": 215000 },
+                    { "id": "t4", "number": "4", "position": 4, "title": "Time", "length": 413000 },
+                    { "id": "t5", "number": "5", "position": 5, "title": "The Great Gig in the Sky", "length": 284000 },
+                    { "id": "t6", "number": "6", "position": 6, "title": "Money", "length": 382000 },
+                    { "id": "t7", "number": "7", "position": 7, "title": "Us and Them", "length": 469000 },
+                    { "id": "t8", "number": "8", "position": 8, "title": "Any Colour You Like", "length": 206000 },
+                    { "id": "t9", "number": "9", "position": 9, "title": "Brain Damage", "length": 226000 },
+                    { "id": "t10", "number": "10", "position": 10, "title": "Eclipse", "length": null, "recording": { "id": "r10", "title": "Eclipse", "length": 124000 } }
+                  ]
+                }
+              ]
+            }
+        """.trimIndent()
+    }
+}

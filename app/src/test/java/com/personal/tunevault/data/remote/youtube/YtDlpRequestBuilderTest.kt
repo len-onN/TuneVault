@@ -1,0 +1,276 @@
+package com.personal.tunevault.data.remote.youtube
+
+import com.personal.tunevault.data.local.db.mapper.SliceSegmentsSerializer
+import com.personal.tunevault.domain.model.AudioFormat
+import com.personal.tunevault.domain.model.DownloadMode
+import com.personal.tunevault.domain.model.DownloadRequest
+import com.personal.tunevault.domain.model.VideoQuality
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class YtDlpRequestBuilderTest {
+
+    private val builder = YtDlpRequestBuilder()
+
+    @Test
+    fun `buildVideoInfoRequest includes dump-single-json, no-playlist, skip-download and optional flat-playlist`() {
+        val request = builder.buildVideoInfoRequest(
+            canonicalUrl = "Pink Floyd\nhttps://m.youtube.com/watch?v=dQw4w9WgXcQ&list=RDdQw4w9WgXcQ&pp=abc",
+            flatPlaylist = true
+        )
+
+        assertTrue(request.hasOption("--dump-single-json"))
+        assertTrue(request.hasOption("--no-playlist"))
+        assertTrue(request.hasOption("--skip-download"))
+        assertTrue(request.hasOption("--no-warnings"))
+        assertTrue(request.hasOption("--flat-playlist"))
+
+        val command = request.buildCommand()
+        assertEquals("https://www.youtube.com/watch?v=dQw4w9WgXcQ", command.last())
+    }
+
+    @Test
+    fun `buildVideoInfoRequest omits flat-playlist when false`() {
+        val request = builder.buildVideoInfoRequest(
+            canonicalUrl = "https://youtu.be/dQw4w9WgXcQ?si=tracking",
+            flatPlaylist = false
+        )
+
+        assertFalse(request.hasOption("--flat-playlist"))
+        assertEquals("https://www.youtube.com/watch?v=dQw4w9WgXcQ", request.buildCommand().last())
+    }
+
+    @Test
+    fun `buildTopCommentsRequest uses ADR-03 bounded max_comments extractor args`() {
+        val request = builder.buildTopCommentsRequest(
+            canonicalUrl = "https://m.youtube.com/watch?v=abc123def45",
+            maxComments = 30
+        )
+
+        assertTrue(request.hasOption("--dump-single-json"))
+        assertTrue(request.hasOption("--skip-download"))
+        assertTrue(request.hasOption("--write-comments"))
+        assertEquals(
+            "youtube:comment_sort=top;max_comments=30,15,0,0",
+            request.getOption("--extractor-args")
+        )
+    }
+
+    @Test
+    fun `buildTopCommentsRequest clamps extreme maxComments values`() {
+        val tooHigh = builder.buildTopCommentsRequest("https://youtu.be/abc123def45", maxComments = 500)
+        assertEquals(
+            "youtube:comment_sort=top;max_comments=100,50,0,0",
+            tooHigh.getOption("--extractor-args")
+        )
+
+        val tooLow = builder.buildTopCommentsRequest("https://youtu.be/abc123def45", maxComments = 0)
+        assertEquals(
+            "youtube:comment_sort=top;max_comments=1,1,0,0",
+            tooLow.getOption("--extractor-args")
+        )
+    }
+
+    @Test
+    fun `buildDownloadRequest configures VIDEO mode with requested height and mp4 merge`() {
+        val request = builder.buildDownloadRequest(
+            DownloadRequest(
+                processId = "dl_1",
+                url = "https://m.youtube.com/watch?v=abc123def45&pp=xyz",
+                mode = DownloadMode.VIDEO,
+                outputDirectoryPath = "/data/cache/downloads/dl_1/",
+                videoQuality = VideoQuality.P1080
+            )
+        )
+
+        assertTrue(request.hasOption("--no-playlist"))
+        assertTrue(request.hasOption("--write-info-json"))
+        assertEquals("3", request.getOption("--retries"))
+        assertEquals("3", request.getOption("--fragment-retries"))
+        assertNull(request.getOption("--extractor-args"))
+        assertEquals("mp4", request.getOption("--merge-output-format"))
+        assertTrue(request.getOption("-f").orEmpty().contains("height<=1080"))
+        assertEquals(
+            "/data/cache/downloads/dl_1/${YtDlpRequestBuilder.OUTPUT_TEMPLATE}",
+            request.getOption("-o")
+        )
+        assertNull(request.getOption("--download-sections"))
+    }
+
+    @Test
+    fun `buildDownloadRequest configures audio best fallback and player client override`() {
+        val m4aRequest = builder.buildDownloadRequest(
+            request = DownloadRequest(
+                processId = "dl_m4a",
+                url = "https://www.youtube.com/watch?v=abc123def45",
+                mode = DownloadMode.SINGLE_AUDIO,
+                outputDirectoryPath = "/tmp/dl",
+                audioFormat = AudioFormat.M4A
+            ),
+            youtubePlayerClientsOverride = "android_vr,web_safari,web_embedded"
+        )
+        assertEquals("bestaudio[ext=m4a]/bestaudio/best", m4aRequest.getOption("-f"))
+        assertEquals(
+            "youtube:player_client=android_vr,web_safari,web_embedded",
+            m4aRequest.getOption("--extractor-args")
+        )
+
+        val opusRequest = builder.buildDownloadRequest(
+            DownloadRequest(
+                processId = "dl_opus",
+                url = "https://www.youtube.com/watch?v=abc123def45",
+                mode = DownloadMode.ALBUM_TO_SLICE,
+                outputDirectoryPath = "/tmp/dl",
+                audioFormat = AudioFormat.OPUS
+            )
+        )
+        assertEquals("bestaudio[acodec=opus]/bestaudio/best", opusRequest.getOption("-f"))
+        assertNull(opusRequest.getOption("--extractor-args"))
+
+        val mp3Request = builder.buildDownloadRequest(
+            DownloadRequest(
+                processId = "dl_mp3",
+                url = "https://www.youtube.com/watch?v=abc123def45",
+                mode = DownloadMode.SINGLE_AUDIO,
+                outputDirectoryPath = "/tmp/dl",
+                audioFormat = AudioFormat.MP3
+            )
+        )
+        assertEquals("bestaudio/best", mp3Request.getOption("-f"))
+
+        val infoOverride = builder.buildVideoInfoRequest(
+            canonicalUrl = "https://www.youtube.com/watch?v=abc123def45",
+            youtubePlayerClientsOverride = "web_safari,mweb,tv"
+        )
+        assertEquals(
+            "youtube:player_client=web_safari,mweb,tv",
+            infoOverride.getOption("--extractor-args")
+        )
+    }
+
+    @Test
+    fun `buildDownloadRequest configures SINGLE_AUDIO formats and download-sections trimming`() {
+        val opusRequest = builder.buildDownloadRequest(
+            DownloadRequest(
+                processId = "dl_2",
+                url = "https://www.youtube.com/watch?v=abc123def45",
+                mode = DownloadMode.SINGLE_AUDIO,
+                outputDirectoryPath = "/tmp/dl",
+                audioFormat = AudioFormat.OPUS,
+                trimStartMs = 65_500L,
+                trimEndMs = 180_000L
+            )
+        )
+
+        assertEquals("opus", opusRequest.getOption("--audio-format"))
+        assertTrue(opusRequest.hasOption("-x"))
+        assertTrue(opusRequest.hasOption("--embed-thumbnail"))
+        assertEquals("*65.5-180", opusRequest.getOption("--download-sections"))
+
+        val mp3OpenEnd = builder.buildDownloadRequest(
+            DownloadRequest(
+                processId = "dl_3",
+                url = "https://www.youtube.com/watch?v=abc123def45",
+                mode = DownloadMode.SINGLE_AUDIO,
+                outputDirectoryPath = "/tmp/dl",
+                audioFormat = AudioFormat.MP3,
+                trimStartMs = 12_000L,
+                trimEndMs = null
+            )
+        )
+
+        assertEquals("mp3", mp3OpenEnd.getOption("--audio-format"))
+        assertEquals("0", mp3OpenEnd.getOption("--audio-quality"))
+        assertEquals("*12-inf", mp3OpenEnd.getOption("--download-sections"))
+    }
+
+    @Test
+    fun `buildDownloadRequest configures ALBUM_TO_SLICE without embedding thumbnail twice`() {
+        val request = builder.buildDownloadRequest(
+            DownloadRequest(
+                processId = "alb_1",
+                url = "https://www.youtube.com/watch?v=abc123def45",
+                mode = DownloadMode.ALBUM_TO_SLICE,
+                outputDirectoryPath = "/files/album_sources/alb_1",
+                audioFormat = AudioFormat.M4A
+            )
+        )
+
+        assertEquals("m4a", request.getOption("--audio-format"))
+        assertTrue(request.hasOption("--write-thumbnail"))
+        assertTrue(request.hasOption("--write-info-json"))
+        assertFalse(request.hasOption("--embed-thumbnail"))
+    }
+
+    @Test(expected = IllegalArgumentException::class)
+    fun `buildDownloadRequest rejects invalid trim interval`() {
+        builder.buildDownloadRequest(
+            DownloadRequest(
+                processId = "bad",
+                url = "https://www.youtube.com/watch?v=abc123def45",
+                mode = DownloadMode.SINGLE_AUDIO,
+                outputDirectoryPath = "/tmp/dl",
+                trimStartMs = 10_000L,
+                trimEndMs = 5_000L
+            )
+        )
+    }
+
+    @Test
+    fun `YtDlpJsonParser parses chapters, filtered video heights, description and pinned comments`() {
+        val json = SliceSegmentsSerializer.defaultJson
+        val rawOutput = """
+            [debug] ignoring warning line
+            {
+              "id": "abc123def45",
+              "webpage_url": "https://www.youtube.com/watch?v=abc123def45",
+              "title": "Dark Side Full Album",
+              "uploader": "Floyd Archive",
+              "duration": 2553.5,
+              "thumbnail": "https://i.ytimg.com/vi/abc123def45/hqdefault.jpg",
+              "description": "00:00 Speak to Me\n01:05 Breathe",
+              "formats": [
+                { "height": null, "vcodec": "none" },
+                { "height": 360, "vcodec": "avc1" },
+                { "height": 1080, "vcodec": "vp9" },
+                { "height": 720, "vcodec": "none" },
+                { "height": 1080, "vcodec": "av01" }
+              ],
+              "chapters": [
+                { "title": "Breathe", "start_time": 65.0, "end_time": 234.0 },
+                { "title": "Speak to Me", "start_time": 0.0, "end_time": 65.0 }
+              ],
+              "comments": [
+                { "id": "c1", "author": "@Owner", "text": "00:00 A\n01:00 B", "like_count": 42, "is_pinned": true },
+                { "id": "c2", "author": "@Blank", "text": "   ", "like_count": 9 }
+              ]
+            }
+        """.trimIndent()
+
+        val info = YtDlpJsonParser.parseVideoInfo(
+            rawJson = rawOutput,
+            fallbackCanonicalUrl = "https://www.youtube.com/watch?v=abc123def45",
+            fallbackYoutubeId = "abc123def45",
+            json = json
+        )
+        assertEquals("abc123def45", info.youtubeId)
+        assertEquals("Dark Side Full Album", info.title)
+        assertEquals("Floyd Archive", info.uploader)
+        assertEquals(2_553_500L, info.durationMs)
+        assertEquals(listOf(1080, 360), info.availableHeights)
+        assertEquals(2, info.chapters.size)
+        assertEquals("Speak to Me", info.chapters[0].title)
+        assertEquals(0L, info.chapters[0].startMs)
+        assertEquals(65_000L, info.chapters[0].endMs)
+        assertEquals("00:00 Speak to Me\n01:05 Breathe", info.description)
+
+        val comments = YtDlpJsonParser.parseComments(rawOutput, json)
+        assertEquals(1, comments.size)
+        assertEquals("@Owner", comments[0].author)
+        assertEquals(42, comments[0].likeCount)
+        assertTrue(comments[0].isPinned)
+    }
+}

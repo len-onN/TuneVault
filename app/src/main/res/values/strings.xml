@@ -1,0 +1,4 @@
+<resources>
+    <string name="app_name">TuneVault</string>
+    <string name="notification_channel_playback">Reprodução de mídia</string>
+</resources>

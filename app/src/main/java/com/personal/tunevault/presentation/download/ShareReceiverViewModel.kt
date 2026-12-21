@@ -1,0 +1,137 @@
+package com.personal.tunevault.presentation.download
+
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.viewModelScope
+import com.personal.tunevault.core.common.AppResult
+import com.personal.tunevault.domain.model.AudioFormat
+import com.personal.tunevault.domain.model.DownloadMode
+import com.personal.tunevault.domain.model.VideoQuality
+import com.personal.tunevault.domain.repository.MediaRepository
+import com.personal.tunevault.domain.repository.PlaylistRepository
+import com.personal.tunevault.domain.repository.PreferencesRepository
+import com.personal.tunevault.domain.service.StorageGateway
+import com.personal.tunevault.domain.usecase.download.EnqueueDownloadUseCase
+import com.personal.tunevault.domain.usecase.download.InspectYoutubeUrlUseCase
+import dagger.hilt.android.lifecycle.HiltViewModel
+import javax.inject.Inject
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.launchIn
+import kotlinx.coroutines.flow.onEach
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+
+sealed interface ShareReceiverEvent {
+    data class QueuedAndClose(val message: String) : ShareReceiverEvent
+}
+
+@HiltViewModel
+class ShareReceiverViewModel @Inject constructor(
+    inspectYoutubeUrlUseCase: InspectYoutubeUrlUseCase,
+    enqueueDownloadUseCase: EnqueueDownloadUseCase,
+    storageGateway: StorageGateway,
+    mediaRepository: MediaRepository,
+    playlistRepository: PlaylistRepository,
+    preferencesRepository: PreferencesRepository
+) : ViewModel() {
+
+    private val configController = DownloadConfigController(
+        scope = viewModelScope,
+        inspectYoutubeUrlUseCase = inspectYoutubeUrlUseCase,
+        enqueueDownloadUseCase = enqueueDownloadUseCase,
+        storageGateway = storageGateway,
+        mediaRepository = mediaRepository,
+        playlistRepository = playlistRepository,
+        preferencesRepository = preferencesRepository
+    )
+
+    private val _uiState = MutableStateFlow(ShareReceiverUiState())
+    val uiState: StateFlow<ShareReceiverUiState> = _uiState.asStateFlow()
+
+    private val _events = MutableSharedFlow<ShareReceiverEvent>(extraBufferCapacity = 2)
+    val events: SharedFlow<ShareReceiverEvent> = _events.asSharedFlow()
+
+    init {
+        configController.state
+            .onEach { config ->
+                _uiState.update { it.copy(configState = config) }
+            }
+            .launchIn(viewModelScope)
+    }
+
+    fun handleSharedText(rawText: String?) {
+        val text = rawText?.trim().orEmpty()
+        if (text.isEmpty()) {
+            _uiState.update {
+                it.copy(
+                    sourceRawText = "",
+                    invalidUrlMessage = "Nenhum texto ou link foi compartilhado."
+                )
+            }
+            return
+        }
+
+        when (val result = configController.prepareAndInspect(text)) {
+            is AppResult.Success -> {
+                _uiState.update {
+                    it.copy(
+                        sourceRawText = text,
+                        invalidUrlMessage = null
+                    )
+                }
+            }
+            is AppResult.Failure -> {
+                _uiState.update {
+                    it.copy(
+                        sourceRawText = text,
+                        invalidUrlMessage = result.error.message
+                    )
+                }
+            }
+        }
+    }
+
+    fun onModeSelected(mode: DownloadMode) = configController.selectMode(mode)
+
+    fun onVideoQualitySelected(quality: VideoQuality) = configController.selectVideoQuality(quality)
+
+    fun onAudioFormatSelected(format: AudioFormat) = configController.selectAudioFormat(format)
+
+    fun onTrimEnabledChanged(enabled: Boolean) = configController.setTrimEnabled(enabled)
+
+    fun onTrimStartChanged(value: String) = configController.setTrimStartText(value)
+
+    fun onTrimEndChanged(value: String) = configController.setTrimEndText(value)
+
+    fun onFolderSelected(relativePath: String) = configController.selectFolder(relativePath)
+
+    fun onCreateSubfolder(name: String) = configController.createSubfolder(name)
+
+    fun onPlaylistSelected(playlistId: Long?) = configController.selectPlaylist(playlistId)
+
+    fun onCreatePlaylist(name: String) = configController.createPlaylist(name)
+
+    fun onRetryInspection() = configController.retryInspection()
+
+    fun onConfirmDownload() {
+        viewModelScope.launch {
+            when (val result = configController.enqueue()) {
+                is AppResult.Success -> {
+                    val label = when (result.data.mode) {
+                        DownloadMode.VIDEO -> "Vídeo enviado para a fila de downloads"
+                        DownloadMode.SINGLE_AUDIO -> "Música enviada para a fila de downloads"
+                        DownloadMode.ALBUM_TO_SLICE -> "Álbum enviado para a fila (Estúdio)"
+                    }
+                    _events.emit(ShareReceiverEvent.QueuedAndClose(label))
+                }
+                is AppResult.Failure -> {
+                    // Error is already surfaced in configState.enqueueError.
+                }
+            }
+        }
+    }
+}

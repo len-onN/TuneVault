@@ -1,0 +1,255 @@
+# 01 — Especificação de Produto, Regras de Negócio e UI/UX
+
+> **Propósito deste documento:** Fonte da verdade funcional e visual da aplicação para desenvolvedores e agentes de IA. Define **o que** o sistema faz, as regras de negócio de cada módulo e **como** a interface se adapta entre smartphones e tablets (Android 13 ao 16).
+
+---
+
+## 1. Visão Geral e Plataforma-Alvo
+
+Aplicação Android pessoal, **Offline-First**, projetada para baixar vídeos e músicas do YouTube enquanto há conexão Wi-Fi, fatiar álbuns/compilações com precisão assistida por fontes oficiais e comunitárias, organizar mídias em pastas físicas reais e playlists lógicas, e reproduzir tudo offline sem depender de dados móveis.
+
+### 1.1. Matriz de Compatibilidade de Dispositivos e SO
+
+| Parâmetro               | Definição Técnica                                          | Justificativa Prática                                                                                                      |
+| :---------------------- | :--------------------------------------------------------- | :------------------------------------------------------------------------------------------------------------------------- |
+| **SDK Mínimo / Alvo**   | `minSdk = 29` (Android 10) / `targetSdk = 36` (Android 16) | Cobertura total e nativa para **Android 13** (Samsung M52), **Android 15** (Redmi Pad 11") e **Android 16**                |
+| **Arquitetura Nativa**  | `arm64-v8a` (com alinhamento ELF de **16 KB**)             | Compatível com Snapdragon 778G (M52), Redmi Pad 11" e exigência de página de 16 KB do Android 15/16, mantendo o APK enxuto |
+| **Orientação e Janela** | _Edge-to-Edge_ + Livre redimensionamento                   | Atende à obrigatoriedade do Android 15/16 de não travar orientação em telas grandes (`≥ 600dp`)                            |
+| **Distribuição**        | APK pessoal (_Sideloading_ local / ADB)                    | Sem restrições da Play Store; auto-atualização interna do binário `yt-dlp` via rede                                        |
+
+---
+
+## 2. Módulos Funcionais e Regras de Negócio (RN)
+
+### Módulo A — Captura e Download (Vídeo & Música)
+
+- **RN-A01 (Pontos de Entrada — Firefox, Navegadores e Colagem Direta):** O usuário pode iniciar um download colando uma URL dentro do app **ou** usando o menu nativo **"Compartilhar"** do Android (`Intent.ACTION_SEND` com `text/plain`) diretamente a partir do **Firefox** (tanto pelo menu/barra de endereços do Firefox quanto pelo botão _Compartilhar_ de dentro da página web `m.youtube.com`), de outros navegadores ou do app do YouTube.
+  - _UX Rápida sem Sair do Firefox:_ Ao receber um compartilhamento externo, o app pode abrir um _Bottom Sheet_ translúcido rápido (`ShareReceiverActivity`) sobre o próprio navegador: o usuário escolhe modo/pasta, confirma o download em segundo plano e continua navegando na aba do Firefox imediatamente.
+- **RN-A02 (Inspeção Prévia de Metadados):** Antes de baixar, o app consulta os metadados do link (título, canal/artista, duração, thumbnail, capítulos nativos e qualidades disponíveis) e apresenta 3 modos de ação:
+  1. **Vídeo:** Escolha de resolução (ex: `1080p`, `720p`, `480p`, `360p`), mesclagem automática de vídeo + áudio em container `.mp4`/`.mkv`.
+  2. **Música / Faixa Única:** Extração direta do melhor stream de áudio (`M4A/AAC` ou `Opus`, com opção de `MP3`), embutindo metadados e capa. Inclui opção de **Recorte Rápido** (`início` e `fim`) para baixar apenas um trecho específico de um vídeo longo sem baixar o arquivo inteiro.
+  3. **Álbum / Compilação (Baixar & Fatiar):** Baixa o áudio completo em alta qualidade como arquivo-fonte temporário/bruto e encaminha para o **Estúdio de Fatiamento** (Módulo C).
+- **RN-A03 (Destino Físico e Lógico no Download):** Na confirmação do download (assim como na exportação do Estúdio de Fatiamento), o usuário escolhe:
+  - **Pasta de destino via Seletor/Navegador Hierárquico (`FolderBrowser`):** exibe _breadcrumbs_ (`Pasta Geral › Banda › Álbum`), permite **entrar** em uma pasta existente (ex.: abrir a pasta da banda) e tocar em **`[+ Nova Pasta aqui]`** para criar a pasta do álbum dentro dela (sem exigir digitar `/`, mas mantendo suporte a caminhos compostos `Banda/Álbum`). Oferece ainda atalho de 1 toque **`✨ Sugerir: Artista / Álbum`** quando os metadados estiverem disponíveis (vídeo ou MusicBrainz) e menu rápido `⋮` para criar subpasta, renomear ou excluir pastas criadas por engano sem sair do fluxo;
+  - **Vínculo opcional a Playlist:** Adicionar automaticamente o item (ou as faixas geradas) a uma playlist existente ou criar uma nova playlist com o nome do álbum/vídeo.
+- **RN-A04 (Fila Resiliente em Segundo Plano):** Downloads rodam em fila gerenciada com notificação persistente de progresso (pausar, cancelar, retomar em falhas de rede), respeitando os tipos de _Foreground Service_ do Android 13–16 (`dataSync` / `mediaProcessing`).
+- **RN-A05 (Cache Automático de Descrição e Capítulos Nativos):** Em **todo** download (vídeo, música ou podcast), o app salva automaticamente no banco local o texto bruto da `description` do YouTube (~2–5 KB) e, se existirem `chapters` nativos, já registra o índice clicável do arquivo sem exigir ação manual. Isso permite extrair minutagens da descrição mesmo **100% offline** na rua.
+
+---
+
+### Módulo B — Motor de Descoberta de Minutagens (Tracklist Discovery)
+
+Para álbuns completos, shows (_setlists_) e coletâneas em um único vídeo, o app oferece 4 fontes para popular automaticamente a lista de faixas e tempos:
+
+- **RN-B01 (Fonte 1 — Capítulos e Descrição do YouTube):**
+  - Se o vídeo possuir `chapters` nativos nos metadados, eles são carregados imediatamente como sugestão padrão.
+  - Caso contrário (ou sob escolha do usuário), o _Timestamp Parser_ analisa a `description` do vídeo reconhecendo formatos variados (`00:00`, `0:00:00`, `[03:45]`, `01. Faixa - 03:45`, `03:45 Faixa`).
+- **RN-B02 (Fonte 2 — Top Comentários e Comentário Fixado):**
+  - Sob comando do usuário (_"Buscar nos Comentários"_), o app consulta apenas o comentário fixado + os ~25–30 comentários mais relevantes do vídeo (evitando download lento de milhares de comentários).
+  - Filtra apenas comentários que contenham **2 ou mais timestamps válidos em ordem crescente**, exibindo quem comentou e quantas faixas foram detectadas para importação em 1 toque.
+- **RN-B03 (Fonte 3 — Base Oficial MusicBrainz + Cover Art Archive):**
+  - Pesquisa por `Artista` e `Álbum` (pré-preenchidos a partir do título do vídeo e editáveis), listando rapidamente as edições oficiais (_Releases_: ano, país, mídia CD/Digital/Vinil, quantidade de faixas e capa quadrada do Cover Art Archive) em **apenas 1 requisição** de busca (sem pré-carregar todas as tracklists antes da escolha).
+  - Ao tocar na edição correspondente ao upload, o app carrega sob demanda as faixas e durações oficiais daquele Release, converte as durações em milissegundos em timestamps acumulados (`início` e `fim`) e oferece aplicar a **capa quadrada oficial do álbum** para substituir a miniatura 16:9 do YouTube nos arquivos de áudio finais.
+  - Trata automaticamente respostas `HTTP 503` (rate-limit ou sobrecarga) com retry/backoff transparente e exibe mensagem clara de diagnóstico caso o servidor esteja sob limite global ou de IP compartilhado (CGNAT).
+- **RN-B04 (Fonte 4 — Colagem Livre / Edição Manual):**
+  - Permite colar texto copiado de qualquer fonte externa (Wikipedia, Discogs, Setlist.fm) aplicando o mesmo _Timestamp Parser_, além de adicionar, remover, unir ou dividir faixas manualmente.
+
+---
+
+### Módulo C — Estúdio de Fatiamento e Pré-Escuta (Audio Slicing Studio)
+
+Ambiente para validar e ajustar cirurgicamente as minutagens contra o áudio real do vídeo antes de gerar os arquivos recortados.
+
+- **RN-C01 (Pré-Escuta Local com Latência Zero):** O arquivo-fonte baixado (ou qualquer arquivo local já salvo na biblioteca) é carregado no player local (`ExoPlayer`), garantindo busca (_seek_) instantânea com precisão de milissegundos.
+- **RN-C02 (Teste Rápido de Transição e Fronteiras):**
+  - Cada faixa possui ações de audição rápida: **"Ouvir Início"** (primeiros 4s da faixa), **"Ouvir Fim"** (últimos 4s da faixa) e **"Testar Transição (`⇄`)"** entre a Faixa `i` e a Faixa `i+1`.
+  - O _Testar Transição_ toca os **últimos 3 segundos da Faixa `i`** e salta imediatamente para os **primeiros 4 segundos da Faixa `i+1`** (pulando o intervalo descartado entre elas), permitindo validar se há corte brusco de música ou sobra da faixa vizinha.
+- **RN-C03 (Início e Fim Desvinculados — Remoção de Silêncios/Vinhetas):**
+  - Cada faixa `i` possui `startMs` e `endMs` próprios (`0 <= startMs < endMs <= totalDurationMs`).
+  - É permitido haver um **hiato (_gap_)** entre `endMs` da Faixa `i` e `startMs` da Faixa `i+1` — esse intervalo intermediário (silêncio longo, chiado, aplausos ou fala) é simplesmente descartado na exportação.
+- **RN-C04 (Offset em Cascata / Propagação de Deslocamento):**
+  - Botões de ajuste rápido (`-1.0s`, `-0.1s`, `+0.1s`, `+1.0s` + edição direta) contam com a chave **"Propagar para faixas seguintes"**.
+  - Quando ativa ao ajustar a Faixa `k` em `Δt` (ex: `+3.5s` porque o vídeo tem uma vinheta inicial), todas as faixas da `k` até a última (`N`) são deslocadas em `Δt`, preservando intactas as faixas `1 .. k-1` já auditadas.
+- **RN-C05 (Encaixe Assistido em Silêncios — _Auto-Snap to Silence_):**
+  - Ação opcional _"Alinhar aos silêncios"_: executa detecção local de silêncio via `FFmpeg` (`silencedetect`) e ajusta marcadores de fim/início quando encontra um vale de silêncio dentro de uma janela de tolerância (ex: `±5s` da marcação atual), definindo o fim da faixa anterior no início do silêncio e o início da próxima no fim do silêncio. Possui botão **"Desfazer"** imediato.
+- **RN-C06 (Exportação sem Perda e Metadados):**
+  - Ao confirmar **"Fatiar e Salvar"**, o motor corta todas as faixas em lote (priorizando `-c copy` sem perda de qualidade e alta velocidade; aplicando re-encode apenas se o usuário pedir conversão de formato), grava tags completas (`Title`, `Artist`, `Album`, `TrackNumber`, `CoverArt`), indexa no banco na subpasta/playlist escolhidas e oferece excluir o arquivo bruto original.
+
+---
+
+### Módulo D — Sistema de Pastas Reais (SAF), Playlists e Auto-Healing
+
+- **RN-D01 (Pasta Pública Acessível pelo Sistema):**
+  - No primeiro uso, o usuário escolhe uma **Pasta Raiz Pública** via _Storage Access Framework_ (ex: `Music/TuneVault`), nunca ficando preso em `Android/data` (que é bloqueada pelos gerenciadores nativos no Android 13–16). O usuário também pode vincular pastas externas adicionais como "Pastas Monitoradas".
+- **RN-D02 (Pasta Geral, Subpastas e Gestão Completa de Pastas):**
+  - Arquivos salvos sem subpasta ficam na **Pasta Geral** (raiz).
+  - Subpastas criadas no app (suportando múltiplos níveis, ex.: `Rock/Pink Floyd/Dark Side`) são diretórios reais no armazenamento do dispositivo.
+  - Tanto na aba _Pastas_ da Biblioteca quanto no Seletor Hierárquico (`RN-A03`), o usuário conta com _breadcrumbs_ (`Pasta Geral › Banda › Álbum`) e menu `⋮` em cada subpasta para:
+    - **`+ Criar subpasta aqui`:** cria diretamente no nível aberto (sem exigir digitar `/`);
+    - **`✏️ Renomear`:** renomeia o diretório real no SAF preservando **100% das Playlists e Capítulos** (via reconciliação/_Auto-Healing_) e atualizando rascunhos/tarefas pendentes;
+    - **`🗑️ Excluir` (com proteção contra perda acidental):**
+      - **Pasta vazia:** confirmação rápida em 1 toque e remoção imediata do diretório SAF.
+      - **Pasta com arquivos ou subpastas:** alerta explícito exibindo a contagem real (_"X arquivos e Y subpastas"_), permitindo escolher entre **"Mover conteúdo para a pasta pai e excluir apenas a pasta"** (preservando mídias, playlists e capítulos) ou **"Excluir pasta e todo o conteúdo"**.
+  - A **Pasta Geral** (raiz SAF) é protegida contra renomeação e exclusão.
+- **RN-D03 (Playlists Lógicas Independentes):**
+  - Playlists vivem no banco de dados local (`Room`), podendo combinar mídias da Pasta Geral e de quaisquer Subpastas, com ordenação manual (_drag-and-drop_), adição/remoção sem duplicar nem apagar o arquivo físico.
+- **RN-D04 (Reconciliação Automática de Referências — _Auto-Healing_):**
+  - Todo arquivo registrado armazena uma **Impressão Digital Rápida (_Content Fingerprint_)**: `tamanho exato em bytes + hash parcial (primeiros 64 KB + últimos 64 KB)`.
+  - Se o usuário usar o gerenciador de arquivos nativo do Samsung/Xiaomi ou o PC via USB para **recortar, mover para outra subpasta ou renomear arquivos**, o _Scanner de Biblioteca_ (acionado ao abrir o app, manualmente em 1 toque ou ao detectar caminho ausente) localiza o arquivo no novo endereço pelo _Content Fingerprint_ e **atualiza o caminho no banco preservando 100% das Playlists e metadados**.
+  - Arquivos de áudio/vídeo novos colocados manualmente pelo usuário dentro da pasta do app também são indexados automaticamente.
+
+---
+
+### Módulo E — Player Offline Unificado (Áudio & Vídeo)
+
+- **RN-E01 (Escopos de Reprodução Obrigatórios):**
+  1. **Tocar Tudo:** Reproduz todo o acervo baixado pelo app (com filtro rápido: _Tudo_, _Só Músicas_ ou _Só Vídeos_, em ordem ou _Shuffle_).
+  2. **Tocar Pasta / Subpasta Isoladamente:** Permite tocar **apenas a Pasta Geral**, **apenas uma Subpasta específica** (sem misturar com o resto), ou **Subpasta incluindo suas subpastas filhas**.
+  3. **Tocar Playlist Isoladamente:** Reproduz exclusivamente a sequência da playlist selecionada.
+- **RN-E02 (Experiência Background e Vídeo-como-Áudio):**
+  - Reprodução contínua com tela desligada via `MediaSessionService`, exibindo capa, barra de progresso e botões na tela de bloqueio/notificação e fones Bluetooth.
+  - **Áudio em Background para Vídeos:** Vídeos musicais, shows ou aulas continuam reproduzindo o áudio normalmente quando o usuário bloqueia a tela ou minimiza o app (com suporte opcional a _Picture-in-Picture_ quando quiser manter o vídeo flutuando).
+- **RN-E03 (Controles Essenciais de Player):** Fila dinâmica (_"Tocar a seguir"_, _"Adicionar à fila"_, reordenar fila), _Shuffle_, _Repeat_ (Desligado / Lista / Uma mídia), velocidade (`0.5x`–`2.0x`), _Sleep Timer_, busca rápida dentro da biblioteca offline e **retomada automática de posição** para podcasts/vídeos longos.
+- **RN-E04 (Índice Clicável de Tópicos/Capítulos e Marcadores no Player):**
+  - Além de fatiar álbuns em vários arquivos, qualquer mídia longa mantida como **arquivo único** (podcasts, aulas, palestras, shows completos) pode ter um **Índice Clicável de Tópicos/Capítulos** armazenado apenas no banco de dados (zero espaço extra e zero reprocessamento de arquivo).
+  - **Como popular o Índice:** (1) Automaticamente via `chapters` nativos no download; (2) Em 1 toque via _"Extrair da Descrição"_ (funciona offline usando a descrição cacheada em `RN-A05`) ou _"Importar de Comentários"_ (quando online), reutilizando o mesmo motor do Módulo B; (3) Manualmente pelo botão **`[+ Marcar momento atual]`**, que captura o segundo exato que está tocando para o usuário nomear na hora ou depois.
+  - **Interação e Gestão:** Tocar em um tópico salta instantaneamente (`seek`) para aquela minutagem; o tópico em execução fica destacado na lista e na barra de progresso. Cada item permite **Editar (`✏️` título e tempo)** e **Excluir (`🗑️`)** individualmente.
+  - **Não poluição das listas:** Na lista da Biblioteca/Playlists, os tópicos **não** expandem a lista principal; exibe-se apenas um selo discreto (ex: `📑 8 tópicos`) ao lado da duração. Toda a navegação e edição do índice vive em uma aba dedicada dentro do **Player Expandido**.
+
+---
+
+### Módulo F — Manutenção Offline/Online
+
+- **RN-F01 (Auto-Update do Extrator):** Botão em _Ajustes_ para atualizar o binário interno do `yt-dlp` via Wi-Fi sem precisar recompilar o APK quando o YouTube mudar sua API interna.
+- **RN-F02 (Diagnóstico de Armazenamento):** Botão _"Escanear e Reconciliar Agora"_ exibindo resumo claro (ex: `3 novos importados, 5 movidos e reconciliados nas playlists, 0 ausentes`).
+
+---
+
+## 3. Design de UI e UX Adaptativa (Phone vs. Tablet 11")
+
+A interface utiliza **Material 3 Adaptive (Jetpack Compose)** com tema escuro/claro dinâmico (_Material You_ no Android 13–16), priorizando operação com uma mão no celular e aproveitamento de duas colunas no tablet.
+
+### 3.1. Arquitetura de Navegação (4 Destinos Principais + Mini-Player)
+
+1. **Biblioteca:** Acervo offline dividido em 3 filtros/abas superiores: **`Tudo`** | **`Pastas`** | **`Playlists`** (+ busca local instantânea e chips `Todos / Áudio / Vídeo`).
+2. **Baixar:** Campo de link (com botão _Colar da Área de Transferência_), pré-visualização do vídeo/álbum e fila de downloads ativos/concluídos.
+3. **Estúdio:** Projetos de fatiamento pendentes ou abertura de qualquer áudio longo já baixado para recortar em faixas.
+4. **Ajustes:** Pasta raiz SAF, pastas monitoradas, botão de reconciliação, padrões de qualidade e atualização do `yt-dlp`.
+
+- **Mini-Player Persistente:** Sempre visível acima da barra inferior (no celular) ou fixo no rodapé/painel lateral (no tablet) quando há mídia ativa; deslizar ou tocar expande o **Player Completo** (com vídeo embutido quando a mídia atual for vídeo).
+
+---
+
+### 3.2. Wireframe Estrutural — Smartphone (`Compact < 600dp` — Ex: Samsung M52 em Retrato)
+
+```text
++------------------------------------------+
+|  Biblioteca                     [🔍] [⟳] |
+|  ( Tudo )   [ Pastas ]   [ Playlists ]   |
+|  Chips: [Todos] [🎵 Músicas] [🎬 Vídeos] |
++------------------------------------------+
+|  📁 Pasta Geral (14 itens)          [▶]  |
+|  📁 Rock / Pink Floyd (2 álbuns)    [▶]  |
+|  📁 Shows Ao Vivo (4 vídeos)        [▶]  |
+|  📁 Podcasts & Aulas (9 itens)      [▶]  |
+|                                    [+]   |
+|                                          |
++------------------------------------------+
+| [Capa] Time - Pink Floyd       [⏮][⏸][⏭] |  <-- Mini-Player persistente
++------------------------------------------+
+|  [📚 Bibl.] [⬇ Baixar] [✂ Estúdio] [⚙]   |  <-- NavigationBar inferior
++------------------------------------------+
+```
+
+- **Botão `[▶]` direto em cada Pasta e Playlist:** Permite iniciar a reprodução isolada daquela subpasta ou playlist com 1 único toque, sem nem precisar entrar nela.
+
+---
+
+### 3.3. Wireframe Estrutural — Tablet 11" (`Expanded ≥ 840dp` — Ex: Redmi Pad 11" em Paisagem)
+
+No tablet (Android 15/16), a `NavigationBar` inferior transforma-se automaticamente em **`NavigationRail`** à esquerda e as telas principais adotam layout **Two-Pane (Lista + Detalhe)**:
+
+#### A) Tela de Biblioteca + Player no Tablet:
+
+```text
++------+-------------------------------+------------------------------------+
+|      | Biblioteca          [🔍] [⟳]  | 📁 Rock / Pink Floyd / Dark Side   |
+| [📚] | [Tudo] [Pastas*] [Playlists]  | [▶ Tocar Pasta] [🔀 Aleatório]     |
+| Bibl.|-------------------------------|------------------------------------|
+|      | 📁 Pasta Geral           (14) | 01. Speak to Me              01:08 |
+| [⬇]  | 📂 Rock                       | 02. Breathe (In the Air)     02:49 |
+| Baix.|   ┣ 📁 Pink Floyd *      (19) | 03. On the Run               03:35 |
+|      |   ┗ 📁 Led Zeppelin      (12) | 04. Time  (Tocando 🔊)       06:53 |
+| [✂]  | 📁 Shows Ao Vivo          (4) | 05. The Great Gig in the Sky 04:44 |
+| Estú.| 📁 Podcasts & Aulas       (9) |------------------------------------|
+|      |                               | [Capa/Vídeo] 04. Time              |
+| [⚙]  | [+ Nova Subpasta]             | ━━━●━━━━━━━━━━ 02:14 / 06:53       |
+| Ajus.|                               |    [🔀]  [⏮]   [⏸]   [⏭]  [🔁]     |
++------+-------------------------------+------------------------------------+
+```
+
+#### B) Tela do Estúdio de Fatiamento no Tablet (e em Abas/Scroll Vertical no Celular):
+
+```text
++------+-------------------------------+------------------------------------+
+|      | ✂ Estúdio: Pink Floyd Album   | Tracklist (10 faixas)              |
+| [📚] |-------------------------------| Importar: [YT Desc] [💬 Com.] [🎵MB]|
+|      | [   Prévia Áudio Local   ]    | [🪄 Alinhar aos Silêncios] [↩]     |
+| [⬇]  | ━━━━━|━━━━●━━|━━━━|━━━━━━     |------------------------------------|
+|      | 03:41.2 / 42:58.0   [⏸]       | #01 Speak to Me                    |
+| [✂]* |                               |   Início: 00:03.5 [-.1][+.1] [▶In] |
+|      | Testando virada #02 -> #03    |   Fim:    01:11.0 [-.1][+.1] [▶Fim]|
+| [⚙]  | [⇄ Ouvir Transição (-3s/+4s)] |         [⇄ Testar Transição #1→#2] |
+|      |                               | #02 Breathe                        |
+|      | [x] Propagar ajuste (Cascata) |   Início: 01:11.2 [-.1][+.1]       |
+|      | Offset rápido: [-1s] [+1s]    |   Fim:    03:59.8 [-.1][+.1]       |
+|      |-------------------------------|------------------------------------|
+|      | Destino: 📁 Rock/Pink Floyd   | [x] Criar Playlist  [✂ FATIAR (10)]|
++------+-------------------------------+------------------------------------+
+```
+
+_(No smartphone em retrato, o Player de Pré-Escuta + chave "Propagar em Cascata" ficam fixos/compactos no topo da tela enquanto a lista de faixas e botões `[⇄ Testar Transição]` rolam confortavelmente logo abaixo)._
+
+---
+
+### 3.4. Wireframe Estrutural — Player Expandido com Aba de Índice Clicável (Podcasts / Vídeos Longos)
+
+Para manter as listas de Pastas e Playlists limpas, o índice de temas vive dentro do próprio **Player Expandido**, alternando com a Fila de Reprodução:
+
+```text
++------------------------------------------+
+|  ⌄ Minimizar      Podcast TI #142   [⋮]  |
+|------------------------------------------|
+|        [ Vídeo ou Capa do Episódio ]     |
+|                                          |
+|  Episódio #142 - Arquitetura Mobile      |
+|  📑 Tema atual: Clean Architecture       |
+|  ━━━|━━━━━━●━━|━━━━━━|━━━━━━━━━          | <-- Marcadores visuais na barra
+|  00:42:15                     02:18:40   |
+|     [1.0x]   [⏮ 15s]  [⏸]  [15s ⏭]      |
+|------------------------------------------|
+|  [ Fila (Próximas) ]  ( 📑 Índice (5)* ) | <-- Aba dedicada no Player
+|------------------------------------------|
+|  [+ Marcar 00:42:15]  [🪄 Da Descrição]  | <-- Criação rápida + Extração offline
+|  00:00:00  Introdução e Avisos    [✏️][🗑️]|
+|  00:12:30  Mercado Mobile         [✏️][🗑️]|
+|  00:38:00 🔊 Clean Architecture   [✏️][🗑️]| <-- Tópico atual destacado
+|  01:15:45  Testes e Performance   [✏️][🗑️]|
+|  01:52:10  Perguntas Finais       [✏️][🗑️]|
++------------------------------------------+
+```
+
+_(No Tablet 11" em paisagem, o vídeo/capa e controles ficam no painel esquerdo do Player Expandido, enquanto as abas `[Fila]` e `[📑 Índice]` ocupam todo o painel direito com folga)._
+
+---
+
+## 4. Fluxos Principais de Experiência do Usuário (UX Flows)
+
+1. **Fluxo Rápido (1 Vídeo ou 1 Música antes de sair de casa):**
+   - No app do YouTube → _Compartilhar_ → Escolhe nosso App → Abre _Bottom Sheet_ já com título/capa carregados → Escolhe `[🎵 Música]` ou `[🎬 Vídeo 720p]`, seleciona a subpasta (ex: `Para Ouvir na Rua`) → Toca em **Baixar** (volta a navegar no YouTube enquanto baixa em background).
+2. **Fluxo Álbum Completo / Show (Baixar + Ajustar + Fatiar):**
+   - Cola link ou compartilha vídeo de álbum → Escolhe `[✂ Álbum / Fatiar]` → Enquanto o áudio base baixa, já pode buscar a tracklist em `[YT Desc]`, `[💬 Comentários]` ou `[🎵 MusicBrainz]` (e selecionar a capa oficial) → Áudio pronto: toca em `[⇄ Testar Transição]` na Faixa 1→2; percebe 3,5s de vinheta no início → Ativa `[x] Propagar ajuste`, soma `+3.5s` na Faixa 1 → Testa mais 2 transições (ou clica em `[🪄 Alinhar aos Silêncios]`) → Toca em `[✂ Fatiar]` → Em segundos, as 10 músicas estão salvas na subpasta com capa, tags e playlist criada!
+3. **Fluxo Offline na Rua (Sem Dados Móveis):**
+   - Abre o app → Aba _Pastas_ ou _Playlists_ → Toca `[▶]` ao lado da subpasta ou playlist desejada (ou _Tocar Tudo_) → Bloqueia a tela e guarda no bolso; controla tudo pelo fone ou tela de bloqueio (inclusive áudio de vídeos baixados).
+4. **Fluxo Reorganização pelo Gerenciador de Arquivos do Android:**
+   - Usuário abre o app _Meus Arquivos_ da Samsung (ou Xiaomi), cria pastas novas, recorta e move 30 músicas de lugar → Ao reabrir nosso app, o _Auto-Healing_ reconcilia as 30 músicas em milissegundos via _Content Fingerprint_, refletindo as novas subpastas na aba _Pastas_ e mantendo todas as _Playlists_ funcionando sem links quebrados.
