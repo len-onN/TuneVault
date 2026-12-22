@@ -34,6 +34,24 @@ data class SlicingTimeline(
         }
     }
 
+    val hasReferenceDurations: Boolean
+        get() = segments.isNotEmpty() && segments.any { it.referenceDurationMs != null }
+
+    val hasEstimatedDurations: Boolean
+        get() = segments.any { it.isDurationEstimated }
+
+    val officialTotalDurationMs: Long?
+        get() = if (hasReferenceDurations) {
+            segments.sumOf { it.referenceDurationMs ?: it.durationMs }
+        } else {
+            null
+        }
+
+    val durationDeltaMs: Long?
+        get() = officialTotalDurationMs
+            ?.takeIf { totalDurationMs > 0L }
+            ?.let { totalDurationMs - it }
+
     /**
      * Adjusts `segments[index].startMs` by [deltaMs].
      * When [cascade] is true, shifts `index..lastIndex` together by the same clamped delta,
@@ -193,13 +211,19 @@ data class SlicingTimeline(
 
         val existingIds = segments.mapTo(mutableSetOf()) { it.id }
         val newId = generateUniqueSplitId(target.id, splitPointMs, existingIds)
-        val firstHalf = target.copy(endMs = splitPointMs)
+        val firstHalf = target.copy(
+            endMs = splitPointMs,
+            referenceDurationMs = null,
+            isDurationEstimated = false
+        )
         val secondHalf = SliceSegment(
             id = newId,
             trackNumber = target.trackNumber + 1,
             title = secondTitle?.trim()?.takeIf { it.isNotEmpty() } ?: "${target.title} (2)",
             startMs = splitPointMs,
-            endMs = target.endMs
+            endMs = target.endMs,
+            referenceDurationMs = null,
+            isDurationEstimated = false
         )
 
         val updated = buildList(segments.size + 1) {
@@ -223,7 +247,17 @@ data class SlicingTimeline(
         }
         val first = segments[index]
         val second = segments[index + 1]
-        val merged = first.copy(endMs = second.endMs)
+        val mergedRefDuration = if (first.referenceDurationMs != null && second.referenceDurationMs != null) {
+            first.referenceDurationMs + second.referenceDurationMs
+        } else {
+            null
+        }
+        val merged = first.copy(
+            endMs = second.endMs,
+            referenceDurationMs = mergedRefDuration,
+            isDurationEstimated = mergedRefDuration != null &&
+                (first.isDurationEstimated || second.isDurationEstimated)
+        )
 
         val updated = buildList(segments.size - 1) {
             addAll(segments.subList(0, index))
@@ -319,6 +353,286 @@ data class SlicingTimeline(
         return if (updated == segments) this else copy(segments = updated)
     }
 
+    /**
+     * Re-anchors `segments[index].startMs` at [playheadMs].
+     * Allows backward re-anchoring onto a contiguous previous segment by trimming
+     * `segments[index - 1].endMs` down to the new start (respecting its minimum duration).
+     * When [cascade] is true, shifts `index..lastIndex` together by the same clamped delta.
+     */
+    fun anchorStartAt(
+        index: Int,
+        playheadMs: Long,
+        cascade: Boolean = true,
+        minSegmentDurationMs: Long = DEFAULT_MIN_SEGMENT_DURATION_MS
+    ): SlicingTimeline {
+        requireValidIndex(index)
+        require(minSegmentDurationMs >= 1L) { "minSegmentDurationMs must be >= 1" }
+
+        val target = segments[index]
+        val minAllowedStart = if (index == 0) {
+            0L
+        } else {
+            val prev = segments[index - 1]
+            prev.startMs + effectiveMinDuration(prev, minSegmentDurationMs)
+        }
+
+        val maxAllowedStart = if (!cascade) {
+            (target.endMs - effectiveMinDuration(target, minSegmentDurationMs))
+                .coerceAtLeast(minAllowedStart)
+        } else {
+            val last = segments.last()
+            val maxDelta = (totalDurationMs - effectiveMinDuration(last, minSegmentDurationMs) - last.startMs)
+                .coerceAtLeast(0L)
+            (target.startMs + maxDelta).coerceAtLeast(minAllowedStart)
+        }
+
+        val clampedStart = playheadMs.coerceIn(minAllowedStart, maxAllowedStart)
+        val effectiveDelta = clampedStart - target.startMs
+        if (effectiveDelta == 0L) return this
+
+        val updated = segments.mapIndexed { i, segment ->
+            when {
+                i < index - 1 -> segment
+                i == index - 1 -> if (clampedStart < segment.endMs) {
+                    segment.copy(endMs = clampedStart)
+                } else {
+                    segment
+                }
+                i == index -> if (!cascade) {
+                    segment.copy(startMs = clampedStart)
+                } else {
+                    segment.copy(
+                        startMs = clampedStart,
+                        endMs = (segment.endMs + effectiveDelta).coerceAtMost(totalDurationMs)
+                    )
+                }
+                else -> if (!cascade) {
+                    segment
+                } else {
+                    segment.copy(
+                        startMs = segment.startMs + effectiveDelta,
+                        endMs = (segment.endMs + effectiveDelta).coerceAtMost(totalDurationMs)
+                    )
+                }
+            }
+        }
+        return copy(segments = updated)
+    }
+
+    /**
+     * Recalculates segment positions from [SliceSegment.referenceDurationMs] (falling back to
+     * current duration when absent), applying [introOffsetMs] before track 1 and
+     * [interTrackGapMs] between consecutive tracks. Never inflates [totalDurationMs].
+     */
+    fun recalculateFromReferenceDurations(
+        introOffsetMs: Long = 0L,
+        interTrackGapMs: Long = 0L
+    ): SlicingTimeline {
+        require(introOffsetMs >= 0L) { "introOffsetMs cannot be negative: $introOffsetMs" }
+        require(interTrackGapMs >= 0L) { "interTrackGapMs cannot be negative: $interTrackGapMs" }
+        if (segments.isEmpty() || totalDurationMs < segments.size) return this
+
+        val n = segments.size
+        val minTrackMs = minOf(DEFAULT_MIN_SEGMENT_DURATION_MS, (totalDurationMs / n).coerceAtLeast(1L))
+        val refDurations = segments.map { (it.referenceDurationMs ?: it.durationMs).coerceAtLeast(1L) }
+
+        val safeIntro = introOffsetMs.coerceAtMost((totalDurationMs - n * minTrackMs).coerceAtLeast(0L))
+        val availableAfterIntro = totalDurationMs - safeIntro
+        val safeGap = if (n <= 1) {
+            0L
+        } else {
+            minOf(interTrackGapMs, ((availableAfterIntro - n * minTrackMs).coerceAtLeast(0L)) / (n - 1))
+        }
+        val trackBudgetMs = availableAfterIntro - safeGap * (n - 1)
+        val sumRef = refDurations.sum()
+        val actualDurations = if (sumRef <= trackBudgetMs) {
+            refDurations
+        } else {
+            allocateProportionalDurations(refDurations, trackBudgetMs, minTrackMs)
+        }
+
+        var cursor = safeIntro
+        val updated = segments.mapIndexed { i, seg ->
+            val start = cursor
+            val end = cursor + actualDurations[i]
+            cursor = end + if (i < n - 1) safeGap else 0L
+            seg.copy(
+                startMs = start,
+                endMs = end,
+                referenceDurationMs = seg.referenceDurationMs ?: refDurations[i]
+            )
+        }
+        return if (updated == segments) this else copy(segments = updated)
+    }
+
+    /**
+     * Proportionally scales reference durations (or current durations) across the useful audio
+     * window `[introOffsetMs, totalDurationMs - outroMarginMs]`, preserving `referenceDurationMs`.
+     */
+    fun scaleToAudioDuration(
+        introOffsetMs: Long = segments.firstOrNull()?.startMs ?: 0L,
+        outroMarginMs: Long = 0L
+    ): SlicingTimeline {
+        require(introOffsetMs >= 0L) { "introOffsetMs cannot be negative: $introOffsetMs" }
+        require(outroMarginMs >= 0L) { "outroMarginMs cannot be negative: $outroMarginMs" }
+        if (segments.isEmpty() || totalDurationMs < segments.size) return this
+
+        val n = segments.size
+        val minTrackMs = minOf(DEFAULT_MIN_SEGMENT_DURATION_MS, (totalDurationMs / n).coerceAtLeast(1L))
+        val safeIntro = introOffsetMs.coerceIn(0L, (totalDurationMs - n * minTrackMs).coerceAtLeast(0L))
+        val safeEnd = (totalDurationMs - outroMarginMs).coerceIn(safeIntro + n * minTrackMs, totalDurationMs)
+        val windowMs = safeEnd - safeIntro
+        val weights = segments.map { (it.referenceDurationMs ?: it.durationMs).coerceAtLeast(1L) }
+        val scaledDurations = allocateProportionalDurations(weights, windowMs, minTrackMs)
+
+        var cursor = safeIntro
+        val updated = segments.mapIndexed { i, seg ->
+            val start = cursor
+            val end = cursor + scaledDurations[i]
+            cursor = end
+            seg.copy(
+                startMs = start,
+                endMs = end,
+                referenceDurationMs = seg.referenceDurationMs ?: weights[i]
+            )
+        }
+        return if (updated == segments) this else copy(segments = updated)
+    }
+
+    /**
+     * Sequential duration-guided silence snapping (RN-C05, ADR-04 item 2).
+     *
+     * Anchors Track 0, predicts each track's end as `actualStart[i] + referenceDuration[i]`,
+     * snaps to a local silence valley within `[predictedEndMs ± toleranceMs]`, and propagates
+     * the resulting start of Track `i + 1` as the new anchor — eliminating cumulative drift
+     * while preserving gapless transitions when no silence exists near a predicted boundary.
+     */
+    fun snapToSilencesGuidedByDurations(
+        silences: List<LongRange>,
+        toleranceMs: Long = DEFAULT_GUIDED_SNAP_TOLERANCE_MS,
+        leadingToleranceMs: Long = DEFAULT_LEADING_SNAP_TOLERANCE_MS
+    ): SlicingTimeline {
+        if (segments.isEmpty() || silences.isEmpty() || toleranceMs < 0L || totalDurationMs < segments.size) {
+            return this
+        }
+
+        val validSilences = silences
+            .mapNotNull { range ->
+                val start = range.first.coerceAtLeast(0L)
+                val end = range.last.coerceAtMost(totalDurationMs)
+                if (end > start) start..end else null
+            }
+            .sortedBy { it.first }
+
+        if (validSilences.isEmpty()) return this
+
+        val n = segments.size
+        val minTrackMs = minOf(DEFAULT_MIN_SEGMENT_DURATION_MS, (totalDurationMs / n).coerceAtLeast(1L))
+        val maxInitialStart = (totalDurationMs - n * minTrackMs).coerceAtLeast(0L)
+
+        // Step 1: Anchor Track 0 start.
+        val firstStartRef = segments[0].startMs
+        var cursorStartMs = firstStartRef.coerceIn(0L, maxInitialStart)
+        if (leadingToleranceMs >= 0L) {
+            val maxLeadEnd = maxOf(leadingToleranceMs, firstStartRef + leadingToleranceMs)
+            val leadingSilence = validSilences
+                .filter {
+                    it.first <= OUTER_ANCHOR_THRESHOLD_MS &&
+                        it.last <= maxLeadEnd &&
+                        distanceToPoint(it, firstStartRef) <= leadingToleranceMs
+                }
+                .minByOrNull { distanceToPoint(it, firstStartRef) }
+            if (leadingSilence != null) {
+                cursorStartMs = maxOf(leadingSilence.first, leadingSilence.last - SILENCE_ATTACK_MS)
+                    .coerceIn(0L, maxInitialStart)
+            }
+        }
+
+        val updated = ArrayList<SliceSegment>(n)
+
+        // Step 2: Propagate anchor sequentially across tracks 0..n-2.
+        for (i in 0 until n - 1) {
+            val seg = segments[i]
+            val refDuration = (seg.referenceDurationMs ?: seg.durationMs).coerceAtLeast(minTrackMs)
+            val remainingAfter = (n - 1) - i
+            val minAllowedEnd = cursorStartMs + minTrackMs
+            val maxAllowedNextStart = totalDurationMs - remainingAfter * minTrackMs
+            val predictedEndMs = cursorStartMs + refDuration
+
+            val bestCandidate = validSilences
+                .mapNotNull { silence ->
+                    val dist = distanceToPoint(silence, predictedEndMs)
+                    if (dist > toleranceMs) return@mapNotNull null
+
+                    var candEnd = minOf(silence.last, silence.first + SILENCE_DECAY_MS)
+                    var candNextStart = maxOf(silence.first, silence.last - SILENCE_ATTACK_MS)
+                    if (candEnd > candNextStart) {
+                        val midpoint = silence.first + ((silence.last - silence.first) / 2L)
+                        candEnd = midpoint
+                        candNextStart = midpoint
+                    }
+                    if (candEnd >= minAllowedEnd && candNextStart <= maxAllowedNextStart && candEnd <= candNextStart) {
+                        GuidedSnapCandidate(silence, dist, candEnd, candNextStart)
+                    } else {
+                        null
+                    }
+                }
+                .minWithOrNull(
+                    compareBy<GuidedSnapCandidate> { it.distance }
+                        .thenBy { abs(it.silence.first - predictedEndMs) }
+                        .thenByDescending { it.silence.last - it.silence.first }
+                )
+
+            val (endMs, nextStartMs) = if (bestCandidate != null) {
+                bestCandidate.endMs to bestCandidate.nextStartMs
+            } else {
+                val gaplessEnd = predictedEndMs.coerceIn(minAllowedEnd, maxAllowedNextStart)
+                gaplessEnd to gaplessEnd
+            }
+
+            updated += seg.copy(startMs = cursorStartMs, endMs = endMs)
+            cursorStartMs = nextStartMs
+        }
+
+        // Step 3: Resolve final track end.
+        val last = segments.last()
+        val dLast = (last.referenceDurationMs ?: last.durationMs).coerceAtLeast(minTrackMs)
+        val minLastEnd = (cursorStartMs + minTrackMs).coerceAtMost(totalDurationMs)
+        val predictedLastEnd = (cursorStartMs + dLast).coerceIn(minLastEnd, totalDurationMs)
+
+        val trailingSilence = validSilences
+            .mapNotNull { silence ->
+                val dist = distanceToPoint(silence, predictedLastEnd)
+                if (dist > toleranceMs) return@mapNotNull null
+                val candEnd = minOf(silence.last, silence.first + SILENCE_DECAY_MS)
+                if (candEnd in minLastEnd..totalDurationMs) {
+                    Triple(silence, dist, candEnd)
+                } else {
+                    null
+                }
+            }
+            .minWithOrNull(
+                compareBy<Triple<LongRange, Long, Long>> { it.second }
+                    .thenBy { abs(it.first.first - predictedLastEnd) }
+            )
+
+        val finalEndMs = when {
+            trailingSilence != null -> trailingSilence.third
+            totalDurationMs - predictedLastEnd <= toleranceMs -> totalDurationMs
+            else -> predictedLastEnd
+        }
+
+        updated += last.copy(startMs = cursorStartMs, endMs = finalEndMs)
+        return if (updated == segments) this else copy(segments = updated)
+    }
+
+    private data class GuidedSnapCandidate(
+        val silence: LongRange,
+        val distance: Long,
+        val endMs: Long,
+        val nextStartMs: Long
+    )
+
     private fun requireValidIndex(index: Int) {
         require(index in segments.indices) {
             "Segment index $index out of bounds for size ${segments.size}"
@@ -383,12 +697,115 @@ data class SlicingTimeline(
     companion object {
         const val DEFAULT_MIN_SEGMENT_DURATION_MS = 100L
         const val DEFAULT_SNAP_TOLERANCE_MS = 5_000L
+        const val DEFAULT_GUIDED_SNAP_TOLERANCE_MS = 12_000L
+        const val DEFAULT_LEADING_SNAP_TOLERANCE_MS = 10_000L
         const val SILENCE_DECAY_MS = 150L
         const val SILENCE_ATTACK_MS = 100L
         private const val OUTER_ANCHOR_THRESHOLD_MS = 200L
 
+        private fun allocateProportionalDurations(
+            weights: List<Long>,
+            targetWindowMs: Long,
+            minTrackMs: Long = DEFAULT_MIN_SEGMENT_DURATION_MS
+        ): List<Long> {
+            val n = weights.size
+            require(n > 0) { "weights cannot be empty" }
+            require(targetWindowMs >= n) {
+                "targetWindowMs ($targetWindowMs) must be >= track count ($n)"
+            }
+
+            val floorMs = minOf(minTrackMs.coerceAtLeast(1L), targetWindowMs / n)
+            val safeWeights = weights.map { it.coerceAtLeast(1L) }
+            val totalWeight = safeWeights.sum().coerceAtLeast(1L).toDouble()
+
+            val exact = DoubleArray(n) { i ->
+                targetWindowMs.toDouble() * safeWeights[i].toDouble() / totalWeight
+            }
+            val allocated = LongArray(n) { i ->
+                exact[i].toLong().coerceAtLeast(floorMs)
+            }
+
+            var diff = targetWindowMs - allocated.sum()
+            if (diff > 0L) {
+                val order = (0 until n).sortedByDescending { exact[it] - exact[it].toLong() }
+                var cursor = 0
+                while (diff > 0L) {
+                    allocated[order[cursor % n]] += 1L
+                    diff -= 1L
+                    cursor += 1
+                }
+            } else if (diff < 0L) {
+                var remaining = -diff
+                while (remaining > 0L) {
+                    val candidateIndex = (0 until n)
+                        .filter { allocated[it] > floorMs }
+                        .maxByOrNull { allocated[it] }
+                        ?: break
+                    allocated[candidateIndex] -= 1L
+                    remaining -= 1L
+                }
+            }
+            return allocated.toList()
+        }
+
+        /**
+         * Builds a contiguous [SlicingTimeline] from duration-based [TimeSegment] items
+         * (e.g., MusicBrainz). Never inflates [totalDurationMs] and never drops tracks when
+         * the official duration sum exceeds [totalDurationMs]: scales proportionally instead
+         * while preserving each segment's official `referenceDurationMs`.
+         */
+        fun fromDurationSegments(
+            timeSegments: List<TimeSegment>,
+            totalDurationMs: Long,
+            idPrefix: String = "seg"
+        ): SlicingTimeline {
+            require(totalDurationMs >= 0L) {
+                "totalDurationMs cannot be negative: $totalDurationMs"
+            }
+            if (timeSegments.isEmpty() || totalDurationMs == 0L) {
+                return SlicingTimeline(totalDurationMs = totalDurationMs, segments = emptyList())
+            }
+
+            val usableSegments = if (totalDurationMs < timeSegments.size) {
+                timeSegments.take(totalDurationMs.toInt())
+            } else {
+                timeSegments
+            }
+
+            val refDurations = usableSegments.map { seg ->
+                (seg.referenceDurationMs ?: seg.durationMs ?: DEFAULT_MIN_SEGMENT_DURATION_MS)
+                    .coerceAtLeast(1L)
+            }
+            val sumRefMs = refDurations.sum()
+            val actualDurations = if (sumRefMs <= totalDurationMs) {
+                refDurations
+            } else {
+                allocateProportionalDurations(refDurations, totalDurationMs)
+            }
+
+            var cursor = 0L
+            val built = ArrayList<SliceSegment>(usableSegments.size)
+            for (i in usableSegments.indices) {
+                val seg = usableSegments[i]
+                val start = cursor
+                val end = cursor + actualDurations[i]
+                built += SliceSegment(
+                    id = "${idPrefix}_${i + 1}_$start",
+                    trackNumber = i + 1,
+                    title = seg.title.ifBlank { "Track ${i + 1}" },
+                    startMs = start,
+                    endMs = end,
+                    referenceDurationMs = seg.referenceDurationMs ?: refDurations[i],
+                    isDurationEstimated = seg.isDurationEstimated
+                )
+                cursor = end
+            }
+            return SlicingTimeline(totalDurationMs = totalDurationMs, segments = built)
+        }
+
         /**
          * Builds a valid non-overlapping [SlicingTimeline] from parsed [TimeSegment] items.
+         * Delegates to [fromDurationSegments] when segments originate from catalog durations.
          */
         fun fromTimeSegments(
             timeSegments: List<TimeSegment>,
@@ -400,6 +817,9 @@ data class SlicingTimeline(
             }
             if (timeSegments.isEmpty() || totalDurationMs == 0L) {
                 return SlicingTimeline(totalDurationMs = totalDurationMs, segments = emptyList())
+            }
+            if (timeSegments.all { it.referenceDurationMs != null || it.source == SegmentSource.MUSICBRAINZ }) {
+                return fromDurationSegments(timeSegments, totalDurationMs, idPrefix)
             }
 
             val sorted = timeSegments
@@ -419,7 +839,9 @@ data class SlicingTimeline(
                         trackNumber = built.size + 1,
                         title = current.title.ifBlank { "Track ${built.size + 1}" },
                         startMs = current.startMs,
-                        endMs = clampedEnd
+                        endMs = clampedEnd,
+                        referenceDurationMs = current.referenceDurationMs,
+                        isDurationEstimated = current.isDurationEstimated
                     )
                 }
             }

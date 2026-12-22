@@ -22,8 +22,48 @@ data class TracklistCandidate(
     val releaseId: String? = null,
     val releaseYear: String? = null,
     val country: String? = null,
-    val mediaFormat: String? = null
-)
+    val mediaFormat: String? = null,
+    val discLabel: String? = null,
+    val discNumber: Int? = null,
+    val officialTotalDurationMs: Long? = null,
+    val estimatedTrackCount: Int = segments.count { it.isDurationEstimated }
+) {
+    val resolvedOfficialDurationMs: Long
+        get() = officialTotalDurationMs
+            ?: segments.sumOf { it.referenceDurationMs ?: it.durationMs ?: 0L }
+
+    val hasEstimatedDurations: Boolean
+        get() = estimatedTrackCount > 0 || segments.any { it.isDurationEstimated }
+}
+
+/**
+ * Result of inspecting a single release from the catalog (Step 2 of RN-B03).
+ * For multi-disc audio editions, exposes per-disc candidates plus an all-discs option
+ * generated from the same catalog response without extra HTTP requests.
+ */
+data class ReleaseTracklistInspection(
+    val releaseId: String,
+    val releaseTitle: String,
+    val artistName: String? = null,
+    val coverArtUrl: String? = null,
+    val candidates: List<TracklistCandidate>,
+    val recommendedIndex: Int = 0,
+    val targetAudioDurationMs: Long? = null,
+    val ignoredVideoOrDataTrackCount: Int = 0
+) {
+    init {
+        require(candidates.isNotEmpty()) { "ReleaseTracklistInspection requires at least one candidate" }
+        require(recommendedIndex in candidates.indices) {
+            "recommendedIndex ($recommendedIndex) out of bounds for ${candidates.size} candidates"
+        }
+    }
+
+    val isMultiDisc: Boolean
+        get() = candidates.size > 1
+
+    val recommendedCandidate: TracklistCandidate
+        get() = candidates[recommendedIndex]
+}
 
 /**
  * Lightweight release summary returned in Step 1 of on-demand album discovery (RN-B03).

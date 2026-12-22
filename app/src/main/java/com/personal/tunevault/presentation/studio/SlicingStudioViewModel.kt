@@ -38,7 +38,10 @@ import com.personal.tunevault.playback.controller.PreviewMode
 import com.personal.tunevault.playback.controller.PreviewTransitionController
 import com.personal.tunevault.presentation.common.FolderDeletePromptState
 import dagger.hilt.android.lifecycle.HiltViewModel
+import java.util.Locale
 import javax.inject.Inject
+import kotlin.math.abs
+import kotlin.math.roundToLong
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -122,20 +125,31 @@ class SlicingStudioViewModel @Inject constructor(
         previewController.state
             .onEach { preview ->
                 _uiState.update { current ->
-                    val expandedTimeline = if (
+                    val resolvedRealMs = preview.durationMs.takeIf { it > 0L } ?: current.realAudioDurationMs
+                    val adjustedTimeline = if (
                         current.viewMode == StudioViewMode.EDITOR &&
-                        preview.durationMs > current.timeline.totalDurationMs
+                        preview.durationMs > 0L &&
+                        preview.durationMs != current.timeline.totalDurationMs
                     ) {
-                        SlicingTimeline(
-                            totalDurationMs = preview.durationMs,
-                            segments = current.timeline.segments
-                        )
+                        if (preview.durationMs > current.timeline.totalDurationMs) {
+                            SlicingTimeline(
+                                totalDurationMs = preview.durationMs,
+                                segments = current.timeline.segments
+                            )
+                        } else {
+                            buildSafeTimeline(
+                                segments = current.timeline.segments,
+                                totalDurationMs = preview.durationMs,
+                                clampToRealAudio = true
+                            )
+                        }
                     } else {
                         current.timeline
                     }
                     current.copy(
                         previewState = preview,
-                        timeline = expandedTimeline
+                        realAudioDurationMs = resolvedRealMs,
+                        timeline = adjustedTimeline
                     )
                 }
             }
@@ -220,30 +234,38 @@ class SlicingStudioViewModel @Inject constructor(
             is AppResult.Success -> meta.data.durationMs
             is AppResult.Failure -> 0L
         }
+        val knownAudioMs = maxOf(linkedMedia?.durationMs ?: 0L, metadataDurationMs)
         val maxSegmentEndMs = draft.segments.maxOfOrNull { it.endMs } ?: 0L
-        val resolvedDurationMs = maxOf(
-            linkedMedia?.durationMs ?: 0L,
-            metadataDurationMs,
-            maxSegmentEndMs
-        )
+        val resolvedTotalMs = if (knownAudioMs > 0L) knownAudioMs else maxSegmentEndMs
 
-        val safeTimeline = buildSafeTimeline(draft.segments, resolvedDurationMs)
+        val safeTimeline = buildSafeTimeline(
+            segments = draft.segments,
+            totalDurationMs = resolvedTotalMs,
+            clampToRealAudio = knownAudioMs > 0L
+        )
         _uiState.update {
             it.copy(
                 viewMode = StudioViewMode.EDITOR,
                 activeDraft = draft,
                 linkedLibraryMedia = linkedMedia,
+                realAudioDurationMs = knownAudioMs,
                 timeline = safeTimeline,
                 focusedTransitionIndex = 0,
+                cascadeEnabled = if (safeTimeline.hasReferenceDurations) true else it.cascadeEnabled,
+                calibrationControls = CalibrationControlsState(),
                 undoCount = 0,
-                lastSegmentSource = inferInitialSource(linkedMedia, draft.segments),
+                lastSegmentSource = if (safeTimeline.hasReferenceDurations) {
+                    SegmentSource.MUSICBRAINZ
+                } else {
+                    inferInitialSource(linkedMedia, draft.segments)
+                },
                 isLoadingDraft = false,
                 sliceWorkState = AlbumSliceWorkState.Idle,
                 errorMessage = null
             )
         }
 
-        previewController.loadSource(draft.sourceFilePath, resolvedDurationMs)
+        previewController.loadSource(draft.sourceFilePath, knownAudioMs)
         startObservingSliceWork(draft.id)
     }
 
@@ -261,7 +283,9 @@ class SlicingStudioViewModel @Inject constructor(
                     viewMode = StudioViewMode.HUB,
                     activeDraft = null,
                     linkedLibraryMedia = null,
+                    realAudioDurationMs = 0L,
                     timeline = SlicingTimeline(totalDurationMs = 0L, segments = emptyList()),
+                    calibrationControls = CalibrationControlsState(),
                     undoCount = 0,
                     sliceWorkState = AlbumSliceWorkState.Idle
                 )
@@ -388,6 +412,114 @@ class SlicingStudioViewModel @Inject constructor(
         commitTimelineMutation(updated)
     }
 
+    fun onAnchorSegmentStartAtPlayhead(index: Int) {
+        val state = _uiState.value
+        if (index !in state.timeline.segments.indices) return
+        val playheadMs = state.previewState.positionMs
+        val updated = state.timeline.anchorStartAt(
+            index = index,
+            playheadMs = playheadMs,
+            cascade = state.cascadeEnabled
+        )
+        if (updated == state.timeline) return
+        commitTimelineMutation(updated)
+        val seg = updated.segments[index]
+        _uiState.update {
+            it.copy(
+                snackbarMessage = "Início de #${seg.trackNumber} ancorado em ${TimeFormatters.formatPrecise(seg.startMs)}."
+            )
+        }
+    }
+
+    fun onToggleCalibrationExpanded() {
+        _uiState.update { state ->
+            state.copy(
+                calibrationControls = state.calibrationControls.copy(
+                    isExpanded = !state.calibrationControls.isExpanded
+                )
+            )
+        }
+    }
+
+    fun onCalibrationInputsChanged(introSecondsText: String, gapSecondsText: String) {
+        _uiState.update { state ->
+            state.copy(
+                calibrationControls = state.calibrationControls.copy(
+                    introOffsetSecondsText = introSecondsText,
+                    interTrackGapSecondsText = gapSecondsText
+                )
+            )
+        }
+    }
+
+    fun onUsePlayheadAsCalibrationIntro() {
+        val playheadMs = _uiState.value.previewState.positionMs.coerceAtLeast(0L)
+        val formatted = String.format(Locale.US, "%.1f", playheadMs / 1_000.0)
+        _uiState.update { state ->
+            state.copy(
+                calibrationControls = state.calibrationControls.copy(
+                    introOffsetSecondsText = formatted
+                )
+            )
+        }
+    }
+
+    fun onApplyReferenceCalibration() {
+        val controls = _uiState.value.calibrationControls
+        val introMs = parseNonNegativeSecondsToMs(controls.introOffsetSecondsText)
+        val gapMs = parseNonNegativeSecondsToMs(controls.interTrackGapSecondsText)
+        if (introMs == null || gapMs == null) {
+            _uiState.update {
+                it.copy(errorMessage = "Informe valores válidos em segundos (ex: 0, 3.5 ou 1.0) para offset e pausa.")
+            }
+            return
+        }
+        applyReferenceCalibration(introOffsetMs = introMs, interTrackGapMs = gapMs)
+    }
+
+    fun applyReferenceCalibration(introOffsetMs: Long, interTrackGapMs: Long) {
+        val current = _uiState.value.timeline
+        if (!current.hasReferenceDurations) return
+        val updated = current.recalculateFromReferenceDurations(
+            introOffsetMs = introOffsetMs.coerceAtLeast(0L),
+            interTrackGapMs = interTrackGapMs.coerceAtLeast(0L)
+        )
+        if (updated == current) {
+            _uiState.update {
+                it.copy(snackbarMessage = "A timeline já corresponde ao offset e pausa informados.")
+            }
+            return
+        }
+        commitTimelineMutation(updated)
+        _uiState.update {
+            it.copy(
+                snackbarMessage = "Faixas recalculadas (offset ${formatSecondsCompact(introOffsetMs)} • pausa ${formatSecondsCompact(interTrackGapMs)}). Use Desfazer se preferir."
+            )
+        }
+    }
+
+    fun onScaleTimelineToAudio(outroMarginMs: Long = 0L) {
+        val current = _uiState.value.timeline
+        if (current.segments.isEmpty() || current.totalDurationMs <= 0L) return
+        val introMs = current.segments.first().startMs
+        val updated = current.scaleToAudioDuration(
+            introOffsetMs = introMs,
+            outroMarginMs = outroMarginMs.coerceAtLeast(0L)
+        )
+        if (updated == current) {
+            _uiState.update {
+                it.copy(snackbarMessage = "As faixas já estão ajustadas proporcionalmente ao áudio.")
+            }
+            return
+        }
+        commitTimelineMutation(updated)
+        _uiState.update {
+            it.copy(
+                snackbarMessage = "Durações ajustadas proporcionalmente ao áudio local. Use Desfazer se preferir."
+            )
+        }
+    }
+
     fun onSplitSegment(index: Int) {
         val state = _uiState.value
         val segment = state.timeline.segments.getOrNull(index) ?: return
@@ -506,11 +638,23 @@ class SlicingStudioViewModel @Inject constructor(
             return
         }
 
+        val knownAudioMs = resolveKnownAudioDurationMs(state)
+        if (knownAudioMs > 0L && endMs > knownAudioMs) {
+            _uiState.update {
+                it.copy(
+                    segmentEditorDialog = dialog.copy(
+                        validationError = "O tempo final não pode exceder a duração do áudio (${TimeFormatters.formatPrecise(knownAudioMs)})."
+                    )
+                )
+            }
+            return
+        }
+
         val editingIndex = dialog.editingIndex
         val newTitle = dialog.title.trim().ifEmpty {
             "Faixa ${(editingIndex ?: state.timeline.segments.size) + 1}"
         }
-        val effectiveTotal = maxOf(state.timeline.totalDurationMs, endMs)
+        val effectiveTotal = if (knownAudioMs > 0L) knownAudioMs else maxOf(state.timeline.totalDurationMs, endMs)
 
         val newTimeline = if (editingIndex != null && editingIndex in state.timeline.segments.indices) {
             val base = if (effectiveTotal > state.timeline.totalDurationMs) {
@@ -527,7 +671,9 @@ class SlicingStudioViewModel @Inject constructor(
                     title = it.title,
                     startMs = it.startMs,
                     endMs = it.endMs,
-                    source = state.lastSegmentSource
+                    source = state.lastSegmentSource,
+                    referenceDurationMs = it.referenceDurationMs,
+                    isDurationEstimated = it.isDurationEstimated
                 )
             } + TimeSegment(
                 title = newTitle,
@@ -665,7 +811,12 @@ class SlicingStudioViewModel @Inject constructor(
             }
 
             val currentTimeline = _uiState.value.timeline
-            val snapped = currentTimeline.snapToSilences(silences)
+            val usedGuidedSnap = currentTimeline.hasReferenceDurations
+            val snapped = if (usedGuidedSnap) {
+                currentTimeline.snapToSilencesGuidedByDurations(silences)
+            } else {
+                currentTimeline.snapToSilences(silences)
+            }
             val changedCount = countChangedBoundaries(currentTimeline.segments, snapped.segments)
             if (changedCount == 0) {
                 _uiState.update {
@@ -676,10 +827,11 @@ class SlicingStudioViewModel @Inject constructor(
                 }
             } else {
                 commitTimelineMutation(snapped)
+                val modeSuffix = if (usedGuidedSnap) " (modo sequencial por durações)" else ""
                 _uiState.update {
                     it.copy(
                         isDetectingSilences = false,
-                        snackbarMessage = "$changedCount marcador(es) alinhado(s) aos silêncios. Use Desfazer se preferir."
+                        snackbarMessage = "$changedCount marcador(es) alinhado(s) aos silêncios$modeSuffix. Use Desfazer se preferir."
                     )
                 }
             }
@@ -895,6 +1047,9 @@ class SlicingStudioViewModel @Inject constructor(
                 musicBrainzDialog = it.musicBrainzDialog.copy(
                     artistQuery = artist,
                     albumQuery = album,
+                    selectedRelease = null,
+                    pendingInspection = null,
+                    selectedCandidateIndex = 0,
                     errorMessage = null
                 )
             )
@@ -934,6 +1089,9 @@ class SlicingStudioViewModel @Inject constructor(
                     musicBrainzDialog = it.musicBrainzDialog.copy(
                         isLoading = true,
                         loadingReleaseId = null,
+                        selectedRelease = null,
+                        pendingInspection = null,
+                        selectedCandidateIndex = 0,
                         errorMessage = null
                     )
                 )
@@ -947,6 +1105,9 @@ class SlicingStudioViewModel @Inject constructor(
                                 hasSearched = true,
                                 releases = result.data,
                                 loadingReleaseId = null,
+                                selectedRelease = null,
+                                pendingInspection = null,
+                                selectedCandidateIndex = 0,
                                 errorMessage = null
                             )
                         )
@@ -972,57 +1133,51 @@ class SlicingStudioViewModel @Inject constructor(
         val currentDialog = _uiState.value.musicBrainzDialog
         if (currentDialog.isBusy) return
 
+        val targetAudioDurationMs = resolveKnownAudioDurationMs().takeIf { it > 0L }
         musicBrainzJob?.cancel()
         musicBrainzJob = viewModelScope.launch {
             _uiState.update {
                 it.copy(
                     musicBrainzDialog = it.musicBrainzDialog.copy(
                         loadingReleaseId = release.releaseId,
+                        selectedRelease = release,
+                        pendingInspection = null,
+                        selectedCandidateIndex = 0,
                         errorMessage = null
                     )
                 )
             }
 
-            when (val result = releaseCatalogGateway.getReleaseTracklist(release.releaseId)) {
+            when (
+                val result = releaseCatalogGateway.inspectReleaseTracklists(
+                    releaseId = release.releaseId,
+                    targetAudioDurationMs = targetAudioDurationMs
+                )
+            ) {
                 is AppResult.Success -> {
-                    val candidate = result.data
-                    val dialog = _uiState.value.musicBrainzDialog
-                    val draft = _uiState.value.activeDraft
-                    if (draft != null) {
-                        val resolvedCover = candidate.coverArtUrl ?: release.coverArtUrl
-                        val resolvedArtist = dialog.artistQuery.trim().takeIf { it.isNotEmpty() }
-                            ?: release.artistName?.trim()?.takeIf { it.isNotEmpty() }
-                        val resolvedAlbum = dialog.albumQuery.trim().takeIf { it.isNotEmpty() }
-                            ?: release.title.trim().takeIf { it.isNotEmpty() }
-
-                        val updatedDraft = draft.copy(
-                            coverArtPath = if (dialog.applyOfficialCover && !resolvedCover.isNullOrBlank()) {
-                                resolvedCover
-                            } else {
-                                draft.coverArtPath
-                            },
-                            artistName = if (dialog.updateAlbumMetadata && resolvedArtist != null) {
-                                resolvedArtist
-                            } else {
-                                draft.artistName
-                            },
-                            albumTitle = if (dialog.updateAlbumMetadata && resolvedAlbum != null) {
-                                resolvedAlbum
-                            } else {
-                                draft.albumTitle
-                            },
-                            updatedAtEpochMs = System.currentTimeMillis()
-                        )
-                        _uiState.update { it.copy(activeDraft = updatedDraft) }
+                    val inspection = result.data
+                    if (!inspection.isMultiDisc) {
+                        applyMusicBrainzSelection(release, inspection.recommendedCandidate)
+                    } else {
+                        _uiState.update {
+                            it.copy(
+                                musicBrainzDialog = it.musicBrainzDialog.copy(
+                                    loadingReleaseId = null,
+                                    selectedRelease = release,
+                                    pendingInspection = inspection,
+                                    selectedCandidateIndex = inspection.recommendedIndex,
+                                    errorMessage = null
+                                )
+                            )
+                        }
                     }
-                    _uiState.update { it.copy(musicBrainzDialog = MusicBrainzDialogState(isVisible = false)) }
-                    applyCandidate(candidate)
                 }
                 is AppResult.Failure -> {
                     _uiState.update {
                         it.copy(
                             musicBrainzDialog = it.musicBrainzDialog.copy(
                                 loadingReleaseId = null,
+                                selectedRelease = null,
                                 errorMessage = result.error.message
                             )
                         )
@@ -1030,6 +1185,74 @@ class SlicingStudioViewModel @Inject constructor(
                 }
             }
         }
+    }
+
+    fun onSelectMusicBrainzDiscOption(index: Int) {
+        _uiState.update { state ->
+            val inspection = state.musicBrainzDialog.pendingInspection ?: return@update state
+            if (index !in inspection.candidates.indices) return@update state
+            state.copy(
+                musicBrainzDialog = state.musicBrainzDialog.copy(selectedCandidateIndex = index)
+            )
+        }
+    }
+
+    fun onConfirmMusicBrainzDiscSelection() {
+        val dialog = _uiState.value.musicBrainzDialog
+        val inspection = dialog.pendingInspection ?: return
+        val chosen = inspection.candidates.getOrNull(dialog.selectedCandidateIndex)
+            ?: inspection.recommendedCandidate
+        applyMusicBrainzSelection(dialog.selectedRelease, chosen)
+    }
+
+    fun onBackToMusicBrainzReleases() {
+        _uiState.update {
+            it.copy(
+                musicBrainzDialog = it.musicBrainzDialog.copy(
+                    selectedRelease = null,
+                    pendingInspection = null,
+                    selectedCandidateIndex = 0,
+                    errorMessage = null
+                )
+            )
+        }
+    }
+
+    private fun applyMusicBrainzSelection(
+        release: AlbumReleaseSummary?,
+        candidate: TracklistCandidate
+    ) {
+        val dialog = _uiState.value.musicBrainzDialog
+        val draft = _uiState.value.activeDraft
+        if (draft != null) {
+            val resolvedCover = candidate.coverArtUrl ?: release?.coverArtUrl
+            val resolvedArtist = dialog.artistQuery.trim().takeIf { it.isNotEmpty() }
+                ?: release?.artistName?.trim()?.takeIf { it.isNotEmpty() }
+            val resolvedAlbum = dialog.albumQuery.trim().takeIf { it.isNotEmpty() }
+                ?: release?.title?.trim()?.takeIf { it.isNotEmpty() }
+
+            val updatedDraft = draft.copy(
+                coverArtPath = if (dialog.applyOfficialCover && !resolvedCover.isNullOrBlank()) {
+                    resolvedCover
+                } else {
+                    draft.coverArtPath
+                },
+                artistName = if (dialog.updateAlbumMetadata && resolvedArtist != null) {
+                    resolvedArtist
+                } else {
+                    draft.artistName
+                },
+                albumTitle = if (dialog.updateAlbumMetadata && resolvedAlbum != null) {
+                    resolvedAlbum
+                } else {
+                    draft.albumTitle
+                },
+                updatedAtEpochMs = System.currentTimeMillis()
+            )
+            _uiState.update { it.copy(activeDraft = updatedDraft) }
+        }
+        _uiState.update { it.copy(musicBrainzDialog = MusicBrainzDialogState(isVisible = false)) }
+        applyCandidate(candidate)
     }
 
     fun onOpenPasteDialog() {
@@ -1642,28 +1865,62 @@ class SlicingStudioViewModel @Inject constructor(
 
     private fun applyCandidate(candidate: TracklistCandidate) {
         val state = _uiState.value
+        val knownAudioMs = resolveKnownAudioDurationMs(state)
         val maxCandidateEnd = candidate.segments.maxOfOrNull { it.endMs ?: (it.startMs + 60_000L) } ?: 0L
-        val resolvedTotal = maxOf(state.effectiveDurationMs, maxCandidateEnd)
-        val newTimeline = SlicingTimeline.fromTimeSegments(
-            timeSegments = candidate.segments,
-            totalDurationMs = resolvedTotal
-        )
+        val resolvedTotal = if (knownAudioMs > 0L) {
+            knownAudioMs
+        } else {
+            maxOf(state.timeline.totalDurationMs, maxCandidateEnd)
+        }
+        val isDurationBased = candidate.source == SegmentSource.MUSICBRAINZ ||
+            candidate.segments.any { it.referenceDurationMs != null }
+
+        val newTimeline = if (isDurationBased) {
+            SlicingTimeline.fromDurationSegments(
+                timeSegments = candidate.segments,
+                totalDurationMs = resolvedTotal
+            )
+        } else {
+            SlicingTimeline.fromTimeSegments(
+                timeSegments = candidate.segments,
+                totalDurationMs = resolvedTotal
+            )
+        }
         if (newTimeline.segments.isEmpty()) {
             _uiState.update { it.copy(snackbarMessage = "Nenhuma faixa válida encontrada nesta fonte.") }
             return
         }
         pushUndo(state.timeline)
+        val officialSumMs = newTimeline.officialTotalDurationMs
+        val noteParts = buildList {
+            if (isDurationBased) add("Cascata ativada")
+            if (knownAudioMs > 0L && officialSumMs != null && officialSumMs > knownAudioMs) {
+                add("ajustado proporcionalmente ao fim do áudio")
+            }
+            if (newTimeline.hasEstimatedDurations) {
+                add("contém faixa estimada (~)")
+            }
+        }
+        val noteSuffix = if (noteParts.isNotEmpty()) " (${noteParts.joinToString(", ")})" else ""
         _uiState.update {
             it.copy(
                 timeline = newTimeline,
                 undoCount = undoStack.size,
                 focusedTransitionIndex = 0,
+                cascadeEnabled = if (isDurationBased) true else it.cascadeEnabled,
+                calibrationControls = if (isDurationBased) CalibrationControlsState() else it.calibrationControls,
                 lastSegmentSource = candidate.source ?: SegmentSource.USER_MANUAL,
-                snackbarMessage = "${newTimeline.segments.size} faixas importadas de ${candidate.providerLabel}."
+                snackbarMessage = "${newTimeline.segments.size} faixas importadas de ${candidate.providerLabel}$noteSuffix."
             )
         }
         scheduleAutoSave()
     }
+
+    private fun resolveKnownAudioDurationMs(state: SlicingStudioUiState = _uiState.value): Long =
+        state.realAudioDurationMs.takeIf { it > 0L }
+            ?: state.previewState.durationMs.takeIf { it > 0L }
+            ?: state.linkedLibraryMedia?.durationMs?.takeIf { it > 0L }
+            ?: 0L
 
     private fun pushUndo(snapshot: SlicingTimeline) {
         if (undoStack.size >= MAX_UNDO_STACK) {
@@ -1782,25 +2039,51 @@ class SlicingStudioViewModel @Inject constructor(
 
     private fun buildSafeTimeline(
         segments: List<SliceSegment>,
-        totalDurationMs: Long
+        totalDurationMs: Long,
+        clampToRealAudio: Boolean = false
     ): SlicingTimeline {
         if (segments.isEmpty()) {
             return SlicingTimeline(totalDurationMs = totalDurationMs.coerceAtLeast(0L), segments = emptyList())
         }
-        val safeTotal = maxOf(totalDurationMs, segments.maxOf { it.endMs })
+        val safeTotal = if (clampToRealAudio && totalDurationMs > 0L) {
+            totalDurationMs
+        } else {
+            maxOf(totalDurationMs, segments.maxOf { it.endMs })
+        }
         return runCatching {
             SlicingTimeline(totalDurationMs = safeTotal, segments = segments)
         }.getOrElse {
+            val hasRefDurations = segments.any { it.referenceDurationMs != null }
             val timeSegments = segments.map {
                 TimeSegment(
                     title = it.title,
                     startMs = it.startMs,
                     endMs = it.endMs,
-                    source = SegmentSource.USER_MANUAL
+                    source = if (hasRefDurations) SegmentSource.MUSICBRAINZ else SegmentSource.USER_MANUAL,
+                    referenceDurationMs = it.referenceDurationMs,
+                    isDurationEstimated = it.isDurationEstimated
                 )
             }
-            SlicingTimeline.fromTimeSegments(timeSegments, safeTotal)
+            if (hasRefDurations) {
+                SlicingTimeline.fromDurationSegments(timeSegments, safeTotal)
+            } else {
+                SlicingTimeline.fromTimeSegments(timeSegments, safeTotal)
+            }
         }
+    }
+
+    private fun parseNonNegativeSecondsToMs(raw: String): Long? {
+        val normalized = raw.trim().replace(',', '.')
+        if (normalized.isEmpty()) return 0L
+        val seconds = normalized.toDoubleOrNull() ?: return null
+        if (!seconds.isFinite() || seconds < 0.0) return null
+        return (seconds * 1_000.0).roundToLong()
+    }
+
+    private fun formatSecondsCompact(ms: Long): String {
+        val sign = if (ms < 0L) "-" else ""
+        val absMs = abs(ms)
+        return String.format(Locale.US, "%s%.1fs", sign, absMs / 1_000.0)
     }
 
     private fun inferInitialSource(

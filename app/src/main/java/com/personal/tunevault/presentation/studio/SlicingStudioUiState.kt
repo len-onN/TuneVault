@@ -4,6 +4,7 @@ import com.personal.tunevault.domain.model.AlbumReleaseSummary
 import com.personal.tunevault.domain.model.AudioFormat
 import com.personal.tunevault.domain.model.MediaItem
 import com.personal.tunevault.domain.model.Playlist
+import com.personal.tunevault.domain.model.ReleaseTracklistInspection
 import com.personal.tunevault.domain.model.SegmentSource
 import com.personal.tunevault.domain.model.SlicingDraft
 import com.personal.tunevault.domain.model.SlicingTimeline
@@ -25,6 +26,9 @@ data class MusicBrainzDialogState(
     val isLoading: Boolean = false,
     val releases: List<AlbumReleaseSummary> = emptyList(),
     val loadingReleaseId: String? = null,
+    val selectedRelease: AlbumReleaseSummary? = null,
+    val pendingInspection: ReleaseTracklistInspection? = null,
+    val selectedCandidateIndex: Int = 0,
     val hasSearched: Boolean = false,
     val applyOfficialCover: Boolean = true,
     val updateAlbumMetadata: Boolean = true,
@@ -32,7 +36,16 @@ data class MusicBrainzDialogState(
 ) {
     val isBusy: Boolean
         get() = isLoading || loadingReleaseId != null
+
+    val isSelectingDiscScope: Boolean
+        get() = pendingInspection != null && pendingInspection.isMultiDisc
 }
+
+data class CalibrationControlsState(
+    val introOffsetSecondsText: String = "0.0",
+    val interTrackGapSecondsText: String = "0.0",
+    val isExpanded: Boolean = false
+)
 
 data class CommentsDialogState(
     val isVisible: Boolean = false,
@@ -99,10 +112,12 @@ data class SlicingStudioUiState(
     val primaryRootUri: String? = null,
     val activeDraft: SlicingDraft? = null,
     val linkedLibraryMedia: MediaItem? = null,
+    val realAudioDurationMs: Long = 0L,
     val timeline: SlicingTimeline = SlicingTimeline(totalDurationMs = 0L, segments = emptyList()),
     val previewState: PreviewPlaybackState = PreviewPlaybackState(),
     val focusedTransitionIndex: Int = 0,
     val cascadeEnabled: Boolean = false,
+    val calibrationControls: CalibrationControlsState = CalibrationControlsState(),
     val undoCount: Int = 0,
     val lastSegmentSource: SegmentSource = SegmentSource.USER_MANUAL,
     val isLoadingDraft: Boolean = false,
@@ -142,7 +157,22 @@ data class SlicingStudioUiState(
         get() = linkedLibraryMedia != null
 
     val effectiveDurationMs: Long
-        get() = maxOf(timeline.totalDurationMs, previewState.durationMs)
+        get() = when {
+            realAudioDurationMs > 0L -> realAudioDurationMs
+            previewState.durationMs > 0L -> previewState.durationMs
+            else -> timeline.totalDurationMs
+        }
+
+    val showCalibrationCard: Boolean
+        get() = timeline.hasReferenceDurations
+
+    val officialTotalDurationMs: Long?
+        get() = timeline.officialTotalDurationMs
+
+    val durationDeltaMs: Long?
+        get() = officialTotalDurationMs
+            ?.takeIf { effectiveDurationMs > 0L }
+            ?.let { effectiveDurationMs - it }
 
     val suggestedExportFolderPath: String?
         get() = FolderPathUtils.suggestArtistAlbumPath(

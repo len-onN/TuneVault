@@ -1,43 +1,34 @@
 package com.personal.tunevault.data.local.datastore
 
-import androidx.datastore.preferences.core.PreferenceDataStoreFactory
+import androidx.datastore.core.DataStore
+import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.emptyPreferences
 import androidx.datastore.preferences.core.stringPreferencesKey
 import com.personal.tunevault.domain.model.AudioFormat
 import com.personal.tunevault.domain.model.UserPreferences
 import com.personal.tunevault.domain.model.VideoQuality
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
-import org.junit.Rule
 import org.junit.Test
-import org.junit.rules.TemporaryFolder
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class UserPreferencesDataStoreTest {
 
-    @get:Rule
-    val tempFolder = TemporaryFolder()
-
     @Test
     fun `returns defaults when preferences file is empty`() = runTest {
-        val dataStore = PreferenceDataStoreFactory.create(
-            scope = backgroundScope,
-            produceFile = { tempFolder.newFile("defaults.preferences_pb") }
-        )
-        val prefs = UserPreferencesDataStore(dataStore)
+        val prefs = UserPreferencesDataStore(InMemoryPreferencesDataStore())
 
         assertEquals(UserPreferences(), prefs.getPreferences())
     }
 
     @Test
     fun `persists and clears all user preference fields`() = runTest {
-        val dataStore = PreferenceDataStoreFactory.create(
-            scope = backgroundScope,
-            produceFile = { tempFolder.newFile("persist.preferences_pb") }
-        )
-        val prefs = UserPreferencesDataStore(dataStore)
+        val prefs = UserPreferencesDataStore(InMemoryPreferencesDataStore())
 
         prefs.setDefaultVideoQuality(VideoQuality.P1080)
         prefs.setDefaultAudioFormat(AudioFormat.OPUS)
@@ -66,10 +57,7 @@ class UserPreferencesDataStoreTest {
 
     @Test
     fun `unknown persisted enum strings fall back safely to defaults`() = runTest {
-        val dataStore = PreferenceDataStoreFactory.create(
-            scope = backgroundScope,
-            produceFile = { tempFolder.newFile("fallback.preferences_pb") }
-        )
+        val dataStore = InMemoryPreferencesDataStore()
         dataStore.edit { mutable ->
             mutable[stringPreferencesKey("default_video_quality")] = "P4K_FUTURE"
             mutable[stringPreferencesKey("default_audio_format")] = "FLAC_FUTURE"
@@ -79,5 +67,20 @@ class UserPreferencesDataStoreTest {
 
         assertEquals(VideoQuality.P720, prefs.defaultVideoQuality)
         assertEquals(AudioFormat.M4A, prefs.defaultAudioFormat)
+    }
+
+    private class InMemoryPreferencesDataStore(
+        initial: Preferences = emptyPreferences()
+    ) : DataStore<Preferences> {
+        private val state = MutableStateFlow(initial)
+        override val data: Flow<Preferences> = state
+
+        override suspend fun updateData(
+            transform: suspend (t: Preferences) -> Preferences
+        ): Preferences {
+            val updated = transform(state.value)
+            state.value = updated
+            return updated
+        }
     }
 }

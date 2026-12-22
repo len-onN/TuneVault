@@ -1,5 +1,6 @@
 package com.personal.tunevault.presentation.studio
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -25,6 +26,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.Comment
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.CallMerge
 import androidx.compose.material.icons.automirrored.rounded.CallSplit
 import androidx.compose.material.icons.outlined.Album
@@ -39,6 +41,7 @@ import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.Folder
 import androidx.compose.material.icons.outlined.LibraryMusic
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Search
@@ -76,6 +79,7 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -100,6 +104,7 @@ import com.personal.tunevault.presentation.common.FolderSelectionField
 import com.personal.tunevault.presentation.common.MediaArtworkImage
 import com.personal.tunevault.presentation.common.RemoteThumbnailImage
 import java.util.Locale
+import kotlin.math.abs
 
 /**
  * Interactive timeline scrubber showing segment boundary ticks and shaded discarded gaps
@@ -283,7 +288,186 @@ fun TracklistImporterBar(
 }
 
 /**
- * Surgical track slicing card with `[-1s] [-.1s] [+.1s] [+1s]`, `[▶ Início]`, and `[▶ Fim]`.
+ * Calibration card shown when the active timeline holds MusicBrainz reference durations
+ * (RN-B03, RN-C04). Summarizes `Áudio vs Oficial (Δ)` and exposes quick batch calibration tools.
+ */
+@Composable
+fun MusicBrainzCalibrationCard(
+    audioDurationMs: Long,
+    officialTotalDurationMs: Long,
+    hasEstimatedDurations: Boolean,
+    controls: CalibrationControlsState,
+    onToggleExpanded: () -> Unit,
+    onInputsChanged: (introSecondsText: String, gapSecondsText: String) -> Unit,
+    onUsePlayheadAsIntro: () -> Unit,
+    onApplyCalibration: () -> Unit,
+    onScaleToAudio: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val deltaMs = if (audioDurationMs > 0L) audioDurationMs - officialTotalDurationMs else null
+    val exceedsAudio = deltaMs != null && deltaMs < 0L
+
+    Surface(
+        shape = RoundedCornerShape(16.dp),
+        color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.55f),
+        border = BorderStroke(
+            width = 1.dp,
+            color = if (exceedsAudio) {
+                MaterialTheme.colorScheme.error.copy(alpha = 0.55f)
+            } else {
+                MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)
+            }
+        ),
+        modifier = modifier.fillMaxWidth()
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(TuneVaultSpacing.Medium),
+            verticalArrangement = Arrangement.spacedBy(TuneVaultSpacing.Small)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.Album,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Text(
+                        text = "Calibração MusicBrainz",
+                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                deltaMs?.let { delta ->
+                    TuneVaultBadgePill(
+                        text = "Δ ${formatSignedDeltaSeconds(delta)}",
+                        emphasized = true
+                    )
+                }
+            }
+
+            val audioLabel = if (audioDurationMs > 0L) TimeFormatters.formatDisplay(audioDurationMs) else "--:--"
+            Text(
+                text = "Áudio: $audioLabel vs Oficial: ${TimeFormatters.formatDisplay(officialTotalDurationMs)}",
+                style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+
+            if (exceedsAudio) {
+                TuneVaultStatusBanner(
+                    message = "Soma oficial excede o áudio em +${formatSignedDeltaSeconds(abs(deltaMs)).removePrefix("+")} (faixas encaixadas sem ultrapassar o fim).",
+                    tone = BannerTone.ERROR
+                )
+            }
+
+            if (hasEstimatedDurations) {
+                Text(
+                    text = "~ Contém faixa(s) com duração estimada pela diferença do áudio local.",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(TuneVaultSpacing.Small)
+            ) {
+                OutlinedButton(
+                    onClick = onScaleToAudio,
+                    enabled = audioDurationMs > 0L,
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Text(
+                        text = "Ajuste Proporcional",
+                        style = MaterialTheme.typography.labelSmall,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                OutlinedButton(
+                    onClick = onToggleExpanded,
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Text(
+                        text = if (controls.isExpanded) "Ocultar Offset" else "Offset / Pausa",
+                        style = MaterialTheme.typography.labelSmall,
+                        maxLines = 1
+                    )
+                }
+            }
+
+            if (controls.isExpanded) {
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(TuneVaultSpacing.Small),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    OutlinedTextField(
+                        value = controls.introOffsetSecondsText,
+                        onValueChange = { onInputsChanged(it, controls.interTrackGapSecondsText) },
+                        label = { Text("Offset inicial (s)") },
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                        modifier = Modifier.weight(1f)
+                    )
+                    OutlinedTextField(
+                        value = controls.interTrackGapSecondsText,
+                        onValueChange = { onInputsChanged(controls.introOffsetSecondsText, it) },
+                        label = { Text("Pausa faixas (s)") },
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    FilterChip(
+                        selected = false,
+                        onClick = onUsePlayheadAsIntro,
+                        label = { Text("📍 Usar cursor") }
+                    )
+                    listOf("0.0" to "0s", "1.0" to "1s", "2.0" to "2s").forEach { (value, label) ->
+                        FilterChip(
+                            selected = controls.interTrackGapSecondsText.trim().replace(',', '.') == value,
+                            onClick = { onInputsChanged(controls.introOffsetSecondsText, value) },
+                            label = { Text("Pausa $label") }
+                        )
+                    }
+                }
+
+                Button(
+                    onClick = onApplyCalibration,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text("Recalcular por Durações Oficiais")
+                }
+            }
+        }
+    }
+}
+
+/**
+ * Surgical track slicing card with `[-1s] [-.1s] [+.1s] [+1s]`, `[▶ Início]`, `[📍 Início aqui]`, and `[▶ Fim]`.
  */
 @Composable
 fun SliceSegmentCard(
@@ -295,6 +479,7 @@ fun SliceSegmentCard(
     onEdit: () -> Unit,
     onAdjustStart: (Long) -> Unit,
     onAdjustEnd: (Long) -> Unit,
+    onAnchorStartAtPlayhead: () -> Unit = {},
     onPreviewStart: () -> Unit,
     onPreviewEnd: () -> Unit,
     onSplit: () -> Unit,
@@ -332,10 +517,21 @@ fun SliceSegmentCard(
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
+                    val durationText = buildString {
+                        append("Duração: ")
+                        append(TimeFormatters.formatDisplay(segment.durationMs))
+                        segment.referenceDurationMs?.let { refMs ->
+                            append(" • Oficial: ")
+                            if (segment.isDurationEstimated) append("~")
+                            append(TimeFormatters.formatDisplay(refMs))
+                        }
+                    }
                     Text(
-                        text = "Duração: ${TimeFormatters.formatDisplay(segment.durationMs)}",
+                        text = durationText,
                         style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
                 }
                 IconButton(onClick = onEdit, modifier = Modifier.size(32.dp)) {
@@ -370,7 +566,8 @@ fun SliceSegmentCard(
                 previewButtonLabel = "▶ Início",
                 onTimestampClick = onEdit,
                 onAdjust = onAdjustStart,
-                onPreviewClick = onPreviewStart
+                onPreviewClick = onPreviewStart,
+                onAnchorClick = onAnchorStartAtPlayhead
             )
 
             BoundaryAdjustmentRow(
@@ -394,7 +591,8 @@ private fun BoundaryAdjustmentRow(
     previewButtonLabel: String,
     onTimestampClick: () -> Unit,
     onAdjust: (Long) -> Unit,
-    onPreviewClick: () -> Unit
+    onPreviewClick: () -> Unit,
+    onAnchorClick: (() -> Unit)? = null
 ) {
     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
         Row(
@@ -428,40 +626,62 @@ private fun BoundaryAdjustmentRow(
                 }
             }
 
-            Surface(
-                shape = RoundedCornerShape(10.dp),
-                color = if (isPreviewActive) {
-                    MaterialTheme.colorScheme.primary
-                } else {
-                    MaterialTheme.colorScheme.secondaryContainer
-                },
-                modifier = Modifier
-                    .clip(RoundedCornerShape(10.dp))
-                    .clickable(onClick = onPreviewClick)
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp)
-                ) {
-                    if (isPreviewActive) {
-                        Icon(
-                            imageVector = Icons.Rounded.Stop,
-                            contentDescription = "Parar prévia",
-                            tint = MaterialTheme.colorScheme.onPrimary,
-                            modifier = Modifier.size(14.dp)
-                        )
+                if (onAnchorClick != null) {
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = MaterialTheme.colorScheme.tertiaryContainer,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(10.dp))
+                            .clickable(onClick = onAnchorClick)
+                    ) {
                         Text(
-                            text = "Parar",
+                            text = "📍 Início aqui",
                             style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-                            color = MaterialTheme.colorScheme.onPrimary
+                            color = MaterialTheme.colorScheme.onTertiaryContainer,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp)
                         )
+                    }
+                }
+
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = if (isPreviewActive) {
+                        MaterialTheme.colorScheme.primary
                     } else {
-                        Text(
-                            text = previewButtonLabel,
-                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-                            color = MaterialTheme.colorScheme.onSecondaryContainer
-                        )
+                        MaterialTheme.colorScheme.secondaryContainer
+                    },
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(10.dp))
+                        .clickable(onClick = onPreviewClick)
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        if (isPreviewActive) {
+                            Icon(
+                                imageVector = Icons.Rounded.Stop,
+                                contentDescription = "Parar prévia",
+                                tint = MaterialTheme.colorScheme.onPrimary,
+                                modifier = Modifier.size(14.dp)
+                            )
+                            Text(
+                                text = "Parar",
+                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                color = MaterialTheme.colorScheme.onPrimary
+                            )
+                        } else {
+                            Text(
+                                text = previewButtonLabel,
+                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                color = MaterialTheme.colorScheme.onSecondaryContainer
+                            )
+                        }
                     }
                 }
             }
@@ -476,6 +696,20 @@ private fun BoundaryAdjustmentRow(
             NudgeChip(label = "+.1s", onClick = { onAdjust(100L) }, modifier = Modifier.weight(1f))
             NudgeChip(label = "+1s", onClick = { onAdjust(1_000L) }, modifier = Modifier.weight(1f))
         }
+    }
+}
+
+private fun formatSignedDeltaSeconds(deltaMs: Long): String {
+    val sign = when {
+        deltaMs > 0L -> "+"
+        deltaMs < 0L -> "-"
+        else -> ""
+    }
+    val absMs = abs(deltaMs)
+    return if (absMs >= 60_000L) {
+        "$sign${TimeFormatters.formatDisplay(absMs)}"
+    } else {
+        String.format(Locale.US, "%s%.1fs", sign, absMs / 1_000.0)
     }
 }
 
@@ -594,183 +828,330 @@ fun MusicBrainzImporterDialog(
     onOptionsChanged: (applyCover: Boolean, updateMetadata: Boolean) -> Unit,
     onSearch: () -> Unit,
     onSelectRelease: (AlbumReleaseSummary) -> Unit,
+    onSelectDiscOption: (Int) -> Unit = {},
+    onConfirmDiscSelection: () -> Unit = {},
+    onBackToReleases: () -> Unit = {},
     onDismiss: () -> Unit
 ) {
+    val inspection = state.pendingInspection
+    val showDiscPicker = inspection != null && inspection.isMultiDisc
+
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("🎵 Importar do MusicBrainz") },
+        title = {
+            Text(if (showDiscPicker) "💿 Escolher Disco / Escopo" else "🎵 Importar do MusicBrainz")
+        },
         text = {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .heightIn(max = 460.dp),
-                verticalArrangement = Arrangement.spacedBy(TuneVaultSpacing.Small)
-            ) {
-                OutlinedTextField(
-                    value = state.artistQuery,
-                    onValueChange = { onQueryChanged(it, state.albumQuery) },
-                    label = { Text("Artista") },
-                    singleLine = true,
-                    enabled = !state.isBusy,
-                    modifier = Modifier.fillMaxWidth()
-                )
-                OutlinedTextField(
-                    value = state.albumQuery,
-                    onValueChange = { onQueryChanged(state.artistQuery, it) },
-                    label = { Text("Álbum") },
-                    singleLine = true,
-                    enabled = !state.isBusy,
-                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                    keyboardActions = KeyboardActions(onSearch = { if (!state.isBusy) onSearch() }),
-                    modifier = Modifier.fillMaxWidth()
-                )
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(TuneVaultSpacing.Small)
+            if (showDiscPicker) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 460.dp),
+                    verticalArrangement = Arrangement.spacedBy(TuneVaultSpacing.Small)
                 ) {
-                    Checkbox(
-                        checked = state.applyOfficialCover,
-                        onCheckedChange = { onOptionsChanged(it, state.updateAlbumMetadata) }
-                    )
-                    Text(
-                        text = "Usar capa quadrada oficial (Cover Art Archive)",
-                        style = MaterialTheme.typography.bodySmall,
-                        modifier = Modifier.clickable {
-                            onOptionsChanged(!state.applyOfficialCover, state.updateAlbumMetadata)
-                        }
-                    )
-                }
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(TuneVaultSpacing.Small)
-                ) {
-                    Checkbox(
-                        checked = state.updateAlbumMetadata,
-                        onCheckedChange = { onOptionsChanged(state.applyOfficialCover, it) }
-                    )
-                    Text(
-                        text = "Atualizar artista e álbum do projeto",
-                        style = MaterialTheme.typography.bodySmall,
-                        modifier = Modifier.clickable {
-                            onOptionsChanged(state.applyOfficialCover, !state.updateAlbumMetadata)
-                        }
-                    )
-                }
-                Button(
-                    onClick = onSearch,
-                    enabled = !state.isBusy,
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    if (state.isLoading) {
-                        CircularProgressIndicator(
-                            modifier = Modifier.size(16.dp),
-                            strokeWidth = 2.dp,
-                            color = MaterialTheme.colorScheme.onPrimary
+                    TextButton(
+                        onClick = onBackToReleases,
+                        contentPadding = PaddingValues(horizontal = 4.dp, vertical = 2.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp)
                         )
-                        Spacer(Modifier.width(8.dp))
-                        Text("Buscando edições...")
-                    } else {
-                        Icon(Icons.Rounded.Search, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(Modifier.width(6.dp))
-                        Text("Buscar Releases Oficiais")
+                        Spacer(Modifier.width(4.dp))
+                        Text("Outra edição")
                     }
-                }
 
-                state.errorMessage?.let { err ->
-                    TuneVaultStatusBanner(message = err, tone = BannerTone.ERROR)
-                }
-
-                if (state.hasSearched && state.releases.isEmpty() && !state.isLoading && state.errorMessage == null) {
                     Text(
-                        text = "Nenhuma edição oficial encontrada para esta busca.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                        text = inspection.releaseTitle,
+                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
                     )
-                }
+                    inspection.artistName?.takeIf { it.isNotBlank() }?.let { artist ->
+                        Text(
+                            text = artist,
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                    }
+                    inspection.targetAudioDurationMs?.takeIf { it > 0L }?.let { targetMs ->
+                        Text(
+                            text = "Áudio local: ${TimeFormatters.formatDisplay(targetMs)}",
+                            style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    if (inspection.ignoredVideoOrDataTrackCount > 0) {
+                        TuneVaultStatusBanner(
+                            message = "${inspection.ignoredVideoOrDataTrackCount} faixa(s) de vídeo/dados ignorada(s) automaticamente.",
+                            tone = BannerTone.INFO
+                        )
+                    }
 
-                if (state.releases.isNotEmpty()) {
-                    Text(
-                        text = if (state.loadingReleaseId != null) {
-                            "Carregando faixas e durações da edição selecionada..."
-                        } else {
-                            "Toque na edição desejada para carregar as faixas:"
-                        },
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
                     LazyColumn(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .heightIn(max = 220.dp),
+                            .heightIn(max = 260.dp),
                         verticalArrangement = Arrangement.spacedBy(TuneVaultSpacing.Small)
                     ) {
-                        items(state.releases, key = { it.releaseId }) { release ->
-                            val isItemLoading = state.loadingReleaseId == release.releaseId
-                            val isAnotherLoading = state.loadingReleaseId != null && !isItemLoading
+                        items(inspection.candidates.size) { idx ->
+                            val candidate = inspection.candidates[idx]
+                            val isSelected = idx == state.selectedCandidateIndex
+                            val isRecommended = idx == inspection.recommendedIndex &&
+                                (inspection.targetAudioDurationMs ?: 0L) > 0L
+                            val sumMs = candidate.resolvedOfficialDurationMs
+                            val deltaMs = inspection.targetAudioDurationMs
+                                ?.takeIf { it > 0L }
+                                ?.let { it - sumMs }
+
                             Surface(
                                 shape = RoundedCornerShape(12.dp),
-                                color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                color = if (isSelected) {
+                                    MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f)
+                                } else {
+                                    MaterialTheme.colorScheme.surfaceContainerHigh
+                                },
+                                border = if (isSelected) {
+                                    BorderStroke(1.5.dp, MaterialTheme.colorScheme.primary)
+                                } else {
+                                    null
+                                },
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .alpha(if (isAnotherLoading) 0.55f else 1f)
                                     .clip(RoundedCornerShape(12.dp))
-                                    .clickable(enabled = !state.isBusy) { onSelectRelease(release) }
+                                    .clickable { onSelectDiscOption(idx) }
                             ) {
                                 Row(
-                                    modifier = Modifier.padding(TuneVaultSpacing.Small),
+                                    modifier = Modifier.padding(TuneVaultSpacing.Medium),
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(TuneVaultSpacing.Small)
                                 ) {
-                                    RemoteThumbnailImage(
-                                        imageUrl = release.coverArtUrl,
-                                        contentDescription = release.title,
-                                        isVideoFallback = false,
-                                        modifier = Modifier
-                                            .size(56.dp)
-                                            .clip(RoundedCornerShape(8.dp))
-                                    )
-                                    Column(modifier = Modifier.weight(1f)) {
+                                    Column(
+                                        modifier = Modifier.weight(1f),
+                                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                                    ) {
                                         Text(
-                                            text = release.title,
-                                            style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
-                                            maxLines = 2,
-                                            overflow = TextOverflow.Ellipsis
+                                            text = candidate.discLabel ?: candidate.providerLabel,
+                                            style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold)
                                         )
-                                        release.artistName?.takeIf { it.isNotBlank() }?.let { artist ->
-                                            Text(
-                                                text = artist,
-                                                style = MaterialTheme.typography.labelSmall,
-                                                color = MaterialTheme.colorScheme.primary,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis
-                                            )
+                                        val tracksLabel = if (candidate.segments.size == 1) {
+                                            "1 faixa"
+                                        } else {
+                                            "${candidate.segments.size} faixas"
                                         }
-                                        val tracksLabel = release.trackCount?.let { count ->
-                                            if (count == 1) "1 faixa" else "$count faixas"
-                                        }
-                                        val details = listOfNotNull(
-                                            release.releaseYear,
-                                            release.country,
-                                            release.mediaFormat,
-                                            tracksLabel
-                                        ).joinToString(" • ")
-                                        if (details.isNotEmpty()) {
-                                            Text(
-                                                text = details,
-                                                style = MaterialTheme.typography.labelSmall,
-                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis
-                                            )
+                                        val deltaLabel = deltaMs?.let { " • Δ ${formatSignedDeltaSeconds(it)}" }.orEmpty()
+                                        Text(
+                                            text = "$tracksLabel • Soma: ${TimeFormatters.formatDisplay(sumMs)}$deltaLabel",
+                                            style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                        if (isRecommended || candidate.hasEstimatedDurations) {
+                                            Row(
+                                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                                verticalAlignment = Alignment.CenterVertically
+                                            ) {
+                                                if (isRecommended) {
+                                                    TuneVaultBadgePill(
+                                                        text = "★ Melhor encaixe",
+                                                        emphasized = true
+                                                    )
+                                                }
+                                                if (candidate.hasEstimatedDurations) {
+                                                    val estCount = candidate.estimatedTrackCount
+                                                    TuneVaultBadgePill(
+                                                        text = if (estCount == 1) "~ 1 faixa estimada" else "~ $estCount estimadas"
+                                                    )
+                                                }
+                                            }
                                         }
                                     }
-                                    if (isItemLoading) {
-                                        CircularProgressIndicator(
-                                            modifier = Modifier
-                                                .padding(horizontal = 4.dp)
-                                                .size(20.dp),
-                                            strokeWidth = 2.dp
+                                    if (isSelected) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Check,
+                                            contentDescription = "Selecionado",
+                                            tint = MaterialTheme.colorScheme.primary,
+                                            modifier = Modifier.size(20.dp)
                                         )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            } else {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 460.dp),
+                    verticalArrangement = Arrangement.spacedBy(TuneVaultSpacing.Small)
+                ) {
+                    OutlinedTextField(
+                        value = state.artistQuery,
+                        onValueChange = { onQueryChanged(it, state.albumQuery) },
+                        label = { Text("Artista") },
+                        singleLine = true,
+                        enabled = !state.isBusy,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    OutlinedTextField(
+                        value = state.albumQuery,
+                        onValueChange = { onQueryChanged(state.artistQuery, it) },
+                        label = { Text("Álbum") },
+                        singleLine = true,
+                        enabled = !state.isBusy,
+                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                        keyboardActions = KeyboardActions(onSearch = { if (!state.isBusy) onSearch() }),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(TuneVaultSpacing.Small)
+                    ) {
+                        Checkbox(
+                            checked = state.applyOfficialCover,
+                            onCheckedChange = { onOptionsChanged(it, state.updateAlbumMetadata) }
+                        )
+                        Text(
+                            text = "Usar capa quadrada oficial (Cover Art Archive)",
+                            style = MaterialTheme.typography.bodySmall,
+                            modifier = Modifier.clickable {
+                                onOptionsChanged(!state.applyOfficialCover, state.updateAlbumMetadata)
+                            }
+                        )
+                    }
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(TuneVaultSpacing.Small)
+                    ) {
+                        Checkbox(
+                            checked = state.updateAlbumMetadata,
+                            onCheckedChange = { onOptionsChanged(state.applyOfficialCover, it) }
+                        )
+                        Text(
+                            text = "Atualizar artista e álbum do projeto",
+                            style = MaterialTheme.typography.bodySmall,
+                            modifier = Modifier.clickable {
+                                onOptionsChanged(state.applyOfficialCover, !state.updateAlbumMetadata)
+                            }
+                        )
+                    }
+                    Button(
+                        onClick = onSearch,
+                        enabled = !state.isBusy,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        if (state.isLoading) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(16.dp),
+                                strokeWidth = 2.dp,
+                                color = MaterialTheme.colorScheme.onPrimary
+                            )
+                            Spacer(Modifier.width(8.dp))
+                            Text("Buscando edições...")
+                        } else {
+                            Icon(Icons.Rounded.Search, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("Buscar Releases Oficiais")
+                        }
+                    }
+
+                    state.errorMessage?.let { err ->
+                        TuneVaultStatusBanner(message = err, tone = BannerTone.ERROR)
+                    }
+
+                    if (state.hasSearched && state.releases.isEmpty() && !state.isLoading && state.errorMessage == null) {
+                        Text(
+                            text = "Nenhuma edição oficial encontrada para esta busca.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+
+                    if (state.releases.isNotEmpty()) {
+                        Text(
+                            text = if (state.loadingReleaseId != null) {
+                                "Carregando faixas e durações da edição selecionada..."
+                            } else {
+                                "Toque na edição desejada para carregar as faixas:"
+                            },
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        LazyColumn(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(max = 220.dp),
+                            verticalArrangement = Arrangement.spacedBy(TuneVaultSpacing.Small)
+                        ) {
+                            items(state.releases, key = { it.releaseId }) { release ->
+                                val isItemLoading = state.loadingReleaseId == release.releaseId
+                                val isAnotherLoading = state.loadingReleaseId != null && !isItemLoading
+                                Surface(
+                                    shape = RoundedCornerShape(12.dp),
+                                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .alpha(if (isAnotherLoading) 0.55f else 1f)
+                                        .clip(RoundedCornerShape(12.dp))
+                                        .clickable(enabled = !state.isBusy) { onSelectRelease(release) }
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(TuneVaultSpacing.Small),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(TuneVaultSpacing.Small)
+                                    ) {
+                                        RemoteThumbnailImage(
+                                            imageUrl = release.coverArtUrl,
+                                            contentDescription = release.title,
+                                            isVideoFallback = false,
+                                            modifier = Modifier
+                                                .size(56.dp)
+                                                .clip(RoundedCornerShape(8.dp))
+                                        )
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(
+                                                text = release.title,
+                                                style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
+                                                maxLines = 2,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                            release.artistName?.takeIf { it.isNotBlank() }?.let { artist ->
+                                                Text(
+                                                    text = artist,
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = MaterialTheme.colorScheme.primary,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                            }
+                                            val tracksLabel = release.trackCount?.let { count ->
+                                                if (count == 1) "1 faixa" else "$count faixas"
+                                            }
+                                            val details = listOfNotNull(
+                                                release.releaseYear,
+                                                release.country,
+                                                release.mediaFormat,
+                                                tracksLabel
+                                            ).joinToString(" • ")
+                                            if (details.isNotEmpty()) {
+                                                Text(
+                                                    text = details,
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                            }
+                                        }
+                                        if (isItemLoading) {
+                                            CircularProgressIndicator(
+                                                modifier = Modifier
+                                                    .padding(horizontal = 4.dp)
+                                                    .size(20.dp),
+                                                strokeWidth = 2.dp
+                                            )
+                                        }
                                     }
                                 }
                             }
@@ -779,7 +1160,13 @@ fun MusicBrainzImporterDialog(
                 }
             }
         },
-        confirmButton = {},
+        confirmButton = {
+            if (showDiscPicker) {
+                Button(onClick = onConfirmDiscSelection) {
+                    Text("Importar Seleção")
+                }
+            }
+        },
         dismissButton = {
             TextButton(onClick = onDismiss) { Text("Fechar") }
         }

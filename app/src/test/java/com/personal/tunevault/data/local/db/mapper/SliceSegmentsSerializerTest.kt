@@ -72,6 +72,56 @@ class SliceSegmentsSerializerTest {
         )
     }
 
+    @Test
+    fun `encode and decode preserves referenceDurationMs and isDurationEstimated`() {
+        val segments = listOf(
+            SliceSegment(
+                id = "seg_1",
+                trackNumber = 1,
+                title = "Speak to Me",
+                startMs = 0L,
+                endMs = 60_000L,
+                referenceDurationMs = 65_000L,
+                isDurationEstimated = false
+            ),
+            SliceSegment(
+                id = "seg_2",
+                trackNumber = 2,
+                title = "Eclipse",
+                startMs = 60_000L,
+                endMs = 180_000L,
+                referenceDurationMs = 124_000L,
+                isDurationEstimated = true
+            )
+        )
+
+        val encoded = serializer.encode(segments)
+        val decoded = serializer.decode(encoded)
+
+        assertEquals(segments, decoded)
+    }
+
+    @Test
+    fun `decode legacy segments json without referenceDurationMs defaults cleanly`() {
+        val legacyJson = """
+            [
+              {
+                "id": "legacy_1",
+                "trackNumber": 1,
+                "title": "Legacy Track",
+                "startMs": 1000,
+                "endMs": 61000
+              }
+            ]
+        """.trimIndent()
+
+        val decoded = serializer.decode(legacyJson)
+
+        assertEquals(1, decoded.size)
+        assertEquals(null, decoded[0].referenceDurationMs)
+        assertEquals(false, decoded[0].isDurationEstimated)
+    }
+
     @Test(expected = SerializationException::class)
     fun `malformed json throws SerializationException`() {
         serializer.decode("{not-valid-json")

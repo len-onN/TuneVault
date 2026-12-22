@@ -389,6 +389,132 @@ class TracklistProvidersTest {
     }
 
     @Test
+    fun `MusicBrainzTracklistProvider filters DVD Blu-ray CD-ROM media and video tracks`() = runTest {
+        val comboId = "22222222-3333-4444-5555-666666666666"
+        val paths = mutableListOf<String>()
+        val client = HttpClient(
+            FakeEngine { request ->
+                paths += request.url.encodedPath
+                HttpResponseData(
+                    statusCode = HttpStatusCode.OK,
+                    requestTime = GMTDate(),
+                    headers = headersOf(HttpHeaders.ContentType, ContentType.Application.Json.toString()),
+                    version = HttpProtocolVersion.HTTP_1_1,
+                    body = ByteReadChannel(COMBO_CD_DVD_VIDEO_JSON),
+                    callContext = Dispatchers.Unconfined + Job()
+                )
+            }
+        ) {
+            expectSuccess = false
+            install(ContentNegotiation) {
+                json(SliceSegmentsSerializer.defaultJson)
+            }
+        }
+        val provider = MusicBrainzTracklistProvider(MusicBrainzApiClient(client, clock = { 0L }, delayFn = {}))
+
+        val result = provider.inspectReleaseTracklists(comboId, targetAudioDurationMs = 300_000L)
+
+        assertTrue("Expected Success but got $result", result is AppResult.Success)
+        assertEquals(listOf("/ws/2/release/$comboId"), paths)
+        val inspection = (result as AppResult.Success).data
+        assertEquals(false, inspection.isMultiDisc)
+        assertEquals(3, inspection.ignoredVideoOrDataTrackCount)
+        val candidate = inspection.recommendedCandidate
+        assertEquals(listOf("Audio Song 1", "Audio Song 2"), candidate.segments.map { it.title })
+        assertEquals(listOf(180_000L, 120_000L), candidate.segments.map { it.referenceDurationMs })
+        assertEquals(300_000L, candidate.officialTotalDurationMs)
+    }
+
+    @Test
+    fun `MusicBrainzTracklistProvider multi-disc inspection recommends best duration match in 1 HTTP call`() = runTest {
+        val multiId = "33333333-4444-5555-6666-777777777777"
+        val paths = mutableListOf<String>()
+        val client = HttpClient(
+            FakeEngine { request ->
+                paths += request.url.encodedPath
+                HttpResponseData(
+                    statusCode = HttpStatusCode.OK,
+                    requestTime = GMTDate(),
+                    headers = headersOf(HttpHeaders.ContentType, ContentType.Application.Json.toString()),
+                    version = HttpProtocolVersion.HTTP_1_1,
+                    body = ByteReadChannel(MULTI_DISC_NO_COVER_JSON),
+                    callContext = Dispatchers.Unconfined + Job()
+                )
+            }
+        ) {
+            expectSuccess = false
+            install(ContentNegotiation) {
+                json(SliceSegmentsSerializer.defaultJson)
+            }
+        }
+        val provider = MusicBrainzTracklistProvider(MusicBrainzApiClient(client, clock = { 0L }, delayFn = {}))
+
+        // Disc 1 = 300s, Disc 2 = 180s, Combined = 480s. Local audio = 182s -> recommends Disc 2 (index 1).
+        val result = provider.inspectReleaseTracklists(multiId, targetAudioDurationMs = 182_000L)
+
+        assertTrue(result is AppResult.Success)
+        assertEquals(listOf("/ws/2/release/$multiId"), paths)
+        val inspection = (result as AppResult.Success).data
+        assertTrue(inspection.isMultiDisc)
+        assertEquals(3, inspection.candidates.size)
+        assertEquals("Disco 1", inspection.candidates[0].discLabel)
+        assertEquals("Disco 2", inspection.candidates[1].discLabel)
+        assertEquals("Todos os discos (2)", inspection.candidates[2].discLabel)
+        assertEquals(1, inspection.recommendedIndex)
+        assertEquals(listOf("Hey You"), inspection.recommendedCandidate.segments.map { it.title })
+    }
+
+    @Test
+    fun `MusicBrainzTracklistProvider infers 1 missing duration when audio duration suffices and rejects 2 missing`() = runTest {
+        val oneMissingId = "44444444-5555-6666-7777-888888888888"
+        val twoMissingId = "55555555-6666-7777-8888-999999999999"
+        val client = HttpClient(
+            FakeEngine { request ->
+                val body = if (request.url.encodedPath.endsWith(oneMissingId)) {
+                    INCOMPLETE_RELEASE_JSON
+                } else {
+                    TWO_MISSING_DURATIONS_JSON
+                }
+                HttpResponseData(
+                    statusCode = HttpStatusCode.OK,
+                    requestTime = GMTDate(),
+                    headers = headersOf(HttpHeaders.ContentType, ContentType.Application.Json.toString()),
+                    version = HttpProtocolVersion.HTTP_1_1,
+                    body = ByteReadChannel(body),
+                    callContext = Dispatchers.Unconfined + Job()
+                )
+            }
+        ) {
+            expectSuccess = false
+            install(ContentNegotiation) {
+                json(SliceSegmentsSerializer.defaultJson)
+            }
+        }
+        val provider = MusicBrainzTracklistProvider(MusicBrainzApiClient(client, clock = { 0L }, delayFn = {}))
+
+        // 1 missing track with targetAudioDurationMs = 200_000 (known = 65_000) -> inferred 135_000ms.
+        val inferredResult = provider.inspectReleaseTracklists(oneMissingId, targetAudioDurationMs = 200_000L)
+        assertTrue("Expected inferred Success but got $inferredResult", inferredResult is AppResult.Success)
+        val cand = (inferredResult as AppResult.Success).data.recommendedCandidate
+        assertEquals(1, cand.estimatedTrackCount)
+        assertEquals(false, cand.segments[0].isDurationEstimated)
+        assertEquals(true, cand.segments[1].isDurationEstimated)
+        assertEquals(135_000L, cand.segments[1].referenceDurationMs)
+        assertEquals(200_000L, cand.officialTotalDurationMs)
+
+        // 1 missing track with insufficient targetAudioDurationMs -> rejected.
+        val tooShortResult = provider.inspectReleaseTracklists(oneMissingId, targetAudioDurationMs = 68_000L)
+        assertTrue(tooShortResult is AppResult.Failure)
+
+        // 2 missing tracks even with known audio duration -> rejected with count diagnostic.
+        val twoMissingResult = provider.inspectReleaseTracklists(twoMissingId, targetAudioDurationMs = 400_000L)
+        assertTrue(twoMissingResult is AppResult.Failure)
+        val err = (twoMissingResult as AppResult.Failure).error
+        assertTrue(err is DomainError.NotFound)
+        assertTrue(err.message.contains("2 de 3"))
+    }
+
+    @Test
     fun `RawTextTracklistProvider parses pasted text and returns empty list when blank`() = runTest {
         val provider = RawTextTracklistProvider()
 
@@ -468,6 +594,60 @@ class TracklistProvidersTest {
                   "tracks": [
                     { "position": 1, "title": "Speak to Me", "length": 65000 },
                     { "position": 2, "title": "Breathe", "length": null }
+                  ]
+                }
+              ]
+            }
+        """.trimIndent()
+
+        private val TWO_MISSING_DURATIONS_JSON = """
+            {
+              "id": "55555555-6666-7777-8888-999999999999",
+              "title": "Incomplete Album",
+              "country": "US",
+              "date": "2001",
+              "media": [
+                {
+                  "position": 1,
+                  "format": "CD",
+                  "tracks": [
+                    { "position": 1, "title": "Known", "length": 60000 },
+                    { "position": 2, "title": "Missing 1", "length": null },
+                    { "position": 3, "title": "Missing 2", "length": null }
+                  ]
+                }
+              ]
+            }
+        """.trimIndent()
+
+        private val COMBO_CD_DVD_VIDEO_JSON = """
+            {
+              "id": "22222222-3333-4444-5555-666666666666",
+              "title": "Deluxe Combo",
+              "country": "GB",
+              "date": "2005",
+              "media": [
+                {
+                  "position": 1,
+                  "format": "CD",
+                  "tracks": [
+                    { "position": 1, "title": "Audio Song 1", "length": 180000 },
+                    { "position": 2, "title": "Bonus Clip", "length": 90000, "recording": { "video": true } },
+                    { "position": 3, "title": "Audio Song 2", "length": 120000 }
+                  ]
+                },
+                {
+                  "position": 2,
+                  "format": "DVD-Video",
+                  "tracks": [
+                    { "position": 1, "title": "Live Concert Film", "length": 3600000 }
+                  ]
+                },
+                {
+                  "position": 3,
+                  "format": "CD-ROM",
+                  "tracks": [
+                    { "position": 1, "title": "Screensaver", "length": 10000 }
                   ]
                 }
               ]

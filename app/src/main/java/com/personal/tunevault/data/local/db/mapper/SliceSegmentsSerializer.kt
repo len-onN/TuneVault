@@ -19,7 +19,9 @@ class SliceSegmentsSerializer @Inject constructor(
                 trackNumber = segment.trackNumber,
                 title = segment.title,
                 startMs = segment.startMs,
-                endMs = segment.endMs
+                endMs = segment.endMs,
+                referenceDurationMs = segment.referenceDurationMs,
+                isDurationEstimated = segment.isDurationEstimated
             )
         }
         return json.encodeToString(ListSerializer(SliceSegmentDto.serializer()), dtos)
@@ -34,7 +36,9 @@ class SliceSegmentsSerializer @Inject constructor(
                 trackNumber = dto.trackNumber,
                 title = dto.title,
                 startMs = dto.startMs,
-                endMs = dto.endMs
+                endMs = dto.endMs,
+                referenceDurationMs = dto.referenceDurationMs,
+                isDurationEstimated = dto.isDurationEstimated
             )
         }
     }
@@ -45,7 +49,9 @@ class SliceSegmentsSerializer @Inject constructor(
         val trackNumber: Int,
         val title: String,
         val startMs: Long,
-        val endMs: Long
+        val endMs: Long,
+        val referenceDurationMs: Long? = null,
+        val isDurationEstimated: Boolean = false
     )
 
     companion object {

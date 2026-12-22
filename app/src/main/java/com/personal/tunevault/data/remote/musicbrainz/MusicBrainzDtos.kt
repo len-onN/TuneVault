@@ -101,7 +101,8 @@ data class MusicBrainzTrackDto(
 data class MusicBrainzRecordingDto(
     val id: String? = null,
     val title: String? = null,
-    val length: Long? = null
+    val length: Long? = null,
+    val video: Boolean? = null
 )
 
 @Serializable

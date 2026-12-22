@@ -316,4 +316,173 @@ class SlicingTimelineTest {
         assertEquals(90_000L, timeline.segments[1].endMs)
         assertTrue(timeline.segments.map { it.trackNumber } == listOf(1, 2))
     }
+
+    @Test
+    fun `fromDurationSegments never inflates totalDurationMs and scales proportionally preserving reference durations`() {
+        val official = listOf(
+            TimeSegment("Track 1", 0L, 60_000L, SegmentSource.MUSICBRAINZ, referenceDurationMs = 60_000L),
+            TimeSegment("Track 2", 60_000L, 180_000L, SegmentSource.MUSICBRAINZ, referenceDurationMs = 120_000L),
+            TimeSegment("Track 3", 180_000L, 240_000L, SegmentSource.MUSICBRAINZ, referenceDurationMs = 60_000L, isDurationEstimated = true)
+        )
+        // Official sum = 240s, real audio = 200s (EOF protection).
+        val timeline = SlicingTimeline.fromTimeSegments(official, totalDurationMs = 200_000L)
+
+        assertEquals(200_000L, timeline.totalDurationMs)
+        assertEquals(3, timeline.segments.size)
+        assertEquals(0L, timeline.segments.first().startMs)
+        assertEquals(200_000L, timeline.segments.last().endMs)
+        assertEquals(50_000L, timeline.segments[0].durationMs)
+        assertEquals(100_000L, timeline.segments[1].durationMs)
+        assertEquals(50_000L, timeline.segments[2].durationMs)
+        // Official reference durations remain intact for diagnostics/calibration.
+        assertEquals(listOf(60_000L, 120_000L, 60_000L), timeline.segments.map { it.referenceDurationMs })
+        assertEquals(240_000L, timeline.officialTotalDurationMs)
+        assertEquals(-40_000L, timeline.durationDeltaMs)
+        assertTrue(timeline.hasReferenceDurations)
+        assertTrue(timeline.hasEstimatedDurations)
+    }
+
+    @Test
+    fun `anchorStartAt reanchors first track with cascade and interior track backward trimming predecessor`() {
+        val timeline = SlicingTimeline(
+            totalDurationMs = 200_000L,
+            segments = listOf(
+                SliceSegment("t1", 1, "Track 1", 0L, 60_000L, referenceDurationMs = 60_000L),
+                SliceSegment("t2", 2, "Track 2", 60_000L, 120_000L, referenceDurationMs = 60_000L),
+                SliceSegment("t3", 3, "Track 3", 120_000L, 180_000L, referenceDurationMs = 60_000L)
+            )
+        )
+
+        // Anchor Track 0 at 3_500ms with cascade -> shifts entire album by +3.5s.
+        val shiftedFirst = timeline.anchorStartAt(index = 0, playheadMs = 3_500L, cascade = true)
+        assertEquals(3_500L, shiftedFirst.segments[0].startMs)
+        assertEquals(63_500L, shiftedFirst.segments[0].endMs)
+        assertEquals(63_500L, shiftedFirst.segments[1].startMs)
+        assertEquals(123_500L, shiftedFirst.segments[1].endMs)
+        assertEquals(123_500L, shiftedFirst.segments[2].startMs)
+        assertEquals(183_500L, shiftedFirst.segments[2].endMs)
+
+        // Anchor Track 2 (index 1) backward to 55_000ms onto contiguous Track 1 -> trims Track 1 end cleanly.
+        val pulledBack = timeline.anchorStartAt(index = 1, playheadMs = 55_000L, cascade = true)
+        assertEquals(0L, pulledBack.segments[0].startMs)
+        assertEquals(55_000L, pulledBack.segments[0].endMs)
+        assertEquals(55_000L, pulledBack.segments[1].startMs)
+        assertEquals(115_000L, pulledBack.segments[1].endMs)
+        assertEquals(115_000L, pulledBack.segments[2].startMs)
+        assertEquals(175_000L, pulledBack.segments[2].endMs)
+    }
+
+    @Test
+    fun `recalculateFromReferenceDurations applies intro offset and inter-track gap safely`() {
+        val timeline = SlicingTimeline(
+            totalDurationMs = 200_000L,
+            segments = listOf(
+                SliceSegment("t1", 1, "A", 0L, 50_000L, referenceDurationMs = 60_000L),
+                SliceSegment("t2", 2, "B", 50_000L, 100_000L, referenceDurationMs = 60_000L),
+                SliceSegment("t3", 3, "C", 100_000L, 150_000L, referenceDurationMs = 60_000L)
+            )
+        )
+
+        val calibrated = timeline.recalculateFromReferenceDurations(
+            introOffsetMs = 4_000L,
+            interTrackGapMs = 2_000L
+        )
+        assertEquals(4_000L, calibrated.segments[0].startMs)
+        assertEquals(64_000L, calibrated.segments[0].endMs)
+        assertEquals(66_000L, calibrated.segments[1].startMs)
+        assertEquals(126_000L, calibrated.segments[1].endMs)
+        assertEquals(128_000L, calibrated.segments[2].startMs)
+        assertEquals(188_000L, calibrated.segments[2].endMs)
+
+        // When offset + gaps + reference durations exceed EOF, totalDurationMs is never inflated.
+        val clamped = timeline.recalculateFromReferenceDurations(
+            introOffsetMs = 30_000L,
+            interTrackGapMs = 5_000L
+        )
+        assertEquals(200_000L, clamped.totalDurationMs)
+        assertEquals(30_000L, clamped.segments[0].startMs)
+        assertEquals(200_000L, clamped.segments.last().endMs)
+    }
+
+    @Test
+    fun `scaleToAudioDuration distributes reference durations across intro and outro margins`() {
+        val timeline = SlicingTimeline(
+            totalDurationMs = 206_000L,
+            segments = listOf(
+                SliceSegment("t1", 1, "A", 2_000L, 102_000L, referenceDurationMs = 100_000L),
+                SliceSegment("t2", 2, "B", 102_000L, 202_000L, referenceDurationMs = 100_000L)
+            )
+        )
+
+        val scaled = timeline.scaleToAudioDuration(introOffsetMs = 2_000L, outroMarginMs = 0L)
+        assertEquals(2_000L, scaled.segments[0].startMs)
+        assertEquals(104_000L, scaled.segments[0].endMs)
+        assertEquals(104_000L, scaled.segments[1].startMs)
+        assertEquals(206_000L, scaled.segments[1].endMs)
+        assertEquals(100_000L, scaled.segments[0].referenceDurationMs)
+        assertEquals(100_000L, scaled.segments[1].referenceDurationMs)
+    }
+
+    @Test
+    fun `snapToSilencesGuidedByDurations eliminates cumulative drift over 20s and preserves gapless transitions`() {
+        // 4 tracks of 60s official each (naive boundaries: 60s, 120s, 180s, 240s).
+        // Actual audio has:
+        // - 3s leading silence (0..3_000) -> Track 1 starts at 2_900
+        // - 7s pause after Track 1 (63_000..70_000) -> Track 2 starts at 69_900 (drift already +9.9s)
+        // - GAPLESS medley between Track 2 & Track 3 (no silence near 129_900) -> stays continuous
+        // - 6s pause after Track 3 (195_000..201_000) -> cumulative drift is +21s vs naive 180s!
+        // - Trailing silence at 261_000..263_000
+        val timeline = SlicingTimeline(
+            totalDurationMs = 263_000L,
+            segments = listOf(
+                SliceSegment("t1", 1, "Intro Song", 0L, 60_000L, referenceDurationMs = 60_000L),
+                SliceSegment("t2", 2, "Medley Pt 1", 60_000L, 120_000L, referenceDurationMs = 60_000L),
+                SliceSegment("t3", 3, "Medley Pt 2", 120_000L, 180_000L, referenceDurationMs = 60_000L),
+                SliceSegment("t4", 4, "Finale", 180_000L, 240_000L, referenceDurationMs = 60_000L)
+            )
+        )
+        val silences = listOf(
+            0L..3_000L,
+            63_000L..70_000L,
+            195_000L..201_000L,
+            261_000L..263_000L
+        )
+
+        val snapped = timeline.snapToSilencesGuidedByDurations(silences, toleranceMs = 12_000L)
+
+        // Leading silence: maxOf(0, 3_000 - 100) = 2_900
+        assertEquals(2_900L, snapped.segments[0].startMs)
+        // Track 1 predicted end: 2_900 + 60_000 = 62_900 -> hits 63_000..70_000
+        assertEquals(63_150L, snapped.segments[0].endMs)
+        assertEquals(69_900L, snapped.segments[1].startMs)
+        // Track 2 predicted end: 69_900 + 60_000 = 129_900 -> NO silence (gapless medley)
+        assertEquals(129_900L, snapped.segments[1].endMs)
+        assertEquals(129_900L, snapped.segments[2].startMs)
+        // Track 3 predicted end: 129_900 + 60_000 = 189_900 -> hits 195_000..201_000 (+21s vs naive 180s!)
+        assertEquals(195_150L, snapped.segments[2].endMs)
+        assertEquals(200_900L, snapped.segments[3].startMs)
+        // Track 4 predicted end: 200_900 + 60_000 = 260_900 -> hits 261_000..263_000
+        assertEquals(261_150L, snapped.segments[3].endMs)
+    }
+
+    @Test
+    fun `splitSegment clears referenceDurationMs and mergeWithNext sums reference durations`() {
+        val timeline = SlicingTimeline(
+            totalDurationMs = 120_000L,
+            segments = listOf(
+                SliceSegment("t1", 1, "A", 0L, 60_000L, referenceDurationMs = 60_000L),
+                SliceSegment("t2", 2, "B", 60_000L, 120_000L, referenceDurationMs = 60_000L, isDurationEstimated = true)
+            )
+        )
+
+        val split = timeline.splitSegment(0, 30_000L)
+        assertEquals(null, split.segments[0].referenceDurationMs)
+        assertEquals(null, split.segments[1].referenceDurationMs)
+        assertEquals(60_000L, split.segments[2].referenceDurationMs)
+
+        val merged = timeline.mergeWithNext(0)
+        assertEquals(1, merged.segments.size)
+        assertEquals(120_000L, merged.segments[0].referenceDurationMs)
+        assertTrue(merged.segments[0].isDurationEstimated)
+    }
 }

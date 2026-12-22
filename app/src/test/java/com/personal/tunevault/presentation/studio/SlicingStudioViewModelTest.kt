@@ -16,6 +16,7 @@ import com.personal.tunevault.domain.model.PlaybackState
 import com.personal.tunevault.domain.model.Playlist
 import com.personal.tunevault.domain.model.PlaylistWithItems
 import com.personal.tunevault.domain.model.ReconciliationReport
+import com.personal.tunevault.domain.model.ReleaseTracklistInspection
 import com.personal.tunevault.domain.model.RepeatMode
 import com.personal.tunevault.domain.model.SafFileEntry
 import com.personal.tunevault.domain.model.SegmentSource
@@ -243,6 +244,8 @@ class SlicingStudioViewModelTest {
         advanceUntilIdle()
         assertEquals(StudioViewMode.EDITOR, viewModel.uiState.value.viewMode)
         assertEquals(2, viewModel.uiState.value.timeline.segments.size)
+        // Reset cascade for manual check later
+        viewModel.onToggleCascade(false)
 
         // 2. Import from YouTube Description
         viewModel.onImportYoutubeDescription()
@@ -269,6 +272,8 @@ class SlicingStudioViewModelTest {
         viewModel.onSelectMusicBrainzRelease(viewModel.uiState.value.musicBrainzDialog.releases.first())
         advanceUntilIdle()
         assertEquals(listOf("mbid-1"), releaseCatalog.detailCalls)
+        // MusicBrainz import automatically enables cascade mode (RN-C04).
+        assertTrue(viewModel.uiState.value.cascadeEnabled)
         assertEquals(
             "https://coverartarchive.org/release/mbid-1/front-500",
             viewModel.uiState.value.activeDraft?.coverArtPath
@@ -277,7 +282,6 @@ class SlicingStudioViewModelTest {
         assertEquals("Dark Side", viewModel.uiState.value.activeDraft?.albumTitle)
 
         // 5. Cascade nudge +1s on Track 1 start shifts both tracks
-        viewModel.onToggleCascade(true)
         viewModel.onAdjustSegmentStart(0, 1_000L)
         assertEquals(1_000L, viewModel.uiState.value.timeline.segments[0].startMs)
         assertEquals(63_000L, viewModel.uiState.value.timeline.segments[1].startMs)
@@ -644,6 +648,182 @@ class SlicingStudioViewModelTest {
         previewController.release()
     }
 
+    @Test
+    fun `MusicBrainz multi-disc selection protects EOF auto-enables cascade calibrates anchors and routes guided snap`() = runTest {
+        val realAudioMs = 200_000L
+        val draft = SlicingDraft(
+            id = 1L,
+            sourceFilePath = "/tmp/album.m4a",
+            albumTitle = "Double Album",
+            artistName = "Band",
+            targetRelativePath = "Rock",
+            segments = emptyList()
+        )
+        val draftRepo = FakeStudioDraftRepo(listOf(draft))
+        val mediaRepo = FakeStudioMediaRepo(emptyList())
+        val chapterRepo = FakeStudioChapterRepo()
+        val playlistRepo = FakeStudioPlaylistRepo()
+        val prefsRepo = InMemoryPreferencesRepository(
+            UserPreferences(onboardingCompleted = true, primaryRootUri = "content://tree/TuneVault")
+        )
+        val storage = FakeStudioStorageGateway(durationMs = realAudioMs)
+        // Silences with +16s drift on Track 2 -> only duration-guided sequential snap catches it.
+        val slicerGateway = FakeStudioAudioSlicerGateway(
+            silences = listOf(
+                0L..2_000L,
+                62_000L..68_000L,
+                138_000L..142_000L,
+                198_000L..200_000L
+            )
+        )
+        val fakePreviewPlayer = FakeLocalPreviewPlayer(durationMs = realAudioMs)
+        val previewDispatcher = StandardTestDispatcher(testScheduler)
+        val previewController = PreviewTransitionController(
+            playerFactory = { fakePreviewPlayer },
+            dispatcherProvider = object : DispatcherProvider {
+                override val main: CoroutineDispatcher = previewDispatcher
+                override val io: CoroutineDispatcher = previewDispatcher
+                override val default: CoroutineDispatcher = previewDispatcher
+                override val unconfined: CoroutineDispatcher = previewDispatcher
+            }
+        )
+
+        val multiDiscRelease = AlbumReleaseSummary(
+            releaseId = "mbid-multi",
+            title = "Double Album",
+            artistName = "Band",
+            releaseYear = "1980",
+            mediaFormat = "2xCD"
+        )
+        val disc1Candidate = TracklistCandidate(
+            providerLabel = "MusicBrainz: 1980 2xCD • Disco 1 (3 faixas)",
+            discLabel = "Disco 1",
+            discNumber = 1,
+            segments = listOf(
+                TimeSegment("D1 T1", 0L, 60_000L, SegmentSource.MUSICBRAINZ, referenceDurationMs = 60_000L),
+                TimeSegment("D1 T2", 60_000L, 130_000L, SegmentSource.MUSICBRAINZ, referenceDurationMs = 70_000L),
+                TimeSegment("D1 T3", 130_000L, 210_000L, SegmentSource.MUSICBRAINZ, referenceDurationMs = 80_000L)
+            ),
+            source = SegmentSource.MUSICBRAINZ,
+            releaseId = "mbid-multi",
+            officialTotalDurationMs = 210_000L
+        )
+        val disc2Candidate = TracklistCandidate(
+            providerLabel = "MusicBrainz: 1980 2xCD • Disco 2 (1 faixa)",
+            discLabel = "Disco 2",
+            discNumber = 2,
+            segments = listOf(
+                TimeSegment("D2 T1", 0L, 198_000L, SegmentSource.MUSICBRAINZ, referenceDurationMs = 198_000L)
+            ),
+            source = SegmentSource.MUSICBRAINZ,
+            releaseId = "mbid-multi",
+            officialTotalDurationMs = 198_000L
+        )
+        val inspection = ReleaseTracklistInspection(
+            releaseId = "mbid-multi",
+            releaseTitle = "Double Album",
+            artistName = "Band",
+            candidates = listOf(disc1Candidate, disc2Candidate),
+            recommendedIndex = 1,
+            targetAudioDurationMs = realAudioMs,
+            ignoredVideoOrDataTrackCount = 2
+        )
+        val releaseCatalog = FakeReleaseCatalogGateway(
+            releases = listOf(multiDiscRelease),
+            inspectionsById = mapOf("mbid-multi" to AppResult.Success(inspection))
+        )
+        val sliceScheduler = FakeAlbumSliceScheduler()
+        val taskRepo = NoOpStudioTaskRepo()
+        val reconcile = ReconcileLibraryUseCase(NoOpStudioScanner)
+        val viewModel = SlicingStudioViewModel(
+            slicingDraftRepository = draftRepo,
+            mediaRepository = mediaRepo,
+            chapterRepository = chapterRepo,
+            playlistRepository = playlistRepo,
+            preferencesRepository = prefsRepo,
+            storageGateway = storage,
+            discoverTracklistsUseCase = DiscoverTracklistsUseCase(emptySet()),
+            releaseCatalogGateway = releaseCatalog,
+            detectAudioSilencesUseCase = DetectAudioSilencesUseCase(slicerGateway),
+            saveTimelineAsChaptersUseCase = SaveTimelineAsChaptersUseCase(
+                mediaRepo, chapterRepo, draftRepo, prefsRepo, storage
+            ),
+            albumSliceScheduler = sliceScheduler,
+            previewController = previewController,
+            playbackController = FakeStudioPlaybackController(),
+            renameFolderUseCase = RenameFolderUseCase(
+                prefsRepo, storage, mediaRepo, draftRepo, taskRepo, sliceScheduler, reconcile
+            ),
+            deleteFolderUseCase = DeleteFolderUseCase(
+                prefsRepo, storage, mediaRepo, draftRepo, taskRepo, sliceScheduler, reconcile
+            )
+        )
+        advanceUntilIdle()
+        viewModel.openDraft(1L)
+        advanceUntilIdle()
+
+        // Search and pick multi-disc release -> opens disc scope picker without closing dialog.
+        viewModel.onOpenMusicBrainzDialog()
+        viewModel.onSearchMusicBrainz()
+        advanceUntilIdle()
+        viewModel.onSelectMusicBrainzRelease(multiDiscRelease)
+        advanceUntilIdle()
+
+        assertTrue(viewModel.uiState.value.musicBrainzDialog.isVisible)
+        assertTrue(viewModel.uiState.value.musicBrainzDialog.isSelectingDiscScope)
+        assertEquals(1, viewModel.uiState.value.musicBrainzDialog.selectedCandidateIndex)
+        assertEquals(realAudioMs, releaseCatalog.lastTargetDurationMs)
+
+        // Choose Disco 1 (official sum 210s > local audio 200s) and confirm.
+        viewModel.onSelectMusicBrainzDiscOption(0)
+        viewModel.onConfirmMusicBrainzDiscSelection()
+        advanceUntilIdle()
+
+        val stateAfterImport = viewModel.uiState.value
+        assertEquals(false, stateAfterImport.musicBrainzDialog.isVisible)
+        assertTrue(stateAfterImport.cascadeEnabled)
+        assertTrue(stateAfterImport.showCalibrationCard)
+        // EOF protection: totalDurationMs stays strictly at realAudioMs (200_000), never 210_000!
+        assertEquals(realAudioMs, stateAfterImport.timeline.totalDurationMs)
+        assertEquals(210_000L, stateAfterImport.officialTotalDurationMs)
+        assertEquals(-10_000L, stateAfterImport.durationDeltaMs)
+        assertEquals(3, stateAfterImport.timeline.segments.size)
+
+        // Anchor Track 0 at cursor (5_000ms) with cascade enabled.
+        viewModel.onPreviewSeekTo(5_000L)
+        advanceUntilIdle()
+        viewModel.onAnchorSegmentStartAtPlayhead(0)
+        assertEquals(5_000L, viewModel.uiState.value.timeline.segments[0].startMs)
+
+        // Undo restores anchored change.
+        viewModel.onUndo()
+        assertEquals(0L, viewModel.uiState.value.timeline.segments[0].startMs)
+
+        // Batch calibration: offset 2s + gap 1s (and undo).
+        viewModel.applyReferenceCalibration(introOffsetMs = 2_000L, interTrackGapMs = 1_000L)
+        assertEquals(2_000L, viewModel.uiState.value.timeline.segments[0].startMs)
+        assertEquals(1_000L, viewModel.uiState.value.timeline.segments[1].startMs - viewModel.uiState.value.timeline.segments[0].endMs)
+        viewModel.onUndo()
+
+        // Guided silence alignment snaps leading 0..2_000, gap 62_000..68_000, drifted 138_000..142_000, trailing 198_000..200_000.
+        viewModel.onAlignToSilences()
+        advanceUntilIdle()
+        val snapped = viewModel.uiState.value.timeline.segments
+        assertEquals(1_900L, snapped[0].startMs)
+        assertEquals(62_150L, snapped[0].endMs)
+        assertEquals(67_900L, snapped[1].startMs)
+        assertEquals(138_150L, snapped[1].endMs)
+        assertEquals(141_900L, snapped[2].startMs)
+        assertEquals(198_150L, snapped[2].endMs)
+
+        // Scale to audio keeps totalDurationMs == realAudioMs.
+        viewModel.onScaleTimelineToAudio()
+        assertEquals(realAudioMs, viewModel.uiState.value.timeline.totalDurationMs)
+        assertEquals(realAudioMs, viewModel.uiState.value.timeline.segments.last().endMs)
+
+        previewController.release()
+    }
+
     private fun fakeProvider(source: SegmentSource, candidate: TracklistCandidate) = object : TracklistProvider {
         override val sourceType: SegmentSource = source
         override suspend fun discover(query: TracklistQuery): AppResult<List<TracklistCandidate>, DomainError> =
@@ -654,11 +834,13 @@ class SlicingStudioViewModelTest {
 private class FakeReleaseCatalogGateway(
     private val releases: List<AlbumReleaseSummary> = emptyList(),
     private val tracklistsById: Map<String, AppResult<TracklistCandidate, DomainError>> = emptyMap(),
+    private val inspectionsById: Map<String, AppResult<ReleaseTracklistInspection, DomainError>> = emptyMap(),
     private val deferredById: Map<String, CompletableDeferred<AppResult<TracklistCandidate, DomainError>>> = emptyMap(),
     private val searchResultOverride: AppResult<List<AlbumReleaseSummary>, DomainError>? = null
 ) : ReleaseCatalogGateway {
     var searchCalls = 0
     val detailCalls = mutableListOf<String>()
+    var lastTargetDurationMs: Long? = null
     var deferredSearch: CompletableDeferred<AppResult<List<AlbumReleaseSummary>, DomainError>>? = null
 
     override suspend fun searchReleases(
@@ -670,13 +852,29 @@ private class FakeReleaseCatalogGateway(
         return searchResultOverride ?: AppResult.Success(releases)
     }
 
-    override suspend fun getReleaseTracklist(
-        releaseId: String
-    ): AppResult<TracklistCandidate, DomainError> {
+    override suspend fun inspectReleaseTracklists(
+        releaseId: String,
+        targetAudioDurationMs: Long?
+    ): AppResult<ReleaseTracklistInspection, DomainError> {
         detailCalls += releaseId
-        deferredById[releaseId]?.let { return it.await() }
-        return tracklistsById[releaseId]
+        lastTargetDurationMs = targetAudioDurationMs
+        inspectionsById[releaseId]?.let { return it }
+        val result = deferredById[releaseId]?.await()
+            ?: tracklistsById[releaseId]
             ?: AppResult.Failure(DomainError.NotFound("Release not configured: $releaseId"))
+        return when (result) {
+            is AppResult.Success -> AppResult.Success(
+                ReleaseTracklistInspection(
+                    releaseId = releaseId,
+                    releaseTitle = result.data.providerLabel,
+                    coverArtUrl = result.data.coverArtUrl,
+                    candidates = listOf(result.data),
+                    recommendedIndex = 0,
+                    targetAudioDurationMs = targetAudioDurationMs
+                )
+            )
+            is AppResult.Failure -> result
+        }
     }
 }
 
