@@ -7,6 +7,8 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -32,6 +34,7 @@ import androidx.compose.material.icons.outlined.ContentPaste
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.DeleteSweep
 import androidx.compose.material.icons.outlined.Download
+import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.ExpandLess
 import androidx.compose.material.icons.outlined.ExpandMore
 import androidx.compose.material.icons.outlined.Folder
@@ -68,6 +71,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
@@ -116,6 +120,9 @@ fun DownloadRoute(
         onSubmitUrl = { viewModel.onSubmitUrl() },
         onPasteFromClipboard = { viewModel.onPasteText(readClipboard()) },
         onDismissConfigSheet = viewModel::onDismissConfigSheet,
+        onCancelReconfiguration = viewModel::onCancelReconfiguration,
+        onEditCancelledTask = viewModel::onEditCancelledTask,
+        onEditCancelledBatch = viewModel::onEditCancelledBatch,
         onInspectionScopeSelected = viewModel::onInspectionScopeSelected,
         onTogglePlaylistEntry = viewModel::onTogglePlaylistEntry,
         onSelectAllPlaylistEntries = viewModel::onSelectAllPlaylistEntries,
@@ -204,9 +211,17 @@ fun DownloadScreen(
     onCancelBatch: (String) -> Unit = {},
     onRetryFailedInBatch: (String) -> Unit = {},
     onRemoveBatch: (String) -> Unit = {},
+    onCancelReconfiguration: () -> Unit = onDismissConfigSheet,
+    onEditCancelledTask: (DownloadTask) -> Unit = {},
+    onEditCancelledBatch: (DownloadQueueItem.BatchGroup) -> Unit = {},
     supportsTwoPane: Boolean = rememberAdaptivePaneTier().supportsTwoPane
 ) {
     val snackbarHostState = remember { SnackbarHostState() }
+    val configHeaderLabel = if (uiState.configState.isReconfiguring) {
+        "Editar download cancelado"
+    } else {
+        "Configurar Download"
+    }
 
     LaunchedEffect(uiState.snackbarMessage) {
         val message = uiState.snackbarMessage ?: return@LaunchedEffect
@@ -216,6 +231,12 @@ fun DownloadScreen(
 
     Box(modifier = modifier.fillMaxSize()) {
         if (supportsTwoPane) {
+            val leftPaneScrollState = rememberScrollState()
+            LaunchedEffect(uiState.configState.reconfiguringTaskIds) {
+                if (uiState.configState.isReconfiguring) {
+                    leftPaneScrollState.animateScrollTo(0)
+                }
+            }
             Row(
                 modifier = Modifier
                     .fillMaxSize()
@@ -226,7 +247,7 @@ fun DownloadScreen(
                     modifier = Modifier
                         .weight(0.46f)
                         .fillMaxHeight()
-                        .verticalScroll(rememberScrollState()),
+                        .verticalScroll(leftPaneScrollState),
                     verticalArrangement = Arrangement.spacedBy(TuneVaultSpacing.Large)
                 ) {
                     DownloadHeader()
@@ -251,7 +272,7 @@ fun DownloadScreen(
                         ) {
                             DownloadConfigSheetContent(
                                 state = uiState.configState,
-                                headerLabel = "Configurar Download",
+                                headerLabel = configHeaderLabel,
                                 onInspectionScopeSelected = onInspectionScopeSelected,
                                 onTogglePlaylistEntry = onTogglePlaylistEntry,
                                 onSelectAllPlaylistEntries = onSelectAllPlaylistEntries,
@@ -281,6 +302,11 @@ fun DownloadScreen(
                                 onConfirmDownload = onConfirmDownload,
                                 onPasteFromClipboard = onPasteFromClipboard,
                                 onOpenSettingsForStorage = onOpenSettings,
+                                onDismiss = if (uiState.configState.isReconfiguring) {
+                                    onCancelReconfiguration
+                                } else {
+                                    null
+                                },
                                 scrollable = false
                             )
                         }
@@ -299,6 +325,8 @@ fun DownloadScreen(
                     onRemoveBatch = onRemoveBatch,
                     onClearCompleted = onClearCompleted,
                     onOpenAlbumInStudio = onOpenAlbumInStudio,
+                    onEditCancelledTask = onEditCancelledTask,
+                    onEditCancelledBatch = onEditCancelledBatch,
                     modifier = Modifier
                         .weight(0.54f)
                         .fillMaxHeight()
@@ -361,7 +389,8 @@ fun DownloadScreen(
                                     onCancel = { onCancelTask(queueItem.task.id) },
                                     onRetry = { onRetryTask(queueItem.task) },
                                     onRemove = { onRemoveTask(queueItem.task) },
-                                    onOpenInStudio = { onOpenAlbumInStudio(queueItem.task) }
+                                    onOpenInStudio = { onOpenAlbumInStudio(queueItem.task) },
+                                    onEditAndDownload = { onEditCancelledTask(queueItem.task) }
                                 )
                             }
                             is DownloadQueueItem.BatchGroup -> {
@@ -370,6 +399,8 @@ fun DownloadScreen(
                                     onCancelBatch = { onCancelBatch(queueItem.batchId) },
                                     onRetryFailed = { onRetryFailedInBatch(queueItem.batchId) },
                                     onRemoveBatch = { onRemoveBatch(queueItem.batchId) },
+                                    onEditCancelledBatch = { onEditCancelledBatch(queueItem) },
+                                    onEditCancelledTask = onEditCancelledTask,
                                     onCancelTask = onCancelTask,
                                     onRetryTask = onRetryTask,
                                     onRemoveTask = onRemoveTask
@@ -397,7 +428,7 @@ fun DownloadScreen(
         ) {
             DownloadConfigSheetContent(
                 state = uiState.configState,
-                headerLabel = "Configurar Download",
+                headerLabel = configHeaderLabel,
                 onInspectionScopeSelected = onInspectionScopeSelected,
                 onTogglePlaylistEntry = onTogglePlaylistEntry,
                 onSelectAllPlaylistEntries = onSelectAllPlaylistEntries,
@@ -534,6 +565,8 @@ private fun DownloadQueuePane(
     onRemoveBatch: (String) -> Unit,
     onClearCompleted: () -> Unit,
     onOpenAlbumInStudio: (DownloadTask) -> Unit,
+    onEditCancelledTask: (DownloadTask) -> Unit,
+    onEditCancelledBatch: (DownloadQueueItem.BatchGroup) -> Unit,
     modifier: Modifier = Modifier
 ) {
     Column(
@@ -564,7 +597,8 @@ private fun DownloadQueuePane(
                                 onCancel = { onCancelTask(queueItem.task.id) },
                                 onRetry = { onRetryTask(queueItem.task) },
                                 onRemove = { onRemoveTask(queueItem.task) },
-                                onOpenInStudio = { onOpenAlbumInStudio(queueItem.task) }
+                                onOpenInStudio = { onOpenAlbumInStudio(queueItem.task) },
+                                onEditAndDownload = { onEditCancelledTask(queueItem.task) }
                             )
                         }
                         is DownloadQueueItem.BatchGroup -> {
@@ -573,6 +607,8 @@ private fun DownloadQueuePane(
                                 onCancelBatch = { onCancelBatch(queueItem.batchId) },
                                 onRetryFailed = { onRetryFailedInBatch(queueItem.batchId) },
                                 onRemoveBatch = { onRemoveBatch(queueItem.batchId) },
+                                onEditCancelledBatch = { onEditCancelledBatch(queueItem) },
+                                onEditCancelledTask = onEditCancelledTask,
                                 onCancelTask = onCancelTask,
                                 onRetryTask = onRetryTask,
                                 onRemoveTask = onRemoveTask
@@ -585,12 +621,15 @@ private fun DownloadQueuePane(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun BatchDownloadCard(
     batch: DownloadQueueItem.BatchGroup,
     onCancelBatch: () -> Unit,
     onRetryFailed: () -> Unit,
     onRemoveBatch: () -> Unit,
+    onEditCancelledBatch: () -> Unit,
+    onEditCancelledTask: (DownloadTask) -> Unit,
     onCancelTask: (String) -> Unit,
     onRetryTask: (DownloadTask) -> Unit,
     onRemoveTask: (DownloadTask) -> Unit
@@ -610,7 +649,13 @@ private fun BatchDownloadCard(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clickable { expanded = !expanded },
+                    .clickable {
+                        if (batch.isAllCancelled) {
+                            onEditCancelledBatch()
+                        } else {
+                            expanded = !expanded
+                        }
+                    },
                 horizontalArrangement = Arrangement.spacedBy(TuneVaultSpacing.Medium),
                 verticalAlignment = Alignment.Top
             ) {
@@ -650,6 +695,9 @@ private fun BatchDownloadCard(
                         )
                         if (batch.failedCount > 0) {
                             TuneVaultBadgePill(text = "${batch.failedCount} falha(s)")
+                        }
+                        if (batch.cancelledCount > 0) {
+                            TuneVaultBadgePill(text = "${batch.cancelledCount} cancelada(s)")
                         }
                         val qualityBadge = batch.requestedQuality?.takeIf { it.isNotBlank() }
                         if (qualityBadge != null) {
@@ -701,10 +749,10 @@ private fun BatchDownloadCard(
                 }
             }
 
-            Row(
+            FlowRow(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.End,
-                verticalAlignment = Alignment.CenterVertically
+                horizontalArrangement = Arrangement.spacedBy(TuneVaultSpacing.ExtraSmall, Alignment.End),
+                verticalArrangement = Arrangement.spacedBy(TuneVaultSpacing.ExtraSmall)
             ) {
                 if (batch.activeCount > 0) {
                     TextButton(onClick = onCancelBatch) {
@@ -717,8 +765,16 @@ private fun BatchDownloadCard(
                         Text("Cancelar lote")
                     }
                 }
+                if (batch.isTerminal) {
+                    IconButton(onClick = onRemoveBatch) {
+                        Icon(
+                            imageVector = Icons.Outlined.DeleteOutline,
+                            contentDescription = "Remover lote",
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
                 if (batch.failedCount > 0) {
-                    Spacer(modifier = Modifier.width(TuneVaultSpacing.ExtraSmall))
                     FilledTonalButton(onClick = onRetryFailed) {
                         Icon(
                             imageVector = Icons.Outlined.Refresh,
@@ -729,13 +785,15 @@ private fun BatchDownloadCard(
                         Text("Tentar falhas novamente")
                     }
                 }
-                if (batch.isTerminal) {
-                    IconButton(onClick = onRemoveBatch) {
+                if (batch.canEditCancelled) {
+                    FilledTonalButton(onClick = onEditCancelledBatch) {
                         Icon(
-                            imageVector = Icons.Outlined.DeleteOutline,
-                            contentDescription = "Remover lote",
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant
+                            imageVector = Icons.Outlined.Edit,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp)
                         )
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text("Editar e baixar")
                     }
                 }
             }
@@ -750,6 +808,10 @@ private fun BatchDownloadCard(
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
+                                .clip(RoundedCornerShape(8.dp))
+                                .clickable(enabled = task.status == DownloadStatus.CANCELLED) {
+                                    onEditCancelledTask(task)
+                                }
                                 .padding(vertical = 2.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(TuneVaultSpacing.Small)
@@ -792,14 +854,31 @@ private fun BatchDownloadCard(
                                         )
                                     }
                                 }
-                                DownloadStatus.FAILED,
-                                DownloadStatus.CANCELLED -> {
+                                DownloadStatus.FAILED -> {
                                     IconButton(onClick = { onRetryTask(task) }) {
                                         Icon(
                                             imageVector = Icons.Outlined.Refresh,
                                             contentDescription = "Tentar faixa novamente",
                                             modifier = Modifier.size(18.dp)
                                         )
+                                    }
+                                }
+                                DownloadStatus.CANCELLED -> {
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        IconButton(onClick = { onEditCancelledTask(task) }) {
+                                            Icon(
+                                                imageVector = Icons.Outlined.Edit,
+                                                contentDescription = "Editar e baixar faixa",
+                                                modifier = Modifier.size(18.dp)
+                                            )
+                                        }
+                                        IconButton(onClick = { onRetryTask(task) }) {
+                                            Icon(
+                                                imageVector = Icons.Outlined.Refresh,
+                                                contentDescription = "Tentar faixa novamente",
+                                                modifier = Modifier.size(18.dp)
+                                            )
+                                        }
                                     }
                                 }
                                 DownloadStatus.COMPLETED -> {
@@ -933,17 +1012,30 @@ private fun FirefoxShareHintCard() {
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun DownloadTaskCard(
     task: DownloadTask,
     onCancel: () -> Unit,
     onRetry: () -> Unit,
     onRemove: () -> Unit,
-    onOpenInStudio: () -> Unit
+    onOpenInStudio: () -> Unit,
+    onEditAndDownload: () -> Unit
 ) {
+    val isCancelled = task.status == DownloadStatus.CANCELLED
     ElevatedCard(
         shape = RoundedCornerShape(16.dp),
-        modifier = Modifier.fillMaxWidth()
+        modifier = Modifier
+            .fillMaxWidth()
+            .then(
+                if (isCancelled) {
+                    Modifier
+                        .clip(RoundedCornerShape(16.dp))
+                        .clickable(onClick = onEditAndDownload)
+                } else {
+                    Modifier
+                }
+            )
     ) {
         Column(
             modifier = Modifier
@@ -1062,10 +1154,10 @@ private fun DownloadTaskCard(
                 DownloadStatus.CANCELLED -> Unit
             }
 
-            Row(
+            FlowRow(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.End,
-                verticalAlignment = Alignment.CenterVertically
+                horizontalArrangement = Arrangement.spacedBy(TuneVaultSpacing.ExtraSmall, Alignment.End),
+                verticalArrangement = Arrangement.spacedBy(TuneVaultSpacing.ExtraSmall)
             ) {
                 when (task.status) {
                     DownloadStatus.QUEUED,
@@ -1083,7 +1175,27 @@ private fun DownloadTaskCard(
                         }
                     }
 
-                    DownloadStatus.FAILED,
+                    DownloadStatus.FAILED -> {
+                        TextButton(onClick = onRemove) {
+                            Icon(
+                                imageVector = Icons.Outlined.DeleteOutline,
+                                contentDescription = null,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text("Remover")
+                        }
+                        FilledTonalButton(onClick = onRetry) {
+                            Icon(
+                                imageVector = Icons.Outlined.Refresh,
+                                contentDescription = null,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text("Tentar novamente")
+                        }
+                    }
+
                     DownloadStatus.CANCELLED -> {
                         TextButton(onClick = onRemove) {
                             Icon(
@@ -1094,15 +1206,23 @@ private fun DownloadTaskCard(
                             Spacer(modifier = Modifier.width(4.dp))
                             Text("Remover")
                         }
-                        Spacer(modifier = Modifier.width(TuneVaultSpacing.ExtraSmall))
-                        FilledTonalButton(onClick = onRetry) {
+                        TextButton(onClick = onRetry) {
                             Icon(
                                 imageVector = Icons.Outlined.Refresh,
                                 contentDescription = null,
                                 modifier = Modifier.size(16.dp)
                             )
                             Spacer(modifier = Modifier.width(4.dp))
-                            Text("Tentar novamente")
+                            Text("Reenviar")
+                        }
+                        FilledTonalButton(onClick = onEditAndDownload) {
+                            Icon(
+                                imageVector = Icons.Outlined.Edit,
+                                contentDescription = null,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text("Editar e baixar")
                         }
                     }
 
@@ -1115,7 +1235,6 @@ private fun DownloadTaskCard(
                             )
                         }
                         if (task.mode == DownloadMode.ALBUM_TO_SLICE) {
-                            Spacer(modifier = Modifier.width(TuneVaultSpacing.ExtraSmall))
                             Button(onClick = onOpenInStudio) {
                                 Icon(
                                     imageVector = Icons.Outlined.ContentCut,

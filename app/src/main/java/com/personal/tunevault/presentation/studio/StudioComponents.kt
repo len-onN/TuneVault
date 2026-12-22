@@ -1477,6 +1477,7 @@ fun SliceExportDialog(
     playlists: List<Playlist>,
     isLinkedLibraryItem: Boolean,
     folderManagement: FolderManagementUiState = FolderManagementUiState(),
+    stagedFolders: Set<String> = emptySet(),
     suggestedFolderPath: String? = null,
     canManageFolders: Boolean = true,
     onUpdate: (
@@ -1650,6 +1651,7 @@ fun SliceExportDialog(
             initialSelectedPath = state.targetRelativePath,
             availableFolders = folders,
             managementState = folderManagement,
+            stagedFolders = stagedFolders,
             suggestedPath = if (canManageFolders) suggestedFolderPath else null,
             canManageFolders = canManageFolders,
             onCreateSubfolder = onCreateSubfolder,

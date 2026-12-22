@@ -49,6 +49,15 @@ sealed interface DownloadQueueItem {
         val cancelledCount: Int
             get() = tasks.count { it.status == DownloadStatus.CANCELLED }
 
+        val cancelledTasks: List<DownloadTask>
+            get() = tasks.filter { it.status == DownloadStatus.CANCELLED }
+
+        val isAllCancelled: Boolean
+            get() = tasks.isNotEmpty() && cancelledCount == totalCount
+
+        val canEditCancelled: Boolean
+            get() = cancelledCount > 0 && activeCount == 0
+
         val activeCount: Int
             get() = tasks.count { !it.isTerminal }
 
@@ -119,6 +128,7 @@ data class DownloadConfigState(
     val trimError: String? = null,
     val primaryRootUri: String? = null,
     val availableFolders: List<String> = emptyList(),
+    val stagedFolders: Set<String> = emptySet(),
     val selectedRelativePath: String = "",
     val availablePlaylists: List<Playlist> = emptyList(),
     val selectedPlaylistId: Long? = null,
@@ -128,8 +138,12 @@ data class DownloadConfigState(
     val isCreatingPlaylist: Boolean = false,
     val playlistError: String? = null,
     val isEnqueuing: Boolean = false,
-    val enqueueError: String? = null
+    val enqueueError: String? = null,
+    val reconfiguringTaskIds: Set<String> = emptySet()
 ) {
+    val isReconfiguring: Boolean
+        get() = reconfiguringTaskIds.isNotEmpty()
+
     val isPlaylistMode: Boolean
         get() = inspectionScope == TargetInspectionScope.PLAYLIST
 

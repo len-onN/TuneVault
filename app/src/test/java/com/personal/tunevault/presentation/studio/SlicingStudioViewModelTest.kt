@@ -633,17 +633,33 @@ class SlicingStudioViewModelTest {
         viewModel.onApplySuggestedExportFolder("Pink Floyd/Dark Side")
         advanceUntilIdle()
         assertEquals("Pink Floyd/Dark Side", viewModel.uiState.value.exportDialog.targetRelativePath)
+        assertTrue("Pink Floyd/Dark Side" in viewModel.uiState.value.stagedFolders)
+        assertTrue(storage.createSubfolderCalls.isEmpty())
 
         viewModel.onRenameFolder("Pink Floyd", "Floyd")
         advanceUntilIdle()
+        assertTrue(storage.renameSubfolderCalls.isEmpty())
         assertEquals("Floyd/Dark Side", viewModel.uiState.value.exportDialog.targetRelativePath)
         assertTrue("Floyd/Dark Side" in viewModel.uiState.value.availableFolders)
+        assertTrue("Floyd/Dark Side" in viewModel.uiState.value.stagedFolders)
         assertTrue("Pink Floyd/Dark Side" !in viewModel.uiState.value.availableFolders)
+
+        viewModel.onRequestDeleteFolder("Floyd/Dark Side")
+        advanceUntilIdle()
+        assertTrue(storage.inspectSubfolderCalls.isEmpty())
 
         viewModel.onConfirmDeleteFolder("Floyd/Dark Side", moveContentsToParent = false)
         advanceUntilIdle()
+        assertTrue(storage.deleteSubfolderCalls.isEmpty())
         assertEquals("Floyd", viewModel.uiState.value.exportDialog.targetRelativePath)
         assertTrue("Floyd/Dark Side" !in viewModel.uiState.value.availableFolders)
+        assertTrue("Floyd/Dark Side" !in viewModel.uiState.value.stagedFolders)
+
+        // Physical folder operations still delegate to SAF use cases.
+        viewModel.onRenameFolder("Rock", "Classic Rock")
+        advanceUntilIdle()
+        assertEquals(listOf("Rock" to "Classic Rock"), storage.renameSubfolderCalls)
+        assertTrue("Classic Rock" in viewModel.uiState.value.availableFolders)
 
         previewController.release()
     }
@@ -962,15 +978,24 @@ private class FakeStudioPlaylistRepo : PlaylistRepository {
 
 private class FakeStudioStorageGateway(private val durationMs: Long) : StorageGateway {
     private val folders = mutableListOf("Rock", "Podcasts")
+    val createSubfolderCalls = mutableListOf<String>()
+    val inspectSubfolderCalls = mutableListOf<String>()
+    val renameSubfolderCalls = mutableListOf<Pair<String, String>>()
+    val deleteSubfolderCalls = mutableListOf<Pair<String, Boolean>>()
+
     override suspend fun persistTreePermission(treeUri: String) = error("unused")
     override suspend fun listSubfolders(treeUri: String) = AppResult.Success(folders.toList())
     override suspend fun createSubfolder(treeUri: String, relativePath: String): AppResult<String, DomainError> {
+        createSubfolderCalls += relativePath
         if (relativePath !in folders) folders += relativePath
         return AppResult.Success(relativePath)
     }
-    override suspend fun inspectSubfolder(treeUri: String, relativePath: String) =
-        AppResult.Success(SubfolderInspection(relativePath, 0, 0, 0, 0))
+    override suspend fun inspectSubfolder(treeUri: String, relativePath: String): AppResult<SubfolderInspection, DomainError> {
+        inspectSubfolderCalls += relativePath
+        return AppResult.Success(SubfolderInspection(relativePath, 0, 0, 0, 0))
+    }
     override suspend fun renameSubfolder(treeUri: String, oldRelativePath: String, newFolderName: String): AppResult<String, DomainError> {
+        renameSubfolderCalls += oldRelativePath to newFolderName
         val parent = FolderPathUtils.parentPathOf(oldRelativePath)
         val newPath = FolderPathUtils.joinPath(parent, newFolderName)
         val updated = folders.map { FolderPathUtils.rewritePathPrefix(it, oldRelativePath, newPath) ?: it }
@@ -979,6 +1004,7 @@ private class FakeStudioStorageGateway(private val durationMs: Long) : StorageGa
         return AppResult.Success(newPath)
     }
     override suspend fun deleteSubfolder(treeUri: String, relativePath: String, moveContentsToParent: Boolean): AppResult<Unit, DomainError> {
+        deleteSubfolderCalls += relativePath to moveContentsToParent
         val parent = FolderPathUtils.parentPathOf(relativePath)
         val updated = folders.mapNotNull {
             when {

@@ -5,6 +5,8 @@ import com.personal.tunevault.core.common.DomainError
 import com.personal.tunevault.core.common.TimeFormatters
 import com.personal.tunevault.domain.model.AudioFormat
 import com.personal.tunevault.domain.model.DownloadMode
+import com.personal.tunevault.domain.model.DownloadStatus
+import com.personal.tunevault.domain.model.DownloadTask
 import com.personal.tunevault.domain.model.PlaylistInfo
 import com.personal.tunevault.domain.model.VideoQuality
 import com.personal.tunevault.domain.repository.MediaRepository
@@ -23,6 +25,13 @@ import com.personal.tunevault.domain.util.FolderPathUtils
 import com.personal.tunevault.domain.util.SanitizedYoutubeTarget
 import com.personal.tunevault.domain.util.YoutubeUrlSanitizer
 import com.personal.tunevault.presentation.common.FolderDeletePromptState
+import com.personal.tunevault.presentation.common.computeVirtualOnlyFolders
+import com.personal.tunevault.presentation.common.deleteVirtualFolderSet
+import com.personal.tunevault.presentation.common.hasSiblingFolderConflict
+import com.personal.tunevault.presentation.common.inspectVirtualSubfolder
+import com.personal.tunevault.presentation.common.isVirtualOnlyFolder
+import com.personal.tunevault.presentation.common.rewriteVirtualFolderSet
+import com.personal.tunevault.presentation.common.validateRelativeFolderPath
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -57,12 +66,14 @@ class DownloadConfigController(
     private val _state = MutableStateFlow(DownloadConfigState())
     val state: StateFlow<DownloadConfigState> = _state.asStateFlow()
 
-    private val extraCreatedFolders = MutableStateFlow<Set<String>>(emptySet())
+    private val stagedFolders = MutableStateFlow<Set<String>>(emptySet())
     private val safSubfolders = MutableStateFlow<List<String>>(emptyList())
+    private var latestDbFolders: List<String> = emptyList()
 
     private var inspectJob: Job? = null
     private var inspectPlaylistJob: Job? = null
     private var lastLoadedRootUri: String? = null
+    private var lastCreatedPlaylistId: Long? = null
     private var userChangedVideoQuality = false
     private var userChangedAudioFormat = false
 
@@ -72,17 +83,24 @@ class DownloadConfigController(
             playlistRepository.observePlaylists(),
             mediaRepository.observeDistinctFolderPaths(),
             safSubfolders,
-            extraCreatedFolders
-        ) { prefs, playlists, dbFolders, listedSafFolders, createdFolders ->
+            stagedFolders
+        ) { prefs, playlists, dbFolders, listedSafFolders, virtualFolders ->
+            latestDbFolders = dbFolders
+            val physicalFolders = dbFolders + listedSafFolders
             ConfigEnvironment(
                 primaryRootUri = prefs.primaryRootUri,
                 defaultVideoQuality = prefs.defaultVideoQuality,
                 defaultAudioFormat = prefs.defaultAudioFormat,
                 playlists = playlists,
-                mergedFolders = mergeFolders(dbFolders, listedSafFolders, createdFolders)
+                mergedFolders = mergeFolders(dbFolders, listedSafFolders, virtualFolders),
+                virtualOnlyFolders = computeVirtualOnlyFolders(physicalFolders, virtualFolders)
             )
         }
             .onEach { env ->
+                val pendingId = lastCreatedPlaylistId
+                if (pendingId != null && env.playlists.any { it.id == pendingId }) {
+                    lastCreatedPlaylistId = null
+                }
                 _state.update { current ->
                     current.copy(
                         primaryRootUri = env.primaryRootUri,
@@ -98,9 +116,10 @@ class DownloadConfigController(
                         },
                         availablePlaylists = env.playlists,
                         selectedPlaylistId = current.selectedPlaylistId?.takeIf { id ->
-                            env.playlists.any { it.id == id }
+                            id == lastCreatedPlaylistId || env.playlists.any { it.id == id }
                         },
-                        availableFolders = env.mergedFolders
+                        availableFolders = env.mergedFolders,
+                        stagedFolders = env.virtualOnlyFolders
                     )
                 }
 
@@ -145,7 +164,8 @@ class DownloadConfigController(
                         trimError = if (sameVideo) current.trimError else null,
                         trimStartText = if (sameVideo) current.trimStartText else "",
                         trimEndText = if (sameVideo) current.trimEndText else "",
-                        trimEnabled = if (sameVideo) current.trimEnabled else false
+                        trimEnabled = if (sameVideo) current.trimEnabled else false,
+                        reconfiguringTaskIds = emptySet()
                     )
                 }
                 if (!sameVideo) {
@@ -182,7 +202,8 @@ class DownloadConfigController(
                         trimStartText = "",
                         trimEndText = "",
                         trimError = null,
-                        enqueueError = null
+                        enqueueError = null,
+                        reconfiguringTaskIds = emptySet()
                     )
                 }
                 if (!samePlaylist) {
@@ -214,7 +235,8 @@ class DownloadConfigController(
                         trimError = if (sameVideo) current.trimError else null,
                         trimStartText = if (sameVideo) current.trimStartText else "",
                         trimEndText = if (sameVideo) current.trimEndText else "",
-                        trimEnabled = if (sameVideo) current.trimEnabled else false
+                        trimEnabled = if (sameVideo) current.trimEnabled else false,
+                        reconfiguringTaskIds = emptySet()
                     )
                 }
                 if (!sameVideo) {
@@ -222,6 +244,252 @@ class DownloadConfigController(
                 }
                 AppResult.Success(target.canonicalVideoUrl)
             }
+        }
+    }
+
+    /**
+     * Reopens download configuration pre-filled with the original URL and presets of one or more
+     * cancelled tasks (RN-A04), reinjecting non-existent folders into [stagedFolders], triggering
+     * automatic metadata inspection, and tracking [reconfiguringTaskIds] so replaced records are
+     * removed only after the new download is confirmed.
+     */
+    fun prepareForReconfiguration(
+        tasks: List<DownloadTask>
+    ): AppResult<String, DomainError.InvalidInput> {
+        val representative = tasks.firstOrNull()
+            ?: return AppResult.Failure(
+                DomainError.InvalidInput("Nenhum download cancelado selecionado.")
+            )
+        val rawUrl = representative.sourcePlaylistUrl?.takeIf { it.isNotBlank() }
+            ?: representative.youtubeUrl
+        val target = when (val result = YoutubeUrlSanitizer.sanitizeTargetOrError(rawUrl)) {
+            is AppResult.Success -> result.data
+            is AppResult.Failure -> return result
+        }
+
+        inspectJob?.cancel()
+        inspectPlaylistJob?.cancel()
+
+        val cancelledIds = tasks
+            .filter { it.status == DownloadStatus.CANCELLED }
+            .map { it.id }
+            .toSet()
+
+        val restoredPath = normalizeFolderPath(representative.targetRelativePath)
+        val physicalNow = currentPhysicalFolders()
+        if (restoredPath.isNotEmpty() && physicalNow.none { it.equals(restoredPath, ignoreCase = true) }) {
+            stagedFolders.update { it + restoredPath }
+        }
+
+        val currentQuality = _state.value.selectedVideoQuality
+        val currentAudioFormat = _state.value.selectedAudioFormat
+        val restoredVideoQuality = representative.requestedQuality
+            ?.takeIf { representative.mode == DownloadMode.VIDEO }
+            ?.let { token -> VideoQuality.entries.firstOrNull { it.name.equals(token, ignoreCase = true) } }
+            ?.also { userChangedVideoQuality = true }
+            ?: currentQuality
+        val restoredAudioFormat = representative.requestedQuality
+            ?.takeIf {
+                representative.mode == DownloadMode.SINGLE_AUDIO ||
+                    representative.mode == DownloadMode.ALBUM_TO_SLICE
+            }
+            ?.let { token -> AudioFormat.entries.firstOrNull { it.name.equals(token, ignoreCase = true) } }
+            ?.also { userChangedAudioFormat = true }
+            ?: currentAudioFormat
+
+        val isBatchReconfig = target is SanitizedYoutubeTarget.PlaylistOnly ||
+            (target is SanitizedYoutubeTarget.VideoInPlaylist &&
+                (tasks.any { it.isPartOfBatch } || !representative.sourcePlaylistUrl.isNullOrBlank()))
+
+        val restoredMode = if (isBatchReconfig && representative.mode == DownloadMode.ALBUM_TO_SLICE) {
+            DownloadMode.SINGLE_AUDIO
+        } else {
+            representative.mode
+        }
+
+        val hasTrim = !isBatchReconfig &&
+            restoredMode == DownloadMode.SINGLE_AUDIO &&
+            (representative.trimStartMs != null || representative.trimEndMs != null)
+        val restoredTrimStart = if (hasTrim) {
+            representative.trimStartMs?.let(TimeFormatters::formatDisplay).orEmpty()
+        } else {
+            ""
+        }
+        val restoredTrimEnd = if (hasTrim) {
+            representative.trimEndMs?.let(TimeFormatters::formatDisplay).orEmpty()
+        } else {
+            ""
+        }
+
+        val restoredPlaylistId = if (restoredMode == DownloadMode.ALBUM_TO_SLICE) {
+            null
+        } else {
+            representative.targetPlaylistId
+        }
+        val restoredAlbumTitle = if (isBatchReconfig) {
+            representative.albumOverride?.takeIf { it.isNotBlank() }
+                ?: representative.batchTitle?.takeIf { it.isNotBlank() }
+                ?: ""
+        } else {
+            ""
+        }
+        val restoredArtist = if (isBatchReconfig) {
+            representative.artistOverride?.takeIf { it.isNotBlank() }.orEmpty()
+        } else {
+            ""
+        }
+        val restoredApplyMetadata = if (isBatchReconfig) {
+            representative.trackNumber != null ||
+                !representative.albumOverride.isNullOrBlank() ||
+                !representative.artistOverride.isNullOrBlank()
+        } else {
+            _state.value.applyBatchNumberingAndMetadata
+        }
+
+        val updatedVirtualOnly = computeVirtualOnlyFolders(physicalNow, stagedFolders.value)
+        val updatedMergedFolders = mergeFolders(latestDbFolders, safSubfolders.value, stagedFolders.value)
+
+        return when (target) {
+            is SanitizedYoutubeTarget.SingleVideo -> {
+                _state.update { current ->
+                    current.copy(
+                        rawInput = rawUrl,
+                        detectedTarget = target,
+                        inspectionScope = TargetInspectionScope.SINGLE_VIDEO,
+                        canonicalUrl = target.canonicalUrl,
+                        youtubeId = target.videoId,
+                        isInspecting = false,
+                        videoInfo = null,
+                        inspectError = null,
+                        playlistUrl = "",
+                        playlistId = "",
+                        isInspectingPlaylist = false,
+                        playlistInfo = null,
+                        playlistInspectError = null,
+                        selectedPlaylistEntryIds = emptySet(),
+                        playlistAlbumTitleInput = "",
+                        playlistArtistInput = "",
+                        selectedMode = restoredMode,
+                        selectedVideoQuality = restoredVideoQuality,
+                        selectedAudioFormat = restoredAudioFormat,
+                        selectedRelativePath = restoredPath,
+                        availableFolders = updatedMergedFolders,
+                        stagedFolders = updatedVirtualOnly,
+                        selectedPlaylistId = restoredPlaylistId,
+                        trimEnabled = hasTrim,
+                        trimStartText = restoredTrimStart,
+                        trimEndText = restoredTrimEnd,
+                        trimError = computeTrimError(hasTrim, restoredMode, restoredTrimStart, restoredTrimEnd, null),
+                        folderError = null,
+                        playlistError = null,
+                        enqueueError = null,
+                        reconfiguringTaskIds = cancelledIds
+                    )
+                }
+                runInspection(target.canonicalUrl)
+                AppResult.Success(target.canonicalUrl)
+            }
+
+            is SanitizedYoutubeTarget.PlaylistOnly -> {
+                _state.update { current ->
+                    current.copy(
+                        rawInput = rawUrl,
+                        detectedTarget = target,
+                        inspectionScope = TargetInspectionScope.PLAYLIST,
+                        canonicalUrl = "",
+                        youtubeId = "",
+                        isInspecting = false,
+                        videoInfo = null,
+                        inspectError = null,
+                        playlistUrl = target.canonicalPlaylistUrl,
+                        playlistId = target.playlistId,
+                        isInspectingPlaylist = false,
+                        playlistInfo = null,
+                        playlistInspectError = null,
+                        selectedPlaylistEntryIds = emptySet(),
+                        playlistAlbumTitleInput = restoredAlbumTitle,
+                        playlistArtistInput = restoredArtist,
+                        createLocalPlaylistForBatch = false,
+                        applyBatchNumberingAndMetadata = restoredApplyMetadata,
+                        selectedMode = restoredMode,
+                        selectedVideoQuality = restoredVideoQuality,
+                        selectedAudioFormat = restoredAudioFormat,
+                        selectedRelativePath = restoredPath,
+                        availableFolders = updatedMergedFolders,
+                        stagedFolders = updatedVirtualOnly,
+                        selectedPlaylistId = restoredPlaylistId,
+                        trimEnabled = false,
+                        trimStartText = "",
+                        trimEndText = "",
+                        trimError = null,
+                        folderError = null,
+                        playlistError = null,
+                        enqueueError = null,
+                        reconfiguringTaskIds = cancelledIds
+                    )
+                }
+                runPlaylistInspection(target.canonicalPlaylistUrl)
+                AppResult.Success(target.canonicalPlaylistUrl)
+            }
+
+            is SanitizedYoutubeTarget.VideoInPlaylist -> {
+                val scopeOption = if (isBatchReconfig) {
+                    TargetInspectionScope.PLAYLIST
+                } else {
+                    TargetInspectionScope.SINGLE_VIDEO
+                }
+                _state.update { current ->
+                    current.copy(
+                        rawInput = rawUrl,
+                        detectedTarget = target,
+                        inspectionScope = scopeOption,
+                        canonicalUrl = target.canonicalVideoUrl,
+                        youtubeId = target.videoId,
+                        isInspecting = false,
+                        videoInfo = null,
+                        inspectError = null,
+                        playlistUrl = target.canonicalPlaylistUrl,
+                        playlistId = target.playlistId,
+                        isInspectingPlaylist = false,
+                        playlistInfo = null,
+                        playlistInspectError = null,
+                        selectedPlaylistEntryIds = emptySet(),
+                        playlistAlbumTitleInput = restoredAlbumTitle,
+                        playlistArtistInput = restoredArtist,
+                        createLocalPlaylistForBatch = if (isBatchReconfig) false else current.createLocalPlaylistForBatch,
+                        applyBatchNumberingAndMetadata = restoredApplyMetadata,
+                        selectedMode = restoredMode,
+                        selectedVideoQuality = restoredVideoQuality,
+                        selectedAudioFormat = restoredAudioFormat,
+                        selectedRelativePath = restoredPath,
+                        availableFolders = updatedMergedFolders,
+                        stagedFolders = updatedVirtualOnly,
+                        selectedPlaylistId = restoredPlaylistId,
+                        trimEnabled = hasTrim,
+                        trimStartText = restoredTrimStart,
+                        trimEndText = restoredTrimEnd,
+                        trimError = computeTrimError(hasTrim, restoredMode, restoredTrimStart, restoredTrimEnd, null),
+                        folderError = null,
+                        playlistError = null,
+                        enqueueError = null,
+                        reconfiguringTaskIds = cancelledIds
+                    )
+                }
+                if (scopeOption == TargetInspectionScope.PLAYLIST) {
+                    runPlaylistInspection(target.canonicalPlaylistUrl)
+                    AppResult.Success(target.canonicalPlaylistUrl)
+                } else {
+                    runInspection(target.canonicalVideoUrl)
+                    AppResult.Success(target.canonicalVideoUrl)
+                }
+            }
+        }
+    }
+
+    fun clearReconfiguration() {
+        _state.update { current ->
+            if (current.reconfiguringTaskIds.isEmpty()) current
+            else current.copy(reconfiguringTaskIds = emptySet())
         }
     }
 
@@ -338,8 +606,12 @@ class DownloadConfigController(
                             playlistInfo = info,
                             playlistInspectError = null,
                             selectedPlaylistEntryIds = initialSelection,
-                            playlistAlbumTitleInput = cleanAlbumTitle(info.title),
-                            playlistArtistInput = cleanArtistName(info.uploader).orEmpty()
+                            playlistAlbumTitleInput = current.playlistAlbumTitleInput
+                                .takeIf { it.isNotBlank() }
+                                ?: cleanAlbumTitle(info.title),
+                            playlistArtistInput = current.playlistArtistInput
+                                .takeIf { it.isNotBlank() }
+                                ?: cleanArtistName(info.uploader).orEmpty()
                         )
                     }
                 }
@@ -498,17 +770,18 @@ class DownloadConfigController(
     }
 
     fun createSubfolder(rawName: String) {
-        val normalized = normalizeFolderPath(rawName)
-        if (normalized.isEmpty()) {
-            _state.update {
-                it.copy(
-                    folderError = "Informe um nome válido para a subpasta.",
-                    folderManagement = it.folderManagement.copy(
-                        errorMessage = "Informe um nome válido para a subpasta."
+        val validated = when (val result = validateRelativeFolderPath(rawName)) {
+            is AppResult.Success -> result.data
+            is AppResult.Failure -> {
+                val msg = result.error.message
+                _state.update {
+                    it.copy(
+                        folderError = msg,
+                        folderManagement = it.folderManagement.copy(errorMessage = msg)
                     )
-                )
+                }
+                return
             }
-            return
         }
         val treeUri = _state.value.primaryRootUri
         if (treeUri.isNullOrBlank()) {
@@ -522,46 +795,35 @@ class DownloadConfigController(
             return
         }
 
-        scope.launch {
+        val existing = _state.value.availableFolders.firstOrNull {
+            it.equals(validated, ignoreCase = true)
+        }
+        if (existing != null) {
+            selectFolder(existing)
             _state.update {
                 it.copy(
-                    isCreatingFolder = true,
-                    folderError = null,
-                    folderManagement = it.folderManagement.copy(
-                        isCreatingFolder = true,
-                        errorMessage = null
-                    )
+                    folderManagement = it.folderManagement.copy(errorMessage = null)
                 )
             }
-            when (val result = storageGateway.createSubfolder(treeUri, normalized)) {
-                is AppResult.Success -> {
-                    val created = normalizeFolderPath(result.data).ifEmpty { normalized }
-                    extraCreatedFolders.update { it + created }
-                    _state.update { current ->
-                        current.copy(
-                            isCreatingFolder = false,
-                            selectedRelativePath = created,
-                            folderError = null,
-                            folderManagement = current.folderManagement.copy(
-                                isCreatingFolder = false,
-                                errorMessage = null
-                            )
-                        )
-                    }
-                }
-                is AppResult.Failure -> {
-                    _state.update {
-                        it.copy(
-                            isCreatingFolder = false,
-                            folderError = result.error.message,
-                            folderManagement = it.folderManagement.copy(
-                                isCreatingFolder = false,
-                                errorMessage = result.error.message
-                            )
-                        )
-                    }
-                }
-            }
+            return
+        }
+
+        // Lazy/virtual staging: no physical SAF directory is created until copyLocalFileToSaf (ADR-02 item 4).
+        stagedFolders.update { it + validated }
+        val updatedVirtualOnly = computeVirtualOnlyFolders(currentPhysicalFolders(), stagedFolders.value)
+        val updatedMerged = mergeFolders(latestDbFolders, safSubfolders.value, stagedFolders.value)
+        _state.update { current ->
+            current.copy(
+                isCreatingFolder = false,
+                selectedRelativePath = validated,
+                availableFolders = updatedMerged,
+                stagedFolders = updatedVirtualOnly,
+                folderError = null,
+                folderManagement = current.folderManagement.copy(
+                    isCreatingFolder = false,
+                    errorMessage = null
+                )
+            )
         }
     }
 
@@ -582,6 +844,54 @@ class DownloadConfigController(
         val oldPath = normalizeFolderPath(oldRelativePath)
         if (oldPath.isEmpty()) return
 
+        if (isVirtualOnlyFolder(oldPath, currentPhysicalFolders(), stagedFolders.value)) {
+            val validatedName = when (val validation = FolderPathUtils.validateSingleFolderName(newFolderName)) {
+                is AppResult.Success -> validation.data
+                is AppResult.Failure -> {
+                    val msg = validation.error.message
+                    _state.update {
+                        it.copy(
+                            folderError = msg,
+                            folderManagement = it.folderManagement.copy(errorMessage = msg)
+                        )
+                    }
+                    return
+                }
+            }
+            if (hasSiblingFolderConflict(oldPath, validatedName, _state.value.availableFolders)) {
+                val msg = "Já existe uma pasta com o nome \"$validatedName\" neste local."
+                _state.update {
+                    it.copy(
+                        folderError = msg,
+                        folderManagement = it.folderManagement.copy(errorMessage = msg)
+                    )
+                }
+                return
+            }
+            val newPath = FolderPathUtils.joinPath(FolderPathUtils.parentPathOf(oldPath), validatedName)
+            stagedFolders.update { set -> rewriteVirtualFolderSet(set, oldPath, newPath) }
+            val updatedVirtualOnly = computeVirtualOnlyFolders(currentPhysicalFolders(), stagedFolders.value)
+            val updatedMerged = mergeFolders(latestDbFolders, safSubfolders.value, stagedFolders.value)
+            _state.update { current ->
+                val updatedSelected = FolderPathUtils.rewritePathPrefix(
+                    current.selectedRelativePath,
+                    oldPath,
+                    newPath
+                ) ?: current.selectedRelativePath
+                current.copy(
+                    selectedRelativePath = updatedSelected,
+                    availableFolders = updatedMerged,
+                    stagedFolders = updatedVirtualOnly,
+                    folderError = null,
+                    folderManagement = current.folderManagement.copy(
+                        isRenamingFolder = false,
+                        errorMessage = null
+                    )
+                )
+            }
+            return
+        }
+
         scope.launch {
             _state.update {
                 it.copy(
@@ -595,11 +905,7 @@ class DownloadConfigController(
             when (val result = renameFolderUseCase(oldPath, newFolderName)) {
                 is AppResult.Success -> {
                     val newPath = result.data.newRelativePath
-                    extraCreatedFolders.update { set ->
-                        set.map { folder ->
-                            FolderPathUtils.rewritePathPrefix(folder, oldPath, newPath) ?: folder
-                        }.filter { it.isNotEmpty() }.toSet()
-                    }
+                    stagedFolders.update { set -> rewriteVirtualFolderSet(set, oldPath, newPath) }
                     safSubfolders.update { list ->
                         list.map { folder ->
                             FolderPathUtils.rewritePathPrefix(folder, oldPath, newPath) ?: folder
@@ -640,6 +946,20 @@ class DownloadConfigController(
     fun requestDeleteFolder(relativePath: String) {
         val targetPath = normalizeFolderPath(relativePath)
         if (targetPath.isEmpty()) return
+
+        if (isVirtualOnlyFolder(targetPath, currentPhysicalFolders(), stagedFolders.value)) {
+            val inspection = inspectVirtualSubfolder(targetPath, stagedFolders.value)
+            _state.update {
+                it.copy(
+                    folderError = null,
+                    folderManagement = it.folderManagement.copy(
+                        deletePrompt = FolderDeletePromptState.Ready(inspection),
+                        errorMessage = null
+                    )
+                )
+            }
+            return
+        }
 
         scope.launch {
             _state.update {
@@ -690,6 +1010,39 @@ class DownloadConfigController(
         val targetPath = normalizeFolderPath(relativePath)
         if (targetPath.isEmpty()) return
 
+        if (isVirtualOnlyFolder(targetPath, currentPhysicalFolders(), stagedFolders.value)) {
+            val parentPath = FolderPathUtils.parentPathOf(targetPath)
+            stagedFolders.update { set ->
+                deleteVirtualFolderSet(set, targetPath, moveContentsToParent)
+            }
+            val updatedVirtualOnly = computeVirtualOnlyFolders(currentPhysicalFolders(), stagedFolders.value)
+            val updatedMerged = mergeFolders(latestDbFolders, safSubfolders.value, stagedFolders.value)
+            _state.update { current ->
+                val updatedSelected = if (FolderPathUtils.isSameOrDescendant(current.selectedRelativePath, targetPath)) {
+                    if (moveContentsToParent) {
+                        FolderPathUtils.rewritePathPrefix(current.selectedRelativePath, targetPath, parentPath)
+                            ?: parentPath
+                    } else {
+                        parentPath
+                    }
+                } else {
+                    current.selectedRelativePath
+                }
+                current.copy(
+                    selectedRelativePath = updatedSelected,
+                    availableFolders = updatedMerged,
+                    stagedFolders = updatedVirtualOnly,
+                    folderError = null,
+                    folderManagement = current.folderManagement.copy(
+                        isDeletingFolder = false,
+                        deletePrompt = FolderDeletePromptState.Idle,
+                        errorMessage = null
+                    )
+                )
+            }
+            return
+        }
+
         scope.launch {
             _state.update { current ->
                 val ready = current.folderManagement.deletePrompt as? FolderDeletePromptState.Ready
@@ -705,15 +1058,8 @@ class DownloadConfigController(
             when (val result = deleteFolderUseCase(targetPath, moveContentsToParent)) {
                 is AppResult.Success -> {
                     val parentPath = FolderPathUtils.parentPathOf(targetPath)
-                    extraCreatedFolders.update { set ->
-                        set.mapNotNull { folder ->
-                            when {
-                                !FolderPathUtils.isSameOrDescendant(folder, targetPath) -> folder
-                                moveContentsToParent -> FolderPathUtils.rewritePathPrefix(folder, targetPath, parentPath)
-                                    ?.takeIf { it.isNotEmpty() }
-                                else -> null
-                            }
-                        }.toSet()
+                    stagedFolders.update { set ->
+                        deleteVirtualFolderSet(set, targetPath, moveContentsToParent)
                     }
                     safSubfolders.update { list ->
                         list.mapNotNull { folder ->
@@ -778,6 +1124,7 @@ class DownloadConfigController(
             _state.update { it.copy(isCreatingPlaylist = true, playlistError = null) }
             try {
                 val createdId = playlistRepository.createPlaylist(trimmed)
+                lastCreatedPlaylistId = createdId
                 _state.update { current ->
                     current.copy(
                         isCreatingPlaylist = false,
@@ -962,6 +1309,8 @@ class DownloadConfigController(
     fun resetAfterEnqueue() {
         inspectJob?.cancel()
         inspectPlaylistJob?.cancel()
+        userChangedVideoQuality = false
+        userChangedAudioFormat = false
         _state.update { current ->
             current.copy(
                 rawInput = "",
@@ -980,15 +1329,21 @@ class DownloadConfigController(
                 selectedPlaylistEntryIds = emptySet(),
                 playlistAlbumTitleInput = "",
                 playlistArtistInput = "",
+                createLocalPlaylistForBatch = true,
+                applyBatchNumberingAndMetadata = true,
                 trimEnabled = false,
                 trimStartText = "",
                 trimEndText = "",
                 trimError = null,
                 isEnqueuing = false,
-                enqueueError = null
+                enqueueError = null,
+                reconfiguringTaskIds = emptySet()
             )
         }
     }
+
+    private fun currentPhysicalFolders(): List<String> =
+        latestDbFolders + safSubfolders.value
 
     private fun refreshSafSubfolders(treeUri: String) {
         scope.launch {
@@ -1032,7 +1387,8 @@ class DownloadConfigController(
         val defaultVideoQuality: VideoQuality,
         val defaultAudioFormat: AudioFormat,
         val playlists: List<com.personal.tunevault.domain.model.Playlist>,
-        val mergedFolders: List<String>
+        val mergedFolders: List<String>,
+        val virtualOnlyFolders: Set<String>
     )
 
     companion object {

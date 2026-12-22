@@ -746,6 +746,7 @@ fun DownloadConfigSheetContent(
             initialSelectedPath = state.selectedRelativePath,
             availableFolders = state.availableFolders,
             managementState = state.folderManagement,
+            stagedFolders = state.stagedFolders,
             suggestedPath = if (!state.needsStorageSetup) state.suggestedFolderPath else null,
             canManageFolders = !state.needsStorageSetup,
             onCreateSubfolder = onCreateSubfolder,

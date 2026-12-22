@@ -63,6 +63,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.personal.tunevault.core.common.AppResult
+import com.personal.tunevault.core.common.DomainError
 import com.personal.tunevault.core.designsystem.BannerTone
 import com.personal.tunevault.core.designsystem.TuneVaultSpacing
 import com.personal.tunevault.core.designsystem.TuneVaultStatusBanner
@@ -70,6 +71,147 @@ import com.personal.tunevault.domain.model.SubfolderInspection
 import com.personal.tunevault.domain.util.FolderPathUtils
 
 private const val GENERAL_FOLDER_LABEL = "Pasta Geral"
+
+/**
+ * Pure helpers for in-memory ("staged" / lazy) subfolder staging used during Download and
+ * Slicing Studio export configuration before files are physically written via SAF (ADR-02 item 4).
+ */
+internal fun validateRelativeFolderPath(
+    rawPath: String
+): AppResult<String, DomainError.InvalidInput> {
+    val trimmed = rawPath.replace('\\', '/').trim()
+    val segments = trimmed.split('/')
+        .map { it.trim() }
+        .filter { it.isNotEmpty() }
+    if (segments.isEmpty()) {
+        return AppResult.Failure(
+            DomainError.InvalidInput("Informe um nome válido para a subpasta.")
+        )
+    }
+    val validated = mutableListOf<String>()
+    for (segment in segments) {
+        when (val result = FolderPathUtils.validateSingleFolderName(segment)) {
+            is AppResult.Success -> validated += result.data
+            is AppResult.Failure -> return result
+        }
+    }
+    return AppResult.Success(validated.joinToString(separator = "/"))
+}
+
+internal fun computeVirtualOnlyFolders(
+    physicalFolders: Collection<String>,
+    stagedFolders: Collection<String>
+): Set<String> {
+    val normalizedPhysical = physicalFolders
+        .map(FolderPathUtils::normalizeRelativePath)
+        .filter { it.isNotEmpty() }
+        .toSet()
+    return stagedFolders
+        .map(FolderPathUtils::normalizeRelativePath)
+        .filter { candidate ->
+            candidate.isNotEmpty() && normalizedPhysical.none { physical ->
+                physical.equals(candidate, ignoreCase = true)
+            }
+        }
+        .toSet()
+}
+
+internal fun isVirtualOnlyFolder(
+    path: String,
+    physicalFolders: Collection<String>,
+    stagedFolders: Collection<String>
+): Boolean {
+    val target = FolderPathUtils.normalizeRelativePath(path)
+    if (target.isEmpty()) return false
+    val existsPhysically = physicalFolders.any { physical ->
+        physical.isNotBlank() && FolderPathUtils.isSameOrDescendant(physical, target)
+    }
+    if (existsPhysically) return false
+    return stagedFolders.any { staged ->
+        staged.isNotBlank() && FolderPathUtils.isSameOrDescendant(staged, target)
+    }
+}
+
+internal fun hasSiblingFolderConflict(
+    targetPath: String,
+    newFolderName: String,
+    allFolders: Collection<String>
+): Boolean {
+    val normalizedTarget = FolderPathUtils.normalizeRelativePath(targetPath)
+    if (normalizedTarget.isEmpty()) return false
+    val parent = FolderPathUtils.parentPathOf(normalizedTarget)
+    val expectedNewPath = FolderPathUtils.joinPath(parent, newFolderName)
+    return allFolders.any { candidate ->
+        val norm = FolderPathUtils.normalizeRelativePath(candidate)
+        if (norm.isEmpty()) return@any false
+        if (FolderPathUtils.isSameOrDescendant(norm, normalizedTarget)) return@any false
+        val parts = norm.split('/')
+        var acc = ""
+        for (part in parts) {
+            acc = if (acc.isEmpty()) part else "$acc/$part"
+            if (acc.equals(expectedNewPath, ignoreCase = true)) return@any true
+        }
+        false
+    }
+}
+
+internal fun inspectVirtualSubfolder(
+    targetPath: String,
+    stagedFolders: Collection<String>
+): SubfolderInspection {
+    val normalizedTarget = FolderPathUtils.normalizeRelativePath(targetPath)
+    val allDescendants = linkedSetOf<String>()
+    val directChildren = linkedSetOf<String>()
+
+    for (raw in stagedFolders) {
+        val normalized = FolderPathUtils.normalizeRelativePath(raw)
+        if (normalized.isEmpty()) continue
+        if (!FolderPathUtils.isSameOrDescendant(normalized, normalizedTarget)) continue
+        if (normalized.equals(normalizedTarget, ignoreCase = true)) continue
+
+        val suffix = normalized.substring(normalizedTarget.length + 1)
+        val parts = suffix.split('/').filter { it.isNotEmpty() }
+        if (parts.isEmpty()) continue
+        directChildren += parts.first().lowercase()
+        var acc = normalizedTarget
+        for (part in parts) {
+            acc = "$acc/$part"
+            allDescendants += acc.lowercase()
+        }
+    }
+
+    return SubfolderInspection(
+        relativePath = normalizedTarget,
+        directFileCount = 0,
+        totalFileCount = 0,
+        directSubfolderCount = directChildren.size,
+        totalSubfolderCount = allDescendants.size
+    )
+}
+
+internal fun rewriteVirtualFolderSet(
+    folders: Set<String>,
+    oldPath: String,
+    newPath: String
+): Set<String> = folders.map { folder ->
+    FolderPathUtils.rewritePathPrefix(folder, oldPath, newPath) ?: folder
+}.filter { it.isNotEmpty() }.toSet()
+
+internal fun deleteVirtualFolderSet(
+    folders: Set<String>,
+    targetPath: String,
+    moveContentsToParent: Boolean
+): Set<String> {
+    val parentPath = FolderPathUtils.parentPathOf(targetPath)
+    return folders.mapNotNull { folder ->
+        when {
+            !FolderPathUtils.isSameOrDescendant(folder, targetPath) -> folder
+            moveContentsToParent -> FolderPathUtils.rewritePathPrefix(folder, targetPath, parentPath)
+                ?.takeIf { it.isNotEmpty() }
+            else -> null
+        }
+    }.toSet()
+}
 
 /**
  * Tracks the two-step delete inspection/confirmation flow for a SAF subfolder (RN-D02).
@@ -370,6 +512,7 @@ fun FolderBrowserDialog(
     initialSelectedPath: String,
     availableFolders: List<String>,
     managementState: FolderManagementUiState,
+    stagedFolders: Set<String> = emptySet(),
     suggestedPath: String? = null,
     canManageFolders: Boolean = true,
     onCreateSubfolder: (fullRelativePath: String) -> Unit,
@@ -387,6 +530,13 @@ fun FolderBrowserDialog(
     }
     var createParentPath by remember { mutableStateOf<String?>(null) }
     var renameTargetPath by remember { mutableStateOf<String?>(null) }
+    val physicalFolders = remember(availableFolders, stagedFolders) {
+        val stagedNormalized = stagedFolders.map(FolderPathUtils::normalizeRelativePath).toSet()
+        availableFolders.filterNot { candidate ->
+            val norm = FolderPathUtils.normalizeRelativePath(candidate)
+            norm.isNotEmpty() && stagedNormalized.any { it.equals(norm, ignoreCase = true) }
+        }
+    }
 
     // Keep currentPath valid if the currently opened folder was externally renamed or deleted.
     LaunchedEffect(initialSelectedPath) {
@@ -537,8 +687,14 @@ fun FolderBrowserDialog(
                         verticalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
                         items(directChildren, key = { it.fullPath }) { child ->
+                            val isVirtual = isVirtualOnlyFolder(
+                                path = child.fullPath,
+                                physicalFolders = physicalFolders,
+                                stagedFolders = stagedFolders
+                            )
                             FolderBrowserChildRow(
                                 folder = child,
+                                isVirtual = isVirtual,
                                 canManage = canManageFolders && !managementState.isBusy,
                                 onOpen = { currentPath = child.fullPath },
                                 onCreateSubfolderHere = { createParentPath = child.fullPath },
@@ -636,6 +792,7 @@ fun FolderBrowserDialog(
 @Composable
 private fun FolderBrowserChildRow(
     folder: DirectChildFolder,
+    isVirtual: Boolean,
     canManage: Boolean,
     onOpen: () -> Unit,
     onCreateSubfolderHere: () -> Unit,
@@ -676,16 +833,29 @@ private fun FolderBrowserChildRow(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
-                if (folder.childSubfolderCount > 0) {
-                    val label = if (folder.childSubfolderCount == 1) {
-                        "1 subpasta"
-                    } else {
-                        "${folder.childSubfolderCount} subpastas"
+                val subtitle = buildList {
+                    if (folder.childSubfolderCount > 0) {
+                        add(
+                            if (folder.childSubfolderCount == 1) {
+                                "1 subpasta"
+                            } else {
+                                "${folder.childSubfolderCount} subpastas"
+                            }
+                        )
                     }
+                    if (isVirtual) {
+                        add("Criada ao salvar")
+                    }
+                }.joinToString(" • ")
+                if (subtitle.isNotEmpty()) {
                     Text(
-                        text = label,
+                        text = subtitle,
                         style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                        color = if (isVirtual) {
+                            MaterialTheme.colorScheme.primary
+                        } else {
+                            MaterialTheme.colorScheme.onSurfaceVariant
+                        }
                     )
                 }
             }

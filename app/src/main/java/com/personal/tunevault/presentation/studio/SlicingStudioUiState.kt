@@ -108,6 +108,7 @@ data class SlicingStudioUiState(
     val drafts: List<SlicingDraft> = emptyList(),
     val libraryMedia: List<MediaItem> = emptyList(),
     val availableFolders: List<String> = emptyList(),
+    val stagedFolders: Set<String> = emptySet(),
     val availablePlaylists: List<Playlist> = emptyList(),
     val primaryRootUri: String? = null,
     val activeDraft: SlicingDraft? = null,

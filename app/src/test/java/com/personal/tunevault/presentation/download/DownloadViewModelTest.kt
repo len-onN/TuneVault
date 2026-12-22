@@ -3,6 +3,7 @@ package com.personal.tunevault.presentation.download
 import app.cash.turbine.test
 import com.personal.tunevault.core.common.AppResult
 import com.personal.tunevault.core.common.DomainError
+import com.personal.tunevault.domain.model.AudioFormat
 import com.personal.tunevault.domain.model.DownloadMode
 import com.personal.tunevault.domain.model.DownloadProgress
 import com.personal.tunevault.domain.model.DownloadRequest
@@ -146,6 +147,8 @@ class DownloadViewModelTest {
         advanceUntilIdle()
 
         assertEquals("Shows/2026", viewModel.uiState.value.configState.selectedRelativePath)
+        assertTrue("Shows/2026" in viewModel.uiState.value.configState.stagedFolders)
+        assertEquals(0, storage.createSubfolderCalls.size)
         assertNotNull(viewModel.uiState.value.configState.selectedPlaylistId)
 
         viewModel.onModeSelected(DownloadMode.SINGLE_AUDIO)
@@ -325,19 +328,436 @@ class DownloadViewModelTest {
         viewModel.onApplySuggestedFolder("Pink Floyd/Wish You Were Here")
         advanceUntilIdle()
         assertEquals("Pink Floyd/Wish You Were Here", viewModel.uiState.value.configState.selectedRelativePath)
+        assertEquals(0, storage.createSubfolderCalls.size)
+        assertTrue("Pink Floyd/Wish You Were Here" in viewModel.uiState.value.configState.stagedFolders)
 
         viewModel.onRenameFolder("Pink Floyd", "Floyd")
         advanceUntilIdle()
+        assertEquals(listOf("Pink Floyd" to "Floyd"), storage.renameSubfolderCalls)
         assertEquals("Floyd/Wish You Were Here", viewModel.uiState.value.configState.selectedRelativePath)
         assertTrue("Floyd/Wish You Were Here" in viewModel.uiState.value.configState.availableFolders)
+        assertTrue("Floyd/Wish You Were Here" in viewModel.uiState.value.configState.stagedFolders)
         assertFalse("Pink Floyd/Wish You Were Here" in viewModel.uiState.value.configState.availableFolders)
 
         viewModel.onRequestDeleteFolder("Floyd/Wish You Were Here")
         advanceUntilIdle()
+        assertTrue(storage.inspectSubfolderCalls.isEmpty())
         viewModel.onConfirmDeleteFolder("Floyd/Wish You Were Here", moveContentsToParent = false)
         advanceUntilIdle()
+        assertTrue(storage.deleteSubfolderCalls.isEmpty())
         assertEquals("Floyd", viewModel.uiState.value.configState.selectedRelativePath)
         assertFalse("Floyd/Wish You Were Here" in viewModel.uiState.value.configState.availableFolders)
+        assertFalse("Floyd/Wish You Were Here" in viewModel.uiState.value.configState.stagedFolders)
+    }
+
+    @Test
+    fun `virtual folders are staged renamed and deleted purely in memory without SAF calls`() = runTest {
+        val prefsRepo = InMemoryPreferencesRepository(
+            UserPreferences(onboardingCompleted = true, primaryRootUri = "content://tree/TuneVault")
+        )
+        val taskRepo = InMemoryDownloadTaskRepository()
+        val scheduler = RecordingDownloadScheduler()
+        val storage = FakeDownloadStorageGateway(initialSubfolders = listOf("Podcasts"))
+        val mediaRepo = FakeDownloadMediaRepository()
+        val drafts = FakeSlicingDraftRepository()
+        val playlists = FakePlaylistRepository()
+        val extractor = FakeDownloadExtractorGateway()
+        val idleSliceScheduler = object : AlbumSliceScheduler {
+            override fun enqueue(params: EnqueueAlbumSliceParams, replaceExisting: Boolean) = Unit
+            override fun cancel(draftId: Long) = Unit
+            override fun observeWorkState(draftId: Long): Flow<AlbumSliceWorkState> = flowOf(AlbumSliceWorkState.Idle)
+        }
+        val reconcile = ReconcileLibraryUseCase(object : LibraryScannerGateway {
+            override suspend fun scanAndReconcile() = AppResult.Success(ReconciliationReport(0, 0, 0, 0, 0))
+        })
+
+        val viewModel = DownloadViewModel(
+            inspectYoutubeUrlUseCase = InspectYoutubeUrlUseCase(extractor),
+            inspectYoutubePlaylistUseCase = InspectYoutubePlaylistUseCase(extractor, mediaRepo),
+            enqueueDownloadUseCase = EnqueueDownloadUseCase(taskRepo, scheduler),
+            enqueuePlaylistBatchUseCase = EnqueuePlaylistBatchUseCase(taskRepo, playlists, scheduler),
+            storageGateway = storage,
+            mediaRepository = mediaRepo,
+            playlistRepository = playlists,
+            preferencesRepository = prefsRepo,
+            renameFolderUseCase = RenameFolderUseCase(
+                prefsRepo, storage, mediaRepo, drafts, taskRepo, idleSliceScheduler, reconcile
+            ),
+            deleteFolderUseCase = DeleteFolderUseCase(
+                prefsRepo, storage, mediaRepo, drafts, taskRepo, idleSliceScheduler, reconcile
+            ),
+            downloadTaskRepository = taskRepo,
+            downloadScheduler = scheduler,
+            slicingDraftRepository = drafts
+        )
+        advanceUntilIdle()
+
+        // Invalid name is rejected without mutating stagedFolders.
+        viewModel.onCreateSubfolder("Invalid:Name")
+        advanceUntilIdle()
+        assertNotNull(viewModel.uiState.value.configState.folderError)
+        assertTrue(viewModel.uiState.value.configState.stagedFolders.isEmpty())
+
+        // Create nested virtual folder and verify zero SAF writes.
+        viewModel.onCreateSubfolder("Pink Floyd/Animals")
+        advanceUntilIdle()
+        assertEquals("Pink Floyd/Animals", viewModel.uiState.value.configState.selectedRelativePath)
+        assertEquals(setOf("Pink Floyd/Animals"), viewModel.uiState.value.configState.stagedFolders)
+        assertTrue(storage.createSubfolderCalls.isEmpty())
+
+        // Rename derived virtual parent "Pink Floyd" -> "Floyd" in memory.
+        viewModel.onRenameFolder("Pink Floyd", "Floyd")
+        advanceUntilIdle()
+        assertEquals("Floyd/Animals", viewModel.uiState.value.configState.selectedRelativePath)
+        assertEquals(setOf("Floyd/Animals"), viewModel.uiState.value.configState.stagedFolders)
+        assertTrue(storage.renameSubfolderCalls.isEmpty())
+
+        // Sibling conflict with physical folder "Podcasts" is rejected in memory.
+        viewModel.onRenameFolder("Floyd", "Podcasts")
+        advanceUntilIdle()
+        assertNotNull(viewModel.uiState.value.configState.folderManagement.errorMessage)
+        assertEquals(setOf("Floyd/Animals"), viewModel.uiState.value.configState.stagedFolders)
+
+        // Inspect & delete virtual parent moving child to parent ("Animals").
+        viewModel.onRequestDeleteFolder("Floyd")
+        advanceUntilIdle()
+        assertTrue(storage.inspectSubfolderCalls.isEmpty())
+        val prompt = viewModel.uiState.value.configState.folderManagement.deletePrompt
+            as com.personal.tunevault.presentation.common.FolderDeletePromptState.Ready
+        assertEquals(0, prompt.inspection.totalFileCount)
+        assertEquals(1, prompt.inspection.totalSubfolderCount)
+
+        viewModel.onConfirmDeleteFolder("Floyd", moveContentsToParent = true)
+        advanceUntilIdle()
+        assertTrue(storage.deleteSubfolderCalls.isEmpty())
+        assertEquals("Animals", viewModel.uiState.value.configState.selectedRelativePath)
+        assertEquals(setOf("Animals"), viewModel.uiState.value.configState.stagedFolders)
+
+        // Delete remaining virtual folder completely.
+        viewModel.onConfirmDeleteFolder("Animals", moveContentsToParent = false)
+        advanceUntilIdle()
+        assertTrue(storage.deleteSubfolderCalls.isEmpty())
+        assertEquals("", viewModel.uiState.value.configState.selectedRelativePath)
+        assertTrue(viewModel.uiState.value.configState.stagedFolders.isEmpty())
+    }
+
+    @Test
+    fun `editing cancelled single task restores presets reinjects virtual folder and replaces only on confirm`() = runTest {
+        val prefsRepo = InMemoryPreferencesRepository(
+            UserPreferences(
+                defaultVideoQuality = VideoQuality.P1080,
+                defaultAudioFormat = AudioFormat.M4A,
+                onboardingCompleted = true,
+                primaryRootUri = "content://tree/TuneVault"
+            )
+        )
+        val taskRepo = InMemoryDownloadTaskRepository()
+        val scheduler = RecordingDownloadScheduler()
+        val storage = FakeDownloadStorageGateway(initialSubfolders = listOf("Existente"))
+        val mediaRepo = FakeDownloadMediaRepository()
+        val drafts = FakeSlicingDraftRepository()
+        val playlists = FakePlaylistRepository()
+        val playlistId = playlists.createPlaylist("Favoritas")
+        val extractor = FakeDownloadExtractorGateway(
+            videoInfo = VideoInfo(
+                youtubeId = "abc123def45",
+                canonicalUrl = "https://www.youtube.com/watch?v=abc123def45",
+                title = "Live Track",
+                uploader = "Band",
+                durationMs = 240_000L
+            )
+        )
+        val idleSliceScheduler = object : AlbumSliceScheduler {
+            override fun enqueue(params: EnqueueAlbumSliceParams, replaceExisting: Boolean) = Unit
+            override fun cancel(draftId: Long) = Unit
+            override fun observeWorkState(draftId: Long): Flow<AlbumSliceWorkState> = flowOf(AlbumSliceWorkState.Idle)
+        }
+        val reconcile = ReconcileLibraryUseCase(object : LibraryScannerGateway {
+            override suspend fun scanAndReconcile() = AppResult.Success(ReconciliationReport(0, 0, 0, 0, 0))
+        })
+
+        val cancelledTask = DownloadTask(
+            id = "cancelled-1",
+            youtubeUrl = "https://www.youtube.com/watch?v=abc123def45",
+            title = "Live Track",
+            mode = DownloadMode.SINGLE_AUDIO,
+            targetRelativePath = "TypoBand/Album",
+            targetPlaylistId = playlistId,
+            trimStartMs = 15_000L,
+            trimEndMs = 135_000L,
+            requestedQuality = AudioFormat.OPUS.name,
+            status = DownloadStatus.CANCELLED
+        )
+        taskRepo.upsertTask(cancelledTask)
+
+        var seq = 0
+        val viewModel = DownloadViewModel(
+            inspectYoutubeUrlUseCase = InspectYoutubeUrlUseCase(extractor),
+            inspectYoutubePlaylistUseCase = InspectYoutubePlaylistUseCase(extractor, mediaRepo),
+            enqueueDownloadUseCase = EnqueueDownloadUseCase(taskRepo, scheduler, idGenerator = { "new-${++seq}" }),
+            enqueuePlaylistBatchUseCase = EnqueuePlaylistBatchUseCase(taskRepo, playlists, scheduler),
+            storageGateway = storage,
+            mediaRepository = mediaRepo,
+            playlistRepository = playlists,
+            preferencesRepository = prefsRepo,
+            renameFolderUseCase = RenameFolderUseCase(
+                prefsRepo, storage, mediaRepo, drafts, taskRepo, idleSliceScheduler, reconcile
+            ),
+            deleteFolderUseCase = DeleteFolderUseCase(
+                prefsRepo, storage, mediaRepo, drafts, taskRepo, idleSliceScheduler, reconcile
+            ),
+            downloadTaskRepository = taskRepo,
+            downloadScheduler = scheduler,
+            slicingDraftRepository = drafts
+        )
+        advanceUntilIdle()
+
+        // 1. Open edit -> restores presets, reinjects missing folder in stagedFolders, triggers auto-inspection.
+        viewModel.onEditCancelledTask(cancelledTask)
+        advanceUntilIdle()
+
+        val cfg = viewModel.uiState.value.configState
+        assertTrue(viewModel.uiState.value.showConfigSheet)
+        assertEquals("https://www.youtube.com/watch?v=abc123def45", viewModel.uiState.value.urlInput)
+        assertEquals(DownloadMode.SINGLE_AUDIO, cfg.selectedMode)
+        assertEquals(AudioFormat.OPUS, cfg.selectedAudioFormat)
+        assertEquals("TypoBand/Album", cfg.selectedRelativePath)
+        assertTrue("TypoBand/Album" in cfg.stagedFolders)
+        assertEquals(playlistId, cfg.selectedPlaylistId)
+        assertTrue(cfg.trimEnabled)
+        assertEquals("00:15", cfg.trimStartText)
+        assertEquals("02:15", cfg.trimEndText)
+        assertEquals(setOf("cancelled-1"), cfg.reconfiguringTaskIds)
+        assertEquals(1, extractor.videoInfoCalls)
+        assertTrue(storage.createSubfolderCalls.isEmpty())
+
+        // 2. Dismiss without confirming keeps CANCELLED card intact and clears reconfiguringTaskIds.
+        viewModel.onDismissConfigSheet()
+        advanceUntilIdle()
+        assertFalse(viewModel.uiState.value.showConfigSheet)
+        assertNotNull(taskRepo.getTaskById("cancelled-1"))
+        assertTrue(viewModel.uiState.value.configState.reconfiguringTaskIds.isEmpty())
+
+        // 3. Reopen, fix folder typo virtually, confirm -> replaces old CANCELLED task with new queued task.
+        viewModel.onEditCancelledTask(cancelledTask)
+        advanceUntilIdle()
+        viewModel.onCreateSubfolder("RightBand/Album")
+        advanceUntilIdle()
+        assertEquals("RightBand/Album", viewModel.uiState.value.configState.selectedRelativePath)
+        assertTrue(storage.createSubfolderCalls.isEmpty())
+
+        viewModel.onConfirmDownload()
+        advanceUntilIdle()
+
+        assertFalse(viewModel.uiState.value.showConfigSheet)
+        assertNull(taskRepo.getTaskById("cancelled-1"))
+        val replacement = taskRepo.getTaskById("new-1")
+        assertNotNull(replacement)
+        assertEquals(DownloadStatus.QUEUED, replacement?.status)
+        assertEquals("RightBand/Album", replacement?.targetRelativePath)
+        assertEquals(AudioFormat.OPUS.name, replacement?.requestedQuality)
+        assertEquals(15_000L, replacement?.trimStartMs)
+        assertEquals(135_000L, replacement?.trimEndMs)
+        assertEquals(playlistId, replacement?.targetPlaylistId)
+        assertTrue(viewModel.uiState.value.configState.reconfiguringTaskIds.isEmpty())
+    }
+
+    @Test
+    fun `editing cancelled batch uses sourcePlaylistUrl and deletes only cancelled records on confirm`() = runTest {
+        val prefsRepo = InMemoryPreferencesRepository(
+            UserPreferences(onboardingCompleted = true, primaryRootUri = "content://tree/TuneVault")
+        )
+        val taskRepo = InMemoryDownloadTaskRepository()
+        val scheduler = RecordingDownloadScheduler()
+        val storage = FakeDownloadStorageGateway()
+        val mediaRepo = FakeDownloadMediaRepository()
+        val drafts = FakeSlicingDraftRepository()
+        val playlists = FakePlaylistRepository()
+        val playlistInfo = PlaylistInfo(
+            playlistId = "OLAK5uy_test",
+            canonicalUrl = "https://www.youtube.com/playlist?list=OLAK5uy_test",
+            title = "Album - Animals",
+            uploader = "Pink Floyd - Topic",
+            entries = listOf(
+                PlaylistEntryInfo(1, "trk00000001", "https://www.youtube.com/watch?v=trk00000001", "Track 1", durationMs = 60_000L),
+                PlaylistEntryInfo(2, "trk00000002", "https://www.youtube.com/watch?v=trk00000002", "Track 2", durationMs = 120_000L)
+            )
+        )
+        val extractor = FakeDownloadExtractorGateway(playlistInfo = playlistInfo)
+        val idleSliceScheduler = object : AlbumSliceScheduler {
+            override fun enqueue(params: EnqueueAlbumSliceParams, replaceExisting: Boolean) = Unit
+            override fun cancel(draftId: Long) = Unit
+            override fun observeWorkState(draftId: Long): Flow<AlbumSliceWorkState> = flowOf(AlbumSliceWorkState.Idle)
+        }
+        val reconcile = ReconcileLibraryUseCase(object : LibraryScannerGateway {
+            override suspend fun scanAndReconcile() = AppResult.Success(ReconciliationReport(0, 0, 0, 0, 0))
+        })
+
+        val completedTrack = DownloadTask(
+            id = "b-done",
+            youtubeUrl = "https://www.youtube.com/watch?v=trk00000001",
+            title = "Track 1",
+            mode = DownloadMode.SINGLE_AUDIO,
+            status = DownloadStatus.COMPLETED,
+            batchId = "batch-old",
+            batchTitle = "Animals",
+            sourcePlaylistUrl = "https://www.youtube.com/playlist?list=OLAK5uy_test",
+            targetRelativePath = "Pink Foyd/Animals",
+            albumOverride = "Animals Remaster",
+            artistOverride = "Pink Floyd",
+            requestedQuality = AudioFormat.MP3.name,
+            trackNumber = 1,
+            trackTotal = 2
+        )
+        val cancelledTrack = DownloadTask(
+            id = "b-cancel",
+            youtubeUrl = "https://www.youtube.com/watch?v=trk00000002",
+            title = "Track 2",
+            mode = DownloadMode.SINGLE_AUDIO,
+            status = DownloadStatus.CANCELLED,
+            batchId = "batch-old",
+            batchTitle = "Animals",
+            sourcePlaylistUrl = "https://www.youtube.com/playlist?list=OLAK5uy_test",
+            targetRelativePath = "Pink Foyd/Animals",
+            albumOverride = "Animals Remaster",
+            artistOverride = "Pink Floyd",
+            requestedQuality = AudioFormat.MP3.name,
+            trackNumber = 2,
+            trackTotal = 2
+        )
+        taskRepo.upsertTasks(listOf(completedTrack, cancelledTrack))
+
+        var seq = 0
+        val viewModel = DownloadViewModel(
+            inspectYoutubeUrlUseCase = InspectYoutubeUrlUseCase(extractor),
+            inspectYoutubePlaylistUseCase = InspectYoutubePlaylistUseCase(extractor, mediaRepo),
+            enqueueDownloadUseCase = EnqueueDownloadUseCase(taskRepo, scheduler),
+            enqueuePlaylistBatchUseCase = EnqueuePlaylistBatchUseCase(
+                taskRepo, playlists, scheduler, idGenerator = { "re_${++seq}" }
+            ),
+            storageGateway = storage,
+            mediaRepository = mediaRepo,
+            playlistRepository = playlists,
+            preferencesRepository = prefsRepo,
+            renameFolderUseCase = RenameFolderUseCase(
+                prefsRepo, storage, mediaRepo, drafts, taskRepo, idleSliceScheduler, reconcile
+            ),
+            deleteFolderUseCase = DeleteFolderUseCase(
+                prefsRepo, storage, mediaRepo, drafts, taskRepo, idleSliceScheduler, reconcile
+            ),
+            downloadTaskRepository = taskRepo,
+            downloadScheduler = scheduler,
+            slicingDraftRepository = drafts
+        )
+        advanceUntilIdle()
+
+        val batchGroup = viewModel.uiState.value.queueItems.filterIsInstance<DownloadQueueItem.BatchGroup>().single()
+        assertTrue(batchGroup.canEditCancelled)
+        assertFalse(batchGroup.isAllCancelled)
+
+        viewModel.onEditCancelledBatch(batchGroup)
+        advanceUntilIdle()
+
+        val cfg = viewModel.uiState.value.configState
+        assertTrue(cfg.isPlaylistMode)
+        assertEquals("https://www.youtube.com/playlist?list=OLAK5uy_test", cfg.playlistUrl)
+        assertEquals("Pink Foyd/Animals", cfg.selectedRelativePath)
+        assertTrue("Pink Foyd/Animals" in cfg.stagedFolders)
+        assertEquals("Animals Remaster", cfg.playlistAlbumTitleInput)
+        assertEquals("Pink Floyd", cfg.playlistArtistInput)
+        assertEquals(AudioFormat.MP3, cfg.selectedAudioFormat)
+        assertEquals(setOf("b-cancel"), cfg.reconfiguringTaskIds)
+        assertEquals(1, extractor.playlistInfoCalls)
+
+        viewModel.onRenameFolder("Pink Foyd", "Pink Floyd")
+        advanceUntilIdle()
+        assertEquals("Pink Floyd/Animals", viewModel.uiState.value.configState.selectedRelativePath)
+        assertTrue(storage.renameSubfolderCalls.isEmpty())
+
+        viewModel.onConfirmDownload()
+        advanceUntilIdle()
+
+        // Only cancelled record is removed; completed track stays intact!
+        assertNull(taskRepo.getTaskById("b-cancel"))
+        assertNotNull(taskRepo.getTaskById("b-done"))
+        val newTasks = taskRepo.getAllTasksSnapshot().filter { it.batchId != "batch-old" }
+        assertEquals(2, newTasks.size)
+        assertTrue(newTasks.all { it.targetRelativePath == "Pink Floyd/Animals" })
+    }
+
+    @Test
+    fun `submitting new link or failing enqueue never deletes cancelled task`() = runTest {
+        val prefsRepo = InMemoryPreferencesRepository(
+            UserPreferences(onboardingCompleted = true, primaryRootUri = "content://tree/TuneVault")
+        )
+        val taskRepo = InMemoryDownloadTaskRepository()
+        val scheduler = RecordingDownloadScheduler()
+        val storage = FakeDownloadStorageGateway()
+        val mediaRepo = FakeDownloadMediaRepository()
+        val drafts = FakeSlicingDraftRepository()
+        val playlists = FakePlaylistRepository()
+        val extractor = FakeDownloadExtractorGateway()
+        val idleSliceScheduler = object : AlbumSliceScheduler {
+            override fun enqueue(params: EnqueueAlbumSliceParams, replaceExisting: Boolean) = Unit
+            override fun cancel(draftId: Long) = Unit
+            override fun observeWorkState(draftId: Long): Flow<AlbumSliceWorkState> = flowOf(AlbumSliceWorkState.Idle)
+        }
+        val reconcile = ReconcileLibraryUseCase(object : LibraryScannerGateway {
+            override suspend fun scanAndReconcile() = AppResult.Success(ReconciliationReport(0, 0, 0, 0, 0))
+        })
+
+        val cancelledTask = DownloadTask(
+            id = "keep-me",
+            youtubeUrl = "https://www.youtube.com/watch?v=abc123def45",
+            title = "Cancelado",
+            mode = DownloadMode.SINGLE_AUDIO,
+            targetRelativePath = "Keep/Folder",
+            trimStartMs = 30_000L,
+            trimEndMs = null,
+            status = DownloadStatus.CANCELLED
+        )
+        taskRepo.upsertTask(cancelledTask)
+
+        var seq = 0
+        val viewModel = DownloadViewModel(
+            inspectYoutubeUrlUseCase = InspectYoutubeUrlUseCase(extractor),
+            inspectYoutubePlaylistUseCase = InspectYoutubePlaylistUseCase(extractor, mediaRepo),
+            enqueueDownloadUseCase = EnqueueDownloadUseCase(taskRepo, scheduler, idGenerator = { "other-${++seq}" }),
+            enqueuePlaylistBatchUseCase = EnqueuePlaylistBatchUseCase(taskRepo, playlists, scheduler),
+            storageGateway = storage,
+            mediaRepository = mediaRepo,
+            playlistRepository = playlists,
+            preferencesRepository = prefsRepo,
+            renameFolderUseCase = RenameFolderUseCase(
+                prefsRepo, storage, mediaRepo, drafts, taskRepo, idleSliceScheduler, reconcile
+            ),
+            deleteFolderUseCase = DeleteFolderUseCase(
+                prefsRepo, storage, mediaRepo, drafts, taskRepo, idleSliceScheduler, reconcile
+            ),
+            downloadTaskRepository = taskRepo,
+            downloadScheduler = scheduler,
+            slicingDraftRepository = drafts
+        )
+        advanceUntilIdle()
+
+        // Fail enqueue due to invalid trim end <= start; cancelled task stays intact.
+        viewModel.onEditCancelledTask(cancelledTask)
+        advanceUntilIdle()
+        viewModel.onTrimEndChanged("00:10")
+        advanceUntilIdle()
+        viewModel.onConfirmDownload()
+        advanceUntilIdle()
+        assertNotNull(taskRepo.getTaskById("keep-me"))
+        assertEquals(setOf("keep-me"), viewModel.uiState.value.configState.reconfiguringTaskIds)
+
+        // Submit an unrelated link -> clears reconfiguringTaskIds so confirming does not delete keep-me.
+        viewModel.onSubmitUrl("https://www.youtube.com/watch?v=zzzzzzzzzzz")
+        advanceUntilIdle()
+        assertTrue(viewModel.uiState.value.configState.reconfiguringTaskIds.isEmpty())
+        viewModel.onConfirmDownload()
+        advanceUntilIdle()
+        assertNotNull(taskRepo.getTaskById("keep-me"))
+        assertNotNull(taskRepo.getTaskById("other-1"))
     }
 
     @Test
@@ -460,24 +880,31 @@ internal class FakeDownloadExtractorGateway(
     private val playlistInfo: PlaylistInfo? = null,
     private val failInspect: Boolean = false
 ) : VideoExtractorGateway {
+    var videoInfoCalls = 0
+    var playlistInfoCalls = 0
+
     override suspend fun ensureInitialized(): AppResult<Unit, DomainError> = AppResult.Success(Unit)
 
-    override suspend fun fetchVideoInfo(url: String): AppResult<VideoInfo, DomainError> =
-        if (failInspect) {
+    override suspend fun fetchVideoInfo(url: String): AppResult<VideoInfo, DomainError> {
+        videoInfoCalls += 1
+        return if (failInspect) {
             AppResult.Failure(DomainError.Extraction("Sem conexão"))
         } else {
             AppResult.Success(videoInfo.copy(canonicalUrl = url))
         }
+    }
 
     override suspend fun fetchPlaylistInfo(
         url: String,
         maxEntries: Int
-    ): AppResult<PlaylistInfo, DomainError> =
-        if (failInspect || playlistInfo == null) {
+    ): AppResult<PlaylistInfo, DomainError> {
+        playlistInfoCalls += 1
+        return if (failInspect || playlistInfo == null) {
             AppResult.Failure(DomainError.Extraction("Playlist indisponível"))
         } else {
             AppResult.Success(playlistInfo.copy(canonicalUrl = url))
         }
+    }
 
     override suspend fun fetchTopComments(url: String, maxComments: Int): AppResult<List<VideoComment>, DomainError> =
         AppResult.Success(emptyList())
@@ -496,6 +923,10 @@ internal class FakeDownloadStorageGateway(
     initialSubfolders: List<String> = emptyList()
 ) : StorageGateway {
     private val folders = initialSubfolders.toMutableList()
+    val createSubfolderCalls = mutableListOf<String>()
+    val inspectSubfolderCalls = mutableListOf<String>()
+    val renameSubfolderCalls = mutableListOf<Pair<String, String>>()
+    val deleteSubfolderCalls = mutableListOf<Pair<String, Boolean>>()
 
     override suspend fun persistTreePermission(treeUri: String): AppResult<MonitoredRoot, DomainError> =
         AppResult.Success(MonitoredRoot(treeUri = treeUri, displayName = "TuneVault", isPrimaryRoot = true))
@@ -504,14 +935,18 @@ internal class FakeDownloadStorageGateway(
         AppResult.Success(folders.toList())
 
     override suspend fun createSubfolder(treeUri: String, relativePath: String): AppResult<String, DomainError> {
+        createSubfolderCalls += relativePath
         if (relativePath !in folders) folders += relativePath
         return AppResult.Success(relativePath)
     }
 
-    override suspend fun inspectSubfolder(treeUri: String, relativePath: String): AppResult<SubfolderInspection, DomainError> =
-        AppResult.Success(SubfolderInspection(relativePath, 0, 0, 0, 0))
+    override suspend fun inspectSubfolder(treeUri: String, relativePath: String): AppResult<SubfolderInspection, DomainError> {
+        inspectSubfolderCalls += relativePath
+        return AppResult.Success(SubfolderInspection(relativePath, 0, 0, 0, 0))
+    }
 
     override suspend fun renameSubfolder(treeUri: String, oldRelativePath: String, newFolderName: String): AppResult<String, DomainError> {
+        renameSubfolderCalls += oldRelativePath to newFolderName
         val parent = FolderPathUtils.parentPathOf(oldRelativePath)
         val newPath = FolderPathUtils.joinPath(parent, newFolderName)
         val updated = folders.map { FolderPathUtils.rewritePathPrefix(it, oldRelativePath, newPath) ?: it }
@@ -521,6 +956,7 @@ internal class FakeDownloadStorageGateway(
     }
 
     override suspend fun deleteSubfolder(treeUri: String, relativePath: String, moveContentsToParent: Boolean): AppResult<Unit, DomainError> {
+        deleteSubfolderCalls += relativePath to moveContentsToParent
         val parent = FolderPathUtils.parentPathOf(relativePath)
         val updated = folders.mapNotNull {
             when {

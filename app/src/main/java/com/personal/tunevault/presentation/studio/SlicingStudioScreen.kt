@@ -487,6 +487,7 @@ fun SlicingStudioScreen(
             playlists = uiState.availablePlaylists,
             isLinkedLibraryItem = uiState.isLinkedLibraryItem,
             folderManagement = uiState.folderManagement,
+            stagedFolders = uiState.stagedFolders,
             suggestedFolderPath = uiState.suggestedExportFolderPath,
             canManageFolders = !uiState.primaryRootUri.isNullOrBlank(),
             onUpdate = onUpdateExportOptions,

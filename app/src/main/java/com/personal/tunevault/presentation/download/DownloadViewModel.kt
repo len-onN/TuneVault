@@ -131,7 +131,47 @@ class DownloadViewModel @Inject constructor(
     }
 
     fun onDismissConfigSheet() {
+        configController.clearReconfiguration()
         _uiState.update { it.copy(showConfigSheet = false) }
+    }
+
+    fun onCancelReconfiguration() {
+        configController.resetAfterEnqueue()
+        _uiState.update {
+            it.copy(
+                urlInput = "",
+                urlInputError = null,
+                showConfigSheet = false
+            )
+        }
+    }
+
+    fun onEditCancelledTask(task: DownloadTask) {
+        if (task.status != DownloadStatus.CANCELLED) return
+        launchReconfiguration(listOf(task))
+    }
+
+    fun onEditCancelledBatch(batch: DownloadQueueItem.BatchGroup) {
+        val cancelledTasks = batch.cancelledTasks
+        if (cancelledTasks.isEmpty()) return
+        launchReconfiguration(cancelledTasks)
+    }
+
+    private fun launchReconfiguration(tasks: List<DownloadTask>) {
+        when (val result = configController.prepareForReconfiguration(tasks)) {
+            is AppResult.Success -> {
+                _uiState.update {
+                    it.copy(
+                        urlInput = result.data,
+                        urlInputError = null,
+                        showConfigSheet = true
+                    )
+                }
+            }
+            is AppResult.Failure -> {
+                _uiState.update { it.copy(errorMessage = result.error.message) }
+            }
+        }
     }
 
     fun onInspectionScopeSelected(scope: TargetInspectionScope) =
@@ -194,21 +234,48 @@ class DownloadViewModel @Inject constructor(
 
     fun onConfirmDownload() {
         viewModelScope.launch {
+            val replacedTaskIds = configController.state.value.reconfiguringTaskIds
             when (val result = configController.enqueue()) {
                 is AppResult.Success -> {
-                    val message = when (val action = result.data) {
-                        is EnqueueActionResult.Single -> when (action.task.mode) {
-                            DownloadMode.ALBUM_TO_SLICE ->
-                                "Álbum adicionado à fila. Ao concluir, abra no Estúdio."
-                            DownloadMode.VIDEO -> "Vídeo adicionado à fila de downloads."
-                            DownloadMode.SINGLE_AUDIO -> "Música adicionada à fila de downloads."
+                    val createdTaskIds = when (val action = result.data) {
+                        is EnqueueActionResult.Single -> setOf(action.task.id)
+                        is EnqueueActionResult.Batch -> action.result.tasks.map { it.id }.toSet()
+                    }
+                    // Delete replaced CANCELLED records only after the new enqueue succeeds (RN-A04).
+                    replacedTaskIds.forEach { oldId ->
+                        if (oldId !in createdTaskIds) {
+                            downloadTaskRepository.deleteTask(oldId)
                         }
-                        is EnqueueActionResult.Batch -> {
-                            val count = action.result.tasks.size
-                            if (count == 1) {
-                                "1 faixa da playlist adicionada à fila."
-                            } else {
-                                "$count faixas de \"${action.result.batchTitle}\" adicionadas à fila."
+                    }
+
+                    val message = if (replacedTaskIds.isNotEmpty()) {
+                        when (val action = result.data) {
+                            is EnqueueActionResult.Single ->
+                                "Download atualizado e reenviado para a fila."
+                            is EnqueueActionResult.Batch -> {
+                                val count = action.result.tasks.size
+                                if (count == 1) {
+                                    "Lote atualizado: 1 faixa reenviada para a fila."
+                                } else {
+                                    "Lote atualizado: $count faixas reenviadas para a fila."
+                                }
+                            }
+                        }
+                    } else {
+                        when (val action = result.data) {
+                            is EnqueueActionResult.Single -> when (action.task.mode) {
+                                DownloadMode.ALBUM_TO_SLICE ->
+                                    "Álbum adicionado à fila. Ao concluir, abra no Estúdio."
+                                DownloadMode.VIDEO -> "Vídeo adicionado à fila de downloads."
+                                DownloadMode.SINGLE_AUDIO -> "Música adicionada à fila de downloads."
+                            }
+                            is EnqueueActionResult.Batch -> {
+                                val count = action.result.tasks.size
+                                if (count == 1) {
+                                    "1 faixa da playlist adicionada à fila."
+                                } else {
+                                    "$count faixas de \"${action.result.batchTitle}\" adicionadas à fila."
+                                }
                             }
                         }
                     }
