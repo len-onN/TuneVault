@@ -2,6 +2,8 @@ package com.personal.tunevault.presentation.library
 
 import com.personal.tunevault.core.common.AppResult
 import com.personal.tunevault.core.common.DomainError
+import com.personal.tunevault.domain.model.DownloadStatus
+import com.personal.tunevault.domain.model.DownloadTask
 import com.personal.tunevault.domain.model.LocalMediaMetadata
 import com.personal.tunevault.domain.model.MediaItem
 import com.personal.tunevault.domain.model.MediaType
@@ -14,21 +16,33 @@ import com.personal.tunevault.domain.model.ReconciliationReport
 import com.personal.tunevault.domain.model.RepeatMode
 import com.personal.tunevault.domain.model.SafFileEntry
 import com.personal.tunevault.domain.model.SleepTimerOption
+import com.personal.tunevault.domain.model.SlicingDraft
+import com.personal.tunevault.domain.model.SubfolderInspection
 import com.personal.tunevault.domain.model.UserPreferences
+import com.personal.tunevault.domain.repository.DownloadTaskRepository
 import com.personal.tunevault.domain.repository.MediaRepository
 import com.personal.tunevault.domain.repository.PlaylistRepository
+import com.personal.tunevault.domain.repository.SlicingDraftRepository
+import com.personal.tunevault.domain.service.AlbumSliceScheduler
+import com.personal.tunevault.domain.service.AlbumSliceWorkState
+import com.personal.tunevault.domain.service.EnqueueAlbumSliceParams
 import com.personal.tunevault.domain.service.LibraryScannerGateway
 import com.personal.tunevault.domain.service.PlaybackController
 import com.personal.tunevault.domain.service.StorageGateway
 import com.personal.tunevault.domain.usecase.ReconcileLibraryUseCase
 import com.personal.tunevault.domain.usecase.playback.PlayScopeUseCase
+import com.personal.tunevault.domain.usecase.storage.DeleteFolderUseCase
 import com.personal.tunevault.domain.usecase.storage.InMemoryPreferencesRepository
+import com.personal.tunevault.domain.usecase.storage.RenameFolderUseCase
+import com.personal.tunevault.domain.util.FolderPathUtils
+import com.personal.tunevault.presentation.common.FolderDeletePromptState
 import com.personal.tunevault.testing.MainDispatcherRule
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.test.advanceUntilIdle
@@ -85,14 +99,25 @@ class LibraryViewModelTest {
                 )
         }
 
+        val reconcileUseCase = ReconcileLibraryUseCase(scanner)
+        val draftRepo = NoOpLibraryDraftRepository()
+        val taskRepo = NoOpLibraryTaskRepository()
+        val sliceScheduler = IdleLibrarySliceScheduler
+
         val viewModel = LibraryViewModel(
             mediaRepository = mediaRepo,
             playlistRepository = playlistRepo,
             preferencesRepository = prefsRepo,
             storageGateway = storage,
-            reconcileLibraryUseCase = ReconcileLibraryUseCase(scanner),
+            reconcileLibraryUseCase = reconcileUseCase,
             playScopeUseCase = PlayScopeUseCase(mediaRepo, playback),
-            playbackController = playback
+            playbackController = playback,
+            renameFolderUseCase = RenameFolderUseCase(
+                prefsRepo, storage, mediaRepo, draftRepo, taskRepo, sliceScheduler, reconcileUseCase
+            ),
+            deleteFolderUseCase = DeleteFolderUseCase(
+                prefsRepo, storage, mediaRepo, draftRepo, taskRepo, sliceScheduler, reconcileUseCase
+            )
         )
         advanceUntilIdle()
 
@@ -134,6 +159,61 @@ class LibraryViewModelTest {
         advanceUntilIdle()
         assertNull(viewModel.uiState.value.selectedPlaylistDetail)
         assertTrue(viewModel.uiState.value.playlists.isEmpty())
+    }
+
+    @Test
+    fun `renames and deletes subfolders updating selectedDetail and preserving media on move to parent`() = runTest {
+        val m1 = sampleItem(1, "Time", path = "Rock/Pink Floyd")
+        val mediaRepo = FakeLibraryMediaRepository(listOf(m1))
+        val playlistRepo = FakeLibraryPlaylistRepository()
+        val prefsRepo = InMemoryPreferencesRepository(
+            UserPreferences(onboardingCompleted = true, primaryRootUri = "content://tree/TuneVault")
+        )
+        val playback = FakeLibraryPlaybackController()
+        val storage = FakeLibraryStorageGateway(subfolders = listOf("Rock", "Rock/Pink Floyd", "Empty"))
+        val reconcileUseCase = ReconcileLibraryUseCase(object : LibraryScannerGateway {
+            override suspend fun scanAndReconcile() = AppResult.Success(ReconciliationReport(1, 0, 0, 1, 0))
+        })
+        val draftRepo = NoOpLibraryDraftRepository()
+        val taskRepo = NoOpLibraryTaskRepository()
+        val sliceScheduler = IdleLibrarySliceScheduler
+
+        val viewModel = LibraryViewModel(
+            mediaRepository = mediaRepo,
+            playlistRepository = playlistRepo,
+            preferencesRepository = prefsRepo,
+            storageGateway = storage,
+            reconcileLibraryUseCase = reconcileUseCase,
+            playScopeUseCase = PlayScopeUseCase(mediaRepo, playback),
+            playbackController = playback,
+            renameFolderUseCase = RenameFolderUseCase(
+                prefsRepo, storage, mediaRepo, draftRepo, taskRepo, sliceScheduler, reconcileUseCase
+            ),
+            deleteFolderUseCase = DeleteFolderUseCase(
+                prefsRepo, storage, mediaRepo, draftRepo, taskRepo, sliceScheduler, reconcileUseCase
+            )
+        )
+        advanceUntilIdle()
+
+        viewModel.onSelectTab(LibraryTab.FOLDERS)
+        viewModel.onSelectFolder("Rock/Pink Floyd")
+        advanceUntilIdle()
+
+        // Rename active folder -> selectedDetail follows renamed path
+        viewModel.onRenameFolder("Rock/Pink Floyd", "Floyd")
+        advanceUntilIdle()
+        assertEquals(LibraryDetailSelection.FolderDetail("Rock/Floyd"), viewModel.uiState.value.selectedDetail)
+        assertEquals("Rock/Floyd", mediaRepo.getMediaById(1L)?.relativePath)
+
+        // Delete non-empty folder moving contents to parent ("Rock")
+        viewModel.onRequestDeleteFolder("Rock/Floyd")
+        advanceUntilIdle()
+        assertTrue(viewModel.uiState.value.folderManagement.deletePrompt is FolderDeletePromptState.Ready)
+        viewModel.onConfirmDeleteFolder("Rock/Floyd", moveContentsToParent = true)
+        advanceUntilIdle()
+        assertEquals(FolderDeletePromptState.Idle, viewModel.uiState.value.folderManagement.deletePrompt)
+        assertEquals(LibraryDetailSelection.FolderDetail("Rock"), viewModel.uiState.value.selectedDetail)
+        assertEquals("Rock", mediaRepo.getMediaById(1L)?.relativePath)
     }
 }
 
@@ -198,11 +278,31 @@ private class FakeLibraryMediaRepository(initialItems: List<MediaItem>) : MediaR
     override suspend fun upsertMedia(item: MediaItem): Long = item.id
     override suspend fun upsertAllMedia(items: List<MediaItem>): List<Long> = items.map { it.id }
     override suspend fun updateMediaLocation(mediaId: Long, documentUri: String, relativePath: String, fileName: String, isMissing: Boolean) = Unit
+    override suspend fun updateRelativePathPrefix(oldPrefix: String, newPrefix: String): Int {
+        var count = 0
+        items.update { list ->
+            list.map { item ->
+                val rewritten = FolderPathUtils.rewritePathPrefix(item.relativePath, oldPrefix, newPrefix)
+                if (rewritten != null) {
+                    count++
+                    item.copy(relativePath = rewritten)
+                } else {
+                    item
+                }
+            }
+        }
+        return count
+    }
     override suspend fun markMissing(mediaIds: List<Long>, isMissing: Boolean) = Unit
     override suspend fun updateLastPlayedPosition(mediaId: Long, positionMs: Long) = Unit
     override suspend fun updateRawDescription(mediaId: Long, rawDescription: String?) = Unit
     override suspend fun deleteMediaById(mediaId: Long) {
         items.update { list -> list.filterNot { it.id == mediaId } }
+    }
+    override suspend fun deleteMediaByFolderPrefix(relativePathPrefix: String): Int {
+        val before = items.value.size
+        items.update { list -> list.filterNot { FolderPathUtils.isSameOrDescendant(it.relativePath, relativePathPrefix) } }
+        return before - items.value.size
     }
     override suspend fun deleteMissingMedia(): Int = 0
     override suspend fun getMonitoredRootsSnapshot(): List<MonitoredRoot> = emptyList()
@@ -288,6 +388,29 @@ private class FakeLibraryStorageGateway(subfolders: List<String>) : StorageGatew
         folders += relativePath
         return AppResult.Success(relativePath)
     }
+    override suspend fun inspectSubfolder(treeUri: String, relativePath: String): AppResult<SubfolderInspection, DomainError> =
+        AppResult.Success(SubfolderInspection(relativePath, directFileCount = 1, totalFileCount = 1, directSubfolderCount = 0, totalSubfolderCount = 0))
+    override suspend fun renameSubfolder(treeUri: String, oldRelativePath: String, newFolderName: String): AppResult<String, DomainError> {
+        val parent = FolderPathUtils.parentPathOf(oldRelativePath)
+        val newPath = FolderPathUtils.joinPath(parent, newFolderName)
+        val updated = folders.map { FolderPathUtils.rewritePathPrefix(it, oldRelativePath, newPath) ?: it }
+        folders.clear()
+        folders.addAll(updated)
+        return AppResult.Success(newPath)
+    }
+    override suspend fun deleteSubfolder(treeUri: String, relativePath: String, moveContentsToParent: Boolean): AppResult<Unit, DomainError> {
+        val parent = FolderPathUtils.parentPathOf(relativePath)
+        val updated = folders.mapNotNull {
+            when {
+                !FolderPathUtils.isSameOrDescendant(it, relativePath) -> it
+                moveContentsToParent -> FolderPathUtils.rewritePathPrefix(it, relativePath, parent)?.takeIf { p -> p.isNotEmpty() }
+                else -> null
+            }
+        }
+        folders.clear()
+        folders.addAll(updated)
+        return AppResult.Success(Unit)
+    }
     override suspend fun listSupportedFiles(treeUri: String): AppResult<List<SafFileEntry>, DomainError> =
         AppResult.Success(emptyList())
     override suspend fun copyLocalFileToSaf(localFilePath: String, treeUri: String, relativePath: String, targetFileName: String, mimeType: String): AppResult<SafFileEntry, DomainError> = error("unused")
@@ -329,4 +452,36 @@ private class FakeLibraryPlaybackController : PlaybackController {
     override fun moveQueueItem(fromIndex: Int, toIndex: Int) = Unit
     override fun stopAndClear() = Unit
     override fun release() = Unit
+}
+
+private object IdleLibrarySliceScheduler : AlbumSliceScheduler {
+    override fun enqueue(params: EnqueueAlbumSliceParams, replaceExisting: Boolean) = Unit
+    override fun cancel(draftId: Long) = Unit
+    override fun observeWorkState(draftId: Long): Flow<AlbumSliceWorkState> = flowOf(AlbumSliceWorkState.Idle)
+}
+
+private class NoOpLibraryDraftRepository : SlicingDraftRepository {
+    override fun observeDrafts(): Flow<List<SlicingDraft>> = flowOf(emptyList())
+    override fun observeDraftById(draftId: Long): Flow<SlicingDraft?> = flowOf(null)
+    override suspend fun getDraftById(draftId: Long): SlicingDraft? = null
+    override suspend fun getDraftBySourceFile(sourceFilePath: String): SlicingDraft? = null
+    override suspend fun getAllDraftsSnapshot(): List<SlicingDraft> = emptyList()
+    override suspend fun updateTargetPathPrefix(oldPrefix: String, newPrefix: String): Int = 0
+    override suspend fun resetTargetPathForPrefix(oldPrefix: String, fallbackPath: String): Int = 0
+    override suspend fun upsertDraft(draft: SlicingDraft): Long = draft.id
+    override suspend fun deleteDraft(draftId: Long) = Unit
+}
+
+private class NoOpLibraryTaskRepository : DownloadTaskRepository {
+    override fun observeTasks(): Flow<List<DownloadTask>> = flowOf(emptyList())
+    override fun observeTaskById(taskId: String): Flow<DownloadTask?> = flowOf(null)
+    override suspend fun getTaskById(taskId: String): DownloadTask? = null
+    override suspend fun getAllTasksSnapshot(): List<DownloadTask> = emptyList()
+    override suspend fun updateTargetPathPrefix(oldPrefix: String, newPrefix: String): Int = 0
+    override suspend fun resetTargetPathForPrefix(oldPrefix: String, fallbackPath: String): Int = 0
+    override suspend fun upsertTask(task: DownloadTask) = Unit
+    override suspend fun updateProgress(taskId: String, status: DownloadStatus, progressPercent: Int, errorMessage: String?) = Unit
+    override suspend fun updateCompleted(taskId: String, rawTempFilePath: String?) = Unit
+    override suspend fun deleteTask(taskId: String) = Unit
+    override suspend fun clearCompletedTasks() = Unit
 }

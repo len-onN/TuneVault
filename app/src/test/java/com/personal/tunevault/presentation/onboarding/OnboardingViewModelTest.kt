@@ -6,6 +6,7 @@ import com.personal.tunevault.domain.model.LocalMediaMetadata
 import com.personal.tunevault.domain.model.MonitoredRoot
 import com.personal.tunevault.domain.model.ReconciliationReport
 import com.personal.tunevault.domain.model.SafFileEntry
+import com.personal.tunevault.domain.model.SubfolderInspection
 import com.personal.tunevault.domain.service.LibraryScannerGateway
 import com.personal.tunevault.domain.service.StorageGateway
 import com.personal.tunevault.domain.usecase.ReconcileLibraryUseCase
@@ -127,6 +128,15 @@ private class SimpleStorageGateway(private val fail: Boolean = false) : StorageG
 
     override suspend fun createSubfolder(treeUri: String, relativePath: String): AppResult<String, DomainError> =
         AppResult.Success(relativePath)
+
+    override suspend fun inspectSubfolder(treeUri: String, relativePath: String): AppResult<SubfolderInspection, DomainError> =
+        AppResult.Success(SubfolderInspection(relativePath, 0, 0, 0, 0))
+
+    override suspend fun renameSubfolder(treeUri: String, oldRelativePath: String, newFolderName: String): AppResult<String, DomainError> =
+        AppResult.Success(newFolderName)
+
+    override suspend fun deleteSubfolder(treeUri: String, relativePath: String, moveContentsToParent: Boolean): AppResult<Unit, DomainError> =
+        AppResult.Success(Unit)
 
     override suspend fun listSupportedFiles(treeUri: String): AppResult<List<SafFileEntry>, DomainError> =
         AppResult.Success(emptyList())

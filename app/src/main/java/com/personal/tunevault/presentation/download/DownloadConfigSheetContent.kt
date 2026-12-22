@@ -72,6 +72,8 @@ import com.personal.tunevault.core.designsystem.TuneVaultStatusBanner
 import com.personal.tunevault.domain.model.AudioFormat
 import com.personal.tunevault.domain.model.DownloadMode
 import com.personal.tunevault.domain.model.VideoQuality
+import com.personal.tunevault.presentation.common.FolderBrowserDialog
+import com.personal.tunevault.presentation.common.FolderSelectionField
 import com.personal.tunevault.presentation.common.RemoteThumbnailImage
 
 /**
@@ -93,6 +95,12 @@ fun DownloadConfigSheetContent(
     onTrimEndChanged: (String) -> Unit,
     onFolderSelected: (String) -> Unit,
     onCreateSubfolder: (String) -> Unit,
+    onApplySuggestedFolder: (String) -> Unit = onCreateSubfolder,
+    onRenameFolder: (oldRelativePath: String, newFolderName: String) -> Unit = { _, _ -> },
+    onRequestDeleteFolder: (relativePath: String) -> Unit = {},
+    onConfirmDeleteFolder: (relativePath: String, moveContentsToParent: Boolean) -> Unit = { _, _ -> },
+    onDismissDeleteFolderPrompt: () -> Unit = {},
+    onClearFolderError: () -> Unit = {},
     onPlaylistSelected: (Long?) -> Unit,
     onCreatePlaylist: (String) -> Unit,
     onRetryInspection: () -> Unit,
@@ -104,9 +112,8 @@ fun DownloadConfigSheetContent(
     onDismiss: (() -> Unit)? = null,
     scrollable: Boolean = true
 ) {
-    var showNewFolderDialog by remember { mutableStateOf(false) }
+    var showFolderBrowser by remember { mutableStateOf(false) }
     var showNewPlaylistDialog by remember { mutableStateOf(false) }
-    var folderExpanded by remember { mutableStateOf(false) }
     var playlistExpanded by remember { mutableStateOf(false) }
 
     val columnModifier = modifier
@@ -381,85 +388,17 @@ fun DownloadConfigSheetContent(
             }
         }
 
-        // Destination Folder Picker + "+ Nova Subpasta"
+        // Hierarchical Destination Folder Picker + "Sugerir: Artista / Álbum" (RN-A03, RN-D02)
         Column(verticalArrangement = Arrangement.spacedBy(TuneVaultSpacing.ExtraSmall)) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(TuneVaultSpacing.Small)
-            ) {
-                ExposedDropdownMenuBox(
-                    expanded = folderExpanded,
-                    onExpandedChange = { folderExpanded = it },
-                    modifier = Modifier.weight(1f)
-                ) {
-                    val folderLabel = if (state.selectedRelativePath.isEmpty()) {
-                        "Pasta Geral (raiz)"
-                    } else {
-                        state.selectedRelativePath
-                    }
-                    OutlinedTextField(
-                        value = folderLabel,
-                        onValueChange = {},
-                        readOnly = true,
-                        singleLine = true,
-                        label = { Text("Pasta de destino") },
-                        leadingIcon = {
-                            Icon(
-                                imageVector = Icons.Outlined.Folder,
-                                contentDescription = null,
-                                modifier = Modifier.size(18.dp)
-                            )
-                        },
-                        trailingIcon = {
-                            ExposedDropdownMenuDefaults.TrailingIcon(expanded = folderExpanded)
-                        },
-                        modifier = Modifier
-                            .menuAnchor(ExposedDropdownMenuAnchorType.PrimaryNotEditable)
-                            .fillMaxWidth()
-                    )
-                    ExposedDropdownMenu(
-                        expanded = folderExpanded,
-                        onDismissRequest = { folderExpanded = false }
-                    ) {
-                        DropdownMenuItem(
-                            text = { Text("Pasta Geral (raiz)") },
-                            leadingIcon = {
-                                Icon(Icons.Outlined.Folder, contentDescription = null)
-                            },
-                            onClick = {
-                                onFolderSelected("")
-                                folderExpanded = false
-                            }
-                        )
-                        state.availableFolders.forEach { folder ->
-                            DropdownMenuItem(
-                                text = { Text(folder, maxLines = 1, overflow = TextOverflow.Ellipsis) },
-                                leadingIcon = {
-                                    Icon(Icons.Outlined.Folder, contentDescription = null)
-                                },
-                                onClick = {
-                                    onFolderSelected(folder)
-                                    folderExpanded = false
-                                }
-                            )
-                        }
-                    }
-                }
-
-                FilledTonalIconButton(
-                    onClick = { showNewFolderDialog = true },
-                    enabled = !state.isCreatingFolder && !state.needsStorageSetup,
-                    modifier = Modifier
-                        .padding(top = 6.dp)
-                        .size(48.dp)
-                ) {
-                    Icon(
-                        imageVector = Icons.Outlined.CreateNewFolder,
-                        contentDescription = "Nova subpasta"
-                    )
-                }
-            }
+            FolderSelectionField(
+                selectedRelativePath = state.selectedRelativePath,
+                label = "Pasta de destino",
+                enabled = !state.folderManagement.isBusy,
+                suggestedPath = if (!state.needsStorageSetup) state.suggestedFolderPath else null,
+                isApplyingSuggestion = state.isCreatingFolder,
+                onOpenBrowser = { showFolderBrowser = true },
+                onApplySuggestedPath = onApplySuggestedFolder
+            )
             if (!state.folderError.isNullOrBlank()) {
                 Text(
                     text = state.folderError,
@@ -614,17 +553,28 @@ fun DownloadConfigSheetContent(
         Spacer(modifier = Modifier.height(TuneVaultSpacing.ExtraSmall))
     }
 
-    if (showNewFolderDialog) {
-        CreateNameDialog(
-            title = "Nova subpasta",
-            label = "Nome ou caminho (ex: Rock/Anos 90)",
-            placeholder = "Ex: Podcasts",
-            confirmText = "Criar",
-            onConfirm = { name ->
-                onCreateSubfolder(name)
-                showNewFolderDialog = false
+    if (showFolderBrowser) {
+        FolderBrowserDialog(
+            initialSelectedPath = state.selectedRelativePath,
+            availableFolders = state.availableFolders,
+            managementState = state.folderManagement,
+            suggestedPath = if (!state.needsStorageSetup) state.suggestedFolderPath else null,
+            canManageFolders = !state.needsStorageSetup,
+            onCreateSubfolder = onCreateSubfolder,
+            onRenameFolder = onRenameFolder,
+            onRequestDeleteFolder = onRequestDeleteFolder,
+            onConfirmDeleteFolder = onConfirmDeleteFolder,
+            onDismissDeleteFolderPrompt = onDismissDeleteFolderPrompt,
+            onClearError = onClearFolderError,
+            onApplySuggestedPath = onApplySuggestedFolder,
+            onConfirmSelection = { path ->
+                onFolderSelected(path)
+                showFolderBrowser = false
             },
-            onDismiss = { showNewFolderDialog = false }
+            onDismiss = {
+                onClearFolderError()
+                showFolderBrowser = false
+            }
         )
     }
 

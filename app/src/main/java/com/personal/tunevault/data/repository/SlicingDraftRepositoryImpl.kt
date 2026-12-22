@@ -4,6 +4,8 @@ import androidx.room.withTransaction
 import com.personal.tunevault.data.local.db.TuneVaultDatabase
 import com.personal.tunevault.data.local.db.dao.SlicingDraftDao
 import com.personal.tunevault.data.local.db.mapper.SliceSegmentsSerializer
+import com.personal.tunevault.data.local.db.mapper.escapeSqlLike
+import com.personal.tunevault.data.local.db.mapper.normalizeRelativePath
 import com.personal.tunevault.data.local.db.mapper.toDomain
 import com.personal.tunevault.data.local.db.mapper.toEntity
 import com.personal.tunevault.domain.model.SlicingDraft
@@ -35,6 +37,30 @@ class SlicingDraftRepositoryImpl @Inject constructor(
 
     override suspend fun getDraftBySourceFile(sourceFilePath: String): SlicingDraft? =
         slicingDraftDao.getDraftBySourceFile(sourceFilePath)?.toDomain(serializer)
+
+    override suspend fun getAllDraftsSnapshot(): List<SlicingDraft> =
+        slicingDraftDao.getAllDrafts().map { entity -> entity.toDomain(serializer) }
+
+    override suspend fun updateTargetPathPrefix(oldPrefix: String, newPrefix: String): Int {
+        val normalizedOld = normalizeRelativePath(oldPrefix)
+        if (normalizedOld.isEmpty()) return 0
+        val normalizedNew = normalizeRelativePath(newPrefix)
+        return slicingDraftDao.updateTargetPathPrefix(
+            oldPrefix = normalizedOld,
+            escapedOldPrefix = escapeSqlLike(normalizedOld),
+            newPrefix = normalizedNew
+        )
+    }
+
+    override suspend fun resetTargetPathForPrefix(oldPrefix: String, fallbackPath: String): Int {
+        val normalizedOld = normalizeRelativePath(oldPrefix)
+        if (normalizedOld.isEmpty()) return 0
+        return slicingDraftDao.resetTargetPathForPrefix(
+            oldPrefix = normalizedOld,
+            escapedOldPrefix = escapeSqlLike(normalizedOld),
+            fallbackPath = normalizeRelativePath(fallbackPath)
+        )
+    }
 
     override suspend fun upsertDraft(draft: SlicingDraft): Long =
         database.withTransaction {

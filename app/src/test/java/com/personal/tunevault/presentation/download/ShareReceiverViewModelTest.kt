@@ -1,16 +1,28 @@
 package com.personal.tunevault.presentation.download
 
 import app.cash.turbine.test
+import com.personal.tunevault.core.common.AppResult
+import com.personal.tunevault.core.common.DomainError
 import com.personal.tunevault.domain.model.DownloadMode
+import com.personal.tunevault.domain.model.ReconciliationReport
 import com.personal.tunevault.domain.model.UserPreferences
 import com.personal.tunevault.domain.model.VideoQuality
+import com.personal.tunevault.domain.service.AlbumSliceScheduler
+import com.personal.tunevault.domain.service.AlbumSliceWorkState
+import com.personal.tunevault.domain.service.EnqueueAlbumSliceParams
+import com.personal.tunevault.domain.service.LibraryScannerGateway
+import com.personal.tunevault.domain.usecase.ReconcileLibraryUseCase
 import com.personal.tunevault.domain.usecase.download.EnqueueDownloadUseCase
 import com.personal.tunevault.domain.usecase.download.InMemoryDownloadTaskRepository
 import com.personal.tunevault.domain.usecase.download.InspectYoutubeUrlUseCase
 import com.personal.tunevault.domain.usecase.download.RecordingDownloadScheduler
+import com.personal.tunevault.domain.usecase.storage.DeleteFolderUseCase
 import com.personal.tunevault.domain.usecase.storage.InMemoryPreferencesRepository
+import com.personal.tunevault.domain.usecase.storage.RenameFolderUseCase
 import com.personal.tunevault.testing.MainDispatcherRule
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
@@ -37,14 +49,25 @@ class ShareReceiverViewModelTest {
         )
         val taskRepo = InMemoryDownloadTaskRepository()
         val scheduler = RecordingDownloadScheduler()
+        val storage = FakeDownloadStorageGateway()
+        val mediaRepo = FakeDownloadMediaRepository()
+        val drafts = FakeSlicingDraftRepository()
+        val idleSliceScheduler = IdleAlbumSliceScheduler
+        val reconcile = ReconcileLibraryUseCase(NoOpScanner)
 
         val viewModel = ShareReceiverViewModel(
             inspectYoutubeUrlUseCase = InspectYoutubeUrlUseCase(FakeDownloadExtractorGateway()),
             enqueueDownloadUseCase = EnqueueDownloadUseCase(taskRepo, scheduler, idGenerator = { "ff-1" }),
-            storageGateway = FakeDownloadStorageGateway(),
-            mediaRepository = FakeDownloadMediaRepository(),
+            storageGateway = storage,
+            mediaRepository = mediaRepo,
             playlistRepository = FakePlaylistRepository(),
-            preferencesRepository = prefsRepo
+            preferencesRepository = prefsRepo,
+            renameFolderUseCase = RenameFolderUseCase(
+                prefsRepo, storage, mediaRepo, drafts, taskRepo, idleSliceScheduler, reconcile
+            ),
+            deleteFolderUseCase = DeleteFolderUseCase(
+                prefsRepo, storage, mediaRepo, drafts, taskRepo, idleSliceScheduler, reconcile
+            )
         )
         advanceUntilIdle()
 
@@ -77,16 +100,30 @@ class ShareReceiverViewModelTest {
 
     @Test
     fun `rejects non-youtube shared payload gracefully`() = runTest {
+        val taskRepo = InMemoryDownloadTaskRepository()
+        val storage = FakeDownloadStorageGateway()
+        val mediaRepo = FakeDownloadMediaRepository()
+        val prefsRepo = InMemoryPreferencesRepository()
+        val drafts = FakeSlicingDraftRepository()
+        val idleSliceScheduler = IdleAlbumSliceScheduler
+        val reconcile = ReconcileLibraryUseCase(NoOpScanner)
+
         val viewModel = ShareReceiverViewModel(
             inspectYoutubeUrlUseCase = InspectYoutubeUrlUseCase(FakeDownloadExtractorGateway()),
             enqueueDownloadUseCase = EnqueueDownloadUseCase(
-                InMemoryDownloadTaskRepository(),
+                taskRepo,
                 RecordingDownloadScheduler()
             ),
-            storageGateway = FakeDownloadStorageGateway(),
-            mediaRepository = FakeDownloadMediaRepository(),
+            storageGateway = storage,
+            mediaRepository = mediaRepo,
             playlistRepository = FakePlaylistRepository(),
-            preferencesRepository = InMemoryPreferencesRepository()
+            preferencesRepository = prefsRepo,
+            renameFolderUseCase = RenameFolderUseCase(
+                prefsRepo, storage, mediaRepo, drafts, taskRepo, idleSliceScheduler, reconcile
+            ),
+            deleteFolderUseCase = DeleteFolderUseCase(
+                prefsRepo, storage, mediaRepo, drafts, taskRepo, idleSliceScheduler, reconcile
+            )
         )
         advanceUntilIdle()
 
@@ -96,4 +133,15 @@ class ShareReceiverViewModelTest {
         assertNotNull(viewModel.uiState.value.invalidUrlMessage)
         assertEquals("", viewModel.uiState.value.configState.canonicalUrl)
     }
+}
+
+private object IdleAlbumSliceScheduler : AlbumSliceScheduler {
+    override fun enqueue(params: EnqueueAlbumSliceParams, replaceExisting: Boolean) = Unit
+    override fun cancel(draftId: Long) = Unit
+    override fun observeWorkState(draftId: Long): Flow<AlbumSliceWorkState> = flowOf(AlbumSliceWorkState.Idle)
+}
+
+private object NoOpScanner : LibraryScannerGateway {
+    override suspend fun scanAndReconcile(): AppResult<ReconciliationReport, DomainError> =
+        AppResult.Success(ReconciliationReport(0, 0, 0, 0, 0))
 }

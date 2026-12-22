@@ -500,9 +500,11 @@ private class InMemoryPlaybackMediaRepository(
     override suspend fun upsertMedia(item: MediaItem): Long = item.id
     override suspend fun upsertAllMedia(items: List<MediaItem>): List<Long> = emptyList()
     override suspend fun updateMediaLocation(mediaId: Long, documentUri: String, relativePath: String, fileName: String, isMissing: Boolean) = Unit
+    override suspend fun updateRelativePathPrefix(oldPrefix: String, newPrefix: String): Int = 0
     override suspend fun markMissing(mediaIds: List<Long>, isMissing: Boolean) = Unit
     override suspend fun updateRawDescription(mediaId: Long, rawDescription: String?) = Unit
     override suspend fun deleteMediaById(mediaId: Long) = Unit
+    override suspend fun deleteMediaByFolderPrefix(relativePathPrefix: String): Int = 0
     override suspend fun deleteMissingMedia(): Int = 0
     override suspend fun getMonitoredRootsSnapshot(): List<MonitoredRoot> = emptyList()
     override suspend fun upsertMonitoredRoot(root: MonitoredRoot): Long = 0L

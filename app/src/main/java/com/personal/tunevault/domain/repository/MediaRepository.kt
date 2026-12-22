@@ -49,6 +49,8 @@ interface MediaRepository {
         isMissing: Boolean = false
     )
 
+    suspend fun updateRelativePathPrefix(oldPrefix: String, newPrefix: String): Int
+
     suspend fun markMissing(mediaIds: List<Long>, isMissing: Boolean = true)
 
     suspend fun updateLastPlayedPosition(mediaId: Long, positionMs: Long)
@@ -56,6 +58,8 @@ interface MediaRepository {
     suspend fun updateRawDescription(mediaId: Long, rawDescription: String?)
 
     suspend fun deleteMediaById(mediaId: Long)
+
+    suspend fun deleteMediaByFolderPrefix(relativePathPrefix: String): Int
 
     suspend fun deleteMissingMedia(): Int
 

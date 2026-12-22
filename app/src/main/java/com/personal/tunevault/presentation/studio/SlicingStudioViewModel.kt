@@ -28,11 +28,15 @@ import com.personal.tunevault.domain.service.StorageGateway
 import com.personal.tunevault.domain.usecase.slice.DetectAudioSilencesUseCase
 import com.personal.tunevault.domain.usecase.slice.SaveTimelineAsChaptersSpec
 import com.personal.tunevault.domain.usecase.slice.SaveTimelineAsChaptersUseCase
+import com.personal.tunevault.domain.usecase.storage.DeleteFolderUseCase
+import com.personal.tunevault.domain.usecase.storage.RenameFolderUseCase
 import com.personal.tunevault.domain.usecase.tracklist.DiscoverTracklistsUseCase
+import com.personal.tunevault.domain.util.FolderPathUtils
 import com.personal.tunevault.domain.util.TimestampParser
 import com.personal.tunevault.domain.util.YoutubeUrlSanitizer
 import com.personal.tunevault.playback.controller.PreviewMode
 import com.personal.tunevault.playback.controller.PreviewTransitionController
+import com.personal.tunevault.presentation.common.FolderDeletePromptState
 import dagger.hilt.android.lifecycle.HiltViewModel
 import javax.inject.Inject
 import kotlinx.coroutines.Job
@@ -59,7 +63,9 @@ class SlicingStudioViewModel @Inject constructor(
     private val saveTimelineAsChaptersUseCase: SaveTimelineAsChaptersUseCase,
     private val albumSliceScheduler: AlbumSliceScheduler,
     private val previewController: PreviewTransitionController,
-    private val playbackController: PlaybackController
+    private val playbackController: PlaybackController,
+    private val renameFolderUseCase: RenameFolderUseCase,
+    private val deleteFolderUseCase: DeleteFolderUseCase
 ) : ViewModel() {
 
     private val _uiState = MutableStateFlow(SlicingStudioUiState())
@@ -74,6 +80,7 @@ class SlicingStudioViewModel @Inject constructor(
     private var observedSliceSawRunning = false
     private var sliceEnqueuedInCurrentEditor = false
     private var lastLoadedRootUri: String? = null
+    private var safSubfolders: List<String> = emptyList()
     private var customFolders = emptySet<String>()
 
     init {
@@ -86,10 +93,7 @@ class SlicingStudioViewModel @Inject constructor(
         mediaRepository.observeAllMedia(mediaTypeFilter = null, includeMissing = false)
             .onEach { items ->
                 _uiState.update { state ->
-                    val mergedFolders = buildFolderList(
-                        dbFolders = items.map { it.relativePath },
-                        existing = state.availableFolders
-                    )
+                    val mergedFolders = buildFolderList(dbFolders = items.map { it.relativePath })
                     state.copy(
                         libraryMedia = items,
                         availableFolders = mergedFolders
@@ -1155,29 +1159,53 @@ class SlicingStudioViewModel @Inject constructor(
     fun onCreateSubfolderForExport(rawPath: String) {
         val treeUri = _uiState.value.primaryRootUri
         if (treeUri.isNullOrBlank()) {
-            _uiState.update { it.copy(errorMessage = "Configure uma pasta raiz SAF nos Ajustes.") }
+            val msg = "Configure uma pasta raiz SAF nos Ajustes."
+            _uiState.update {
+                it.copy(
+                    errorMessage = msg,
+                    folderManagement = it.folderManagement.copy(errorMessage = msg)
+                )
+            }
             return
         }
-        val clean = rawPath.trim().trim('/')
-        if (clean.isEmpty()) return
+        val clean = FolderPathUtils.normalizeRelativePath(rawPath)
+        if (clean.isEmpty()) {
+            _uiState.update {
+                it.copy(
+                    folderManagement = it.folderManagement.copy(
+                        errorMessage = "Informe um nome válido para a subpasta."
+                    )
+                )
+            }
+            return
+        }
 
         viewModelScope.launch {
             _uiState.update {
-                it.copy(exportDialog = it.exportDialog.copy(isCreatingSubfolder = true))
+                it.copy(
+                    exportDialog = it.exportDialog.copy(isCreatingSubfolder = true),
+                    folderManagement = it.folderManagement.copy(
+                        isCreatingFolder = true,
+                        errorMessage = null
+                    )
+                )
             }
             when (val result = storageGateway.createSubfolder(treeUri, clean)) {
                 is AppResult.Success -> {
-                    val created = result.data.trim().trim('/').ifEmpty { clean }
+                    val created = FolderPathUtils.normalizeRelativePath(result.data).ifEmpty { clean }
                     customFolders = customFolders + created
                     _uiState.update { state ->
                         state.copy(
                             availableFolders = buildFolderList(
-                                dbFolders = state.libraryMedia.map { it.relativePath },
-                                existing = state.availableFolders
+                                dbFolders = state.libraryMedia.map { it.relativePath }
                             ),
                             exportDialog = state.exportDialog.copy(
                                 isCreatingSubfolder = false,
                                 targetRelativePath = created
+                            ),
+                            folderManagement = state.folderManagement.copy(
+                                isCreatingFolder = false,
+                                errorMessage = null
                             ),
                             snackbarMessage = "Subpasta \"$created\" criada."
                         )
@@ -1187,11 +1215,259 @@ class SlicingStudioViewModel @Inject constructor(
                     _uiState.update {
                         it.copy(
                             exportDialog = it.exportDialog.copy(isCreatingSubfolder = false),
+                            folderManagement = it.folderManagement.copy(
+                                isCreatingFolder = false,
+                                errorMessage = result.error.message
+                            ),
                             errorMessage = result.error.message
                         )
                     }
                 }
             }
+        }
+    }
+
+    fun onApplySuggestedExportFolder(suggestedPath: String) {
+        val normalized = FolderPathUtils.normalizeRelativePath(suggestedPath)
+        if (normalized.isEmpty()) return
+        val existing = _uiState.value.availableFolders.firstOrNull {
+            it.equals(normalized, ignoreCase = true)
+        }
+        if (existing != null) {
+            onUpdateExportOptions(targetRelativePath = existing)
+        } else {
+            onCreateSubfolderForExport(normalized)
+        }
+    }
+
+    fun onRenameFolder(oldRelativePath: String, newFolderName: String) {
+        val oldPath = FolderPathUtils.normalizeRelativePath(oldRelativePath)
+        if (oldPath.isEmpty()) return
+
+        viewModelScope.launch {
+            _uiState.update {
+                it.copy(
+                    folderManagement = it.folderManagement.copy(
+                        isRenamingFolder = true,
+                        errorMessage = null
+                    )
+                )
+            }
+            when (val result = renameFolderUseCase(oldPath, newFolderName)) {
+                is AppResult.Success -> {
+                    val newPath = result.data.newRelativePath
+                    customFolders = customFolders.map { folder ->
+                        FolderPathUtils.rewritePathPrefix(folder, oldPath, newPath) ?: folder
+                    }.filter { it.isNotEmpty() }.toSet()
+                    safSubfolders = safSubfolders.map { folder ->
+                        FolderPathUtils.rewritePathPrefix(folder, oldPath, newPath) ?: folder
+                    }.filter { it.isNotEmpty() }.distinct()
+                    _uiState.value.primaryRootUri?.takeIf { it.isNotBlank() }?.let(::refreshSafSubfolders)
+
+                    _uiState.update { state ->
+                        val updatedExportPath = FolderPathUtils.rewritePathPrefix(
+                            state.exportDialog.targetRelativePath,
+                            oldPath,
+                            newPath
+                        ) ?: state.exportDialog.targetRelativePath
+                        val updatedDraft = state.activeDraft?.let { draft ->
+                            val rewritten = FolderPathUtils.rewritePathPrefix(
+                                draft.targetRelativePath,
+                                oldPath,
+                                newPath
+                            )
+                            if (rewritten != null) draft.copy(targetRelativePath = rewritten) else draft
+                        }
+                        state.copy(
+                            activeDraft = updatedDraft,
+                            availableFolders = buildFolderList(
+                                dbFolders = state.libraryMedia.map { it.relativePath }.map { p ->
+                                    FolderPathUtils.rewritePathPrefix(p, oldPath, newPath) ?: p
+                                }
+                            ),
+                            exportDialog = state.exportDialog.copy(targetRelativePath = updatedExportPath),
+                            folderManagement = state.folderManagement.copy(
+                                isRenamingFolder = false,
+                                errorMessage = null
+                            ),
+                            snackbarMessage = "Pasta renomeada para \"$newPath\"."
+                        )
+                    }
+                }
+                is AppResult.Failure -> {
+                    _uiState.update {
+                        it.copy(
+                            folderManagement = it.folderManagement.copy(
+                                isRenamingFolder = false,
+                                errorMessage = result.error.message
+                            ),
+                            errorMessage = result.error.message
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    fun onRequestDeleteFolder(relativePath: String) {
+        val targetPath = FolderPathUtils.normalizeRelativePath(relativePath)
+        if (targetPath.isEmpty()) return
+
+        viewModelScope.launch {
+            _uiState.update {
+                it.copy(
+                    folderManagement = it.folderManagement.copy(
+                        deletePrompt = FolderDeletePromptState.Inspecting(targetPath),
+                        errorMessage = null
+                    )
+                )
+            }
+            when (val result = deleteFolderUseCase.inspect(targetPath)) {
+                is AppResult.Success -> {
+                    _uiState.update {
+                        it.copy(
+                            folderManagement = it.folderManagement.copy(
+                                deletePrompt = FolderDeletePromptState.Ready(result.data)
+                            )
+                        )
+                    }
+                }
+                is AppResult.Failure -> {
+                    _uiState.update {
+                        it.copy(
+                            folderManagement = it.folderManagement.copy(
+                                deletePrompt = FolderDeletePromptState.Idle,
+                                errorMessage = result.error.message
+                            ),
+                            errorMessage = result.error.message
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    fun onDismissDeleteFolderPrompt() {
+        _uiState.update {
+            it.copy(
+                folderManagement = it.folderManagement.copy(
+                    deletePrompt = FolderDeletePromptState.Idle
+                )
+            )
+        }
+    }
+
+    fun onConfirmDeleteFolder(relativePath: String, moveContentsToParent: Boolean) {
+        val targetPath = FolderPathUtils.normalizeRelativePath(relativePath)
+        if (targetPath.isEmpty()) return
+
+        viewModelScope.launch {
+            _uiState.update { state ->
+                val ready = state.folderManagement.deletePrompt as? FolderDeletePromptState.Ready
+                state.copy(
+                    folderManagement = state.folderManagement.copy(
+                        isDeletingFolder = true,
+                        deletePrompt = ready?.copy(isDeleting = true) ?: state.folderManagement.deletePrompt,
+                        errorMessage = null
+                    )
+                )
+            }
+            when (val result = deleteFolderUseCase(targetPath, moveContentsToParent)) {
+                is AppResult.Success -> {
+                    val parentPath = FolderPathUtils.parentPathOf(targetPath)
+                    customFolders = customFolders.mapNotNull { folder ->
+                        when {
+                            !FolderPathUtils.isSameOrDescendant(folder, targetPath) -> folder
+                            moveContentsToParent -> FolderPathUtils.rewritePathPrefix(folder, targetPath, parentPath)
+                                ?.takeIf { it.isNotEmpty() }
+                            else -> null
+                        }
+                    }.toSet()
+                    safSubfolders = safSubfolders.mapNotNull { folder ->
+                        when {
+                            !FolderPathUtils.isSameOrDescendant(folder, targetPath) -> folder
+                            moveContentsToParent -> FolderPathUtils.rewritePathPrefix(folder, targetPath, parentPath)
+                                ?.takeIf { it.isNotEmpty() }
+                            else -> null
+                        }
+                    }.distinct()
+                    _uiState.value.primaryRootUri?.takeIf { it.isNotBlank() }?.let(::refreshSafSubfolders)
+
+                    _uiState.update { state ->
+                        val updatedExportPath = if (
+                            FolderPathUtils.isSameOrDescendant(state.exportDialog.targetRelativePath, targetPath)
+                        ) {
+                            if (moveContentsToParent) {
+                                FolderPathUtils.rewritePathPrefix(
+                                    state.exportDialog.targetRelativePath,
+                                    targetPath,
+                                    parentPath
+                                ) ?: parentPath
+                            } else {
+                                parentPath
+                            }
+                        } else {
+                            state.exportDialog.targetRelativePath
+                        }
+                        val updatedDraft = state.activeDraft?.let { draft ->
+                            if (FolderPathUtils.isSameOrDescendant(draft.targetRelativePath, targetPath)) {
+                                val nextPath = if (moveContentsToParent) {
+                                    FolderPathUtils.rewritePathPrefix(
+                                        draft.targetRelativePath,
+                                        targetPath,
+                                        parentPath
+                                    ) ?: parentPath
+                                } else {
+                                    parentPath
+                                }
+                                draft.copy(targetRelativePath = nextPath)
+                            } else {
+                                draft
+                            }
+                        }
+                        val remainingDbFolders = state.libraryMedia.mapNotNull { item ->
+                            when {
+                                !FolderPathUtils.isSameOrDescendant(item.relativePath, targetPath) -> item.relativePath
+                                moveContentsToParent -> FolderPathUtils.rewritePathPrefix(item.relativePath, targetPath, parentPath)
+                                else -> null
+                            }
+                        }
+                        state.copy(
+                            activeDraft = updatedDraft,
+                            availableFolders = buildFolderList(dbFolders = remainingDbFolders),
+                            exportDialog = state.exportDialog.copy(targetRelativePath = updatedExportPath),
+                            folderManagement = state.folderManagement.copy(
+                                isDeletingFolder = false,
+                                deletePrompt = FolderDeletePromptState.Idle,
+                                errorMessage = null
+                            ),
+                            snackbarMessage = if (moveContentsToParent) {
+                                "Pasta excluída e conteúdo movido para a pasta pai."
+                            } else {
+                                "Pasta excluída."
+                            }
+                        )
+                    }
+                }
+                is AppResult.Failure -> {
+                    _uiState.update {
+                        it.copy(
+                            folderManagement = it.folderManagement.copy(
+                                isDeletingFolder = false,
+                                deletePrompt = FolderDeletePromptState.Idle,
+                                errorMessage = result.error.message
+                            ),
+                            errorMessage = result.error.message
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    fun onClearFolderError() {
+        _uiState.update {
+            it.copy(folderManagement = it.folderManagement.copy(errorMessage = null))
         }
     }
 
@@ -1541,12 +1817,14 @@ class SlicingStudioViewModel @Inject constructor(
         viewModelScope.launch {
             when (val result = storageGateway.listSubfolders(treeUri)) {
                 is AppResult.Success -> {
-                    customFolders = customFolders + result.data.map { it.trim().trim('/') }.filter { it.isNotEmpty() }
+                    safSubfolders = result.data
+                        .map(FolderPathUtils::normalizeRelativePath)
+                        .filter { it.isNotEmpty() }
+                        .distinct()
                     _uiState.update { state ->
                         state.copy(
                             availableFolders = buildFolderList(
-                                dbFolders = state.libraryMedia.map { it.relativePath },
-                                existing = state.availableFolders
+                                dbFolders = state.libraryMedia.map { it.relativePath }
                             )
                         )
                     }
@@ -1557,13 +1835,12 @@ class SlicingStudioViewModel @Inject constructor(
     }
 
     private fun buildFolderList(
-        dbFolders: List<String>,
-        existing: List<String>
+        dbFolders: List<String>
     ): List<String> {
         val cleaned = linkedSetOf<String>()
         cleaned += ""
-        (dbFolders + existing + customFolders)
-            .map { it.trim().trim('/') }
+        (dbFolders + safSubfolders + customFolders)
+            .map(FolderPathUtils::normalizeRelativePath)
             .filter { it.isNotEmpty() }
             .sortedWith(String.CASE_INSENSITIVE_ORDER)
             .forEach(cleaned::add)

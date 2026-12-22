@@ -2,12 +2,17 @@ package com.personal.tunevault.core.di
 
 import com.personal.tunevault.data.local.saf.LibraryAutoHealScanner
 import com.personal.tunevault.data.local.saf.SafStorageManager
+import com.personal.tunevault.domain.repository.DownloadTaskRepository
 import com.personal.tunevault.domain.repository.MediaRepository
 import com.personal.tunevault.domain.repository.PreferencesRepository
+import com.personal.tunevault.domain.repository.SlicingDraftRepository
+import com.personal.tunevault.domain.service.AlbumSliceScheduler
 import com.personal.tunevault.domain.service.LibraryScannerGateway
 import com.personal.tunevault.domain.service.StorageGateway
 import com.personal.tunevault.domain.usecase.ReconcileLibraryUseCase
 import com.personal.tunevault.domain.usecase.storage.ConfigureMonitoredRootUseCase
+import com.personal.tunevault.domain.usecase.storage.DeleteFolderUseCase
+import com.personal.tunevault.domain.usecase.storage.RenameFolderUseCase
 import dagger.Binds
 import dagger.Module
 import dagger.Provides
@@ -46,5 +51,43 @@ object StorageUseCasesModule {
         storageGateway = storageGateway,
         mediaRepository = mediaRepository,
         preferencesRepository = preferencesRepository
+    )
+
+    @Provides
+    fun provideRenameFolderUseCase(
+        preferencesRepository: PreferencesRepository,
+        storageGateway: StorageGateway,
+        mediaRepository: MediaRepository,
+        slicingDraftRepository: SlicingDraftRepository,
+        downloadTaskRepository: DownloadTaskRepository,
+        albumSliceScheduler: AlbumSliceScheduler,
+        reconcileLibraryUseCase: ReconcileLibraryUseCase
+    ): RenameFolderUseCase = RenameFolderUseCase(
+        preferencesRepository = preferencesRepository,
+        storageGateway = storageGateway,
+        mediaRepository = mediaRepository,
+        slicingDraftRepository = slicingDraftRepository,
+        downloadTaskRepository = downloadTaskRepository,
+        albumSliceScheduler = albumSliceScheduler,
+        reconcileLibraryUseCase = reconcileLibraryUseCase
+    )
+
+    @Provides
+    fun provideDeleteFolderUseCase(
+        preferencesRepository: PreferencesRepository,
+        storageGateway: StorageGateway,
+        mediaRepository: MediaRepository,
+        slicingDraftRepository: SlicingDraftRepository,
+        downloadTaskRepository: DownloadTaskRepository,
+        albumSliceScheduler: AlbumSliceScheduler,
+        reconcileLibraryUseCase: ReconcileLibraryUseCase
+    ): DeleteFolderUseCase = DeleteFolderUseCase(
+        preferencesRepository = preferencesRepository,
+        storageGateway = storageGateway,
+        mediaRepository = mediaRepository,
+        slicingDraftRepository = slicingDraftRepository,
+        downloadTaskRepository = downloadTaskRepository,
+        albumSliceScheduler = albumSliceScheduler,
+        reconcileLibraryUseCase = reconcileLibraryUseCase
     )
 }

@@ -4,6 +4,8 @@ import com.personal.tunevault.core.common.AppResult
 import com.personal.tunevault.core.common.DispatcherProvider
 import com.personal.tunevault.core.common.DomainError
 import com.personal.tunevault.domain.model.AlbumReleaseSummary
+import com.personal.tunevault.domain.model.DownloadStatus
+import com.personal.tunevault.domain.model.DownloadTask
 import com.personal.tunevault.domain.model.LocalMediaMetadata
 import com.personal.tunevault.domain.model.MediaChapter
 import com.personal.tunevault.domain.model.MediaItem
@@ -13,6 +15,7 @@ import com.personal.tunevault.domain.model.PlayScope
 import com.personal.tunevault.domain.model.PlaybackState
 import com.personal.tunevault.domain.model.Playlist
 import com.personal.tunevault.domain.model.PlaylistWithItems
+import com.personal.tunevault.domain.model.ReconciliationReport
 import com.personal.tunevault.domain.model.RepeatMode
 import com.personal.tunevault.domain.model.SafFileEntry
 import com.personal.tunevault.domain.model.SegmentSource
@@ -21,11 +24,13 @@ import com.personal.tunevault.domain.model.SliceProgress
 import com.personal.tunevault.domain.model.SliceRequest
 import com.personal.tunevault.domain.model.SliceSegment
 import com.personal.tunevault.domain.model.SlicingDraft
+import com.personal.tunevault.domain.model.SubfolderInspection
 import com.personal.tunevault.domain.model.TimeSegment
 import com.personal.tunevault.domain.model.TracklistCandidate
 import com.personal.tunevault.domain.model.TracklistQuery
 import com.personal.tunevault.domain.model.UserPreferences
 import com.personal.tunevault.domain.repository.ChapterRepository
+import com.personal.tunevault.domain.repository.DownloadTaskRepository
 import com.personal.tunevault.domain.repository.MediaRepository
 import com.personal.tunevault.domain.repository.PlaylistRepository
 import com.personal.tunevault.domain.repository.SlicingDraftRepository
@@ -33,14 +38,19 @@ import com.personal.tunevault.domain.service.AlbumSliceScheduler
 import com.personal.tunevault.domain.service.AlbumSliceWorkState
 import com.personal.tunevault.domain.service.AudioSlicerGateway
 import com.personal.tunevault.domain.service.EnqueueAlbumSliceParams
+import com.personal.tunevault.domain.service.LibraryScannerGateway
 import com.personal.tunevault.domain.service.PlaybackController
 import com.personal.tunevault.domain.service.ReleaseCatalogGateway
 import com.personal.tunevault.domain.service.StorageGateway
 import com.personal.tunevault.domain.service.TracklistProvider
+import com.personal.tunevault.domain.usecase.ReconcileLibraryUseCase
 import com.personal.tunevault.domain.usecase.slice.DetectAudioSilencesUseCase
 import com.personal.tunevault.domain.usecase.slice.SaveTimelineAsChaptersUseCase
+import com.personal.tunevault.domain.usecase.storage.DeleteFolderUseCase
 import com.personal.tunevault.domain.usecase.storage.InMemoryPreferencesRepository
+import com.personal.tunevault.domain.usecase.storage.RenameFolderUseCase
 import com.personal.tunevault.domain.usecase.tracklist.DiscoverTracklistsUseCase
+import com.personal.tunevault.domain.util.FolderPathUtils
 import com.personal.tunevault.playback.controller.LocalPreviewPlayer
 import com.personal.tunevault.playback.controller.PreviewMode
 import com.personal.tunevault.playback.controller.PreviewTransitionController
@@ -201,6 +211,8 @@ class SlicingStudioViewModelTest {
             )
         )
 
+        val studioTaskRepo = NoOpStudioTaskRepo()
+        val studioReconcile = ReconcileLibraryUseCase(NoOpStudioScanner)
         val viewModel = SlicingStudioViewModel(
             slicingDraftRepository = draftRepo,
             mediaRepository = mediaRepo,
@@ -216,7 +228,13 @@ class SlicingStudioViewModelTest {
             ),
             albumSliceScheduler = sliceScheduler,
             previewController = previewController,
-            playbackController = mainPlayback
+            playbackController = mainPlayback,
+            renameFolderUseCase = RenameFolderUseCase(
+                prefsRepo, storage, mediaRepo, draftRepo, studioTaskRepo, sliceScheduler, studioReconcile
+            ),
+            deleteFolderUseCase = DeleteFolderUseCase(
+                prefsRepo, storage, mediaRepo, draftRepo, studioTaskRepo, sliceScheduler, studioReconcile
+            )
         )
         advanceUntilIdle()
 
@@ -382,6 +400,9 @@ class SlicingStudioViewModelTest {
             deferredById = mapOf("mbid-good" to pendingGoodDetail)
         )
 
+        val sliceScheduler = FakeAlbumSliceScheduler()
+        val studioTaskRepo = NoOpStudioTaskRepo()
+        val studioReconcile = ReconcileLibraryUseCase(NoOpStudioScanner)
         val viewModel = SlicingStudioViewModel(
             slicingDraftRepository = draftRepo,
             mediaRepository = mediaRepo,
@@ -395,9 +416,15 @@ class SlicingStudioViewModelTest {
             saveTimelineAsChaptersUseCase = SaveTimelineAsChaptersUseCase(
                 mediaRepo, chapterRepo, draftRepo, prefsRepo, storage
             ),
-            albumSliceScheduler = FakeAlbumSliceScheduler(),
+            albumSliceScheduler = sliceScheduler,
             previewController = previewController,
-            playbackController = FakeStudioPlaybackController()
+            playbackController = FakeStudioPlaybackController(),
+            renameFolderUseCase = RenameFolderUseCase(
+                prefsRepo, storage, mediaRepo, draftRepo, studioTaskRepo, sliceScheduler, studioReconcile
+            ),
+            deleteFolderUseCase = DeleteFolderUseCase(
+                prefsRepo, storage, mediaRepo, draftRepo, studioTaskRepo, sliceScheduler, studioReconcile
+            )
         )
         advanceUntilIdle()
 
@@ -485,6 +512,9 @@ class SlicingStudioViewModelTest {
                 DomainError.Network("HTTP 503: sobrecarga global", httpCode = 503)
             )
         )
+        val sliceScheduler = FakeAlbumSliceScheduler()
+        val studioTaskRepo = NoOpStudioTaskRepo()
+        val studioReconcile = ReconcileLibraryUseCase(NoOpStudioScanner)
         val viewModel = SlicingStudioViewModel(
             slicingDraftRepository = draftRepo,
             mediaRepository = mediaRepo,
@@ -498,9 +528,15 @@ class SlicingStudioViewModelTest {
             saveTimelineAsChaptersUseCase = SaveTimelineAsChaptersUseCase(
                 mediaRepo, chapterRepo, draftRepo, prefsRepo, storage
             ),
-            albumSliceScheduler = FakeAlbumSliceScheduler(),
+            albumSliceScheduler = sliceScheduler,
             previewController = previewController,
-            playbackController = FakeStudioPlaybackController()
+            playbackController = FakeStudioPlaybackController(),
+            renameFolderUseCase = RenameFolderUseCase(
+                prefsRepo, storage, mediaRepo, draftRepo, studioTaskRepo, sliceScheduler, studioReconcile
+            ),
+            deleteFolderUseCase = DeleteFolderUseCase(
+                prefsRepo, storage, mediaRepo, draftRepo, studioTaskRepo, sliceScheduler, studioReconcile
+            )
         )
         advanceUntilIdle()
         viewModel.openDraft(1L)
@@ -524,6 +560,86 @@ class SlicingStudioViewModelTest {
         advanceUntilIdle()
         assertEquals(false, viewModel.uiState.value.musicBrainzDialog.isVisible)
         assertTrue(viewModel.uiState.value.musicBrainzDialog.releases.isEmpty())
+
+        previewController.release()
+    }
+
+    @Test
+    fun `export folder suggestion rename and delete update exportDialog and activeDraft without ghost folders`() = runTest {
+        val draft = SlicingDraft(
+            id = 1L,
+            sourceFilePath = "/tmp/album.m4a",
+            albumTitle = "Dark Side (Full Album)",
+            artistName = "Pink Floyd",
+            targetRelativePath = "Rock",
+            segments = listOf(SliceSegment("s1", 1, "Speak", 0L, 60_000L))
+        )
+        val draftRepo = FakeStudioDraftRepo(listOf(draft))
+        val mediaRepo = FakeStudioMediaRepo(emptyList())
+        val chapterRepo = FakeStudioChapterRepo()
+        val playlistRepo = FakeStudioPlaylistRepo()
+        val prefsRepo = InMemoryPreferencesRepository(
+            UserPreferences(onboardingCompleted = true, primaryRootUri = "content://tree/TuneVault")
+        )
+        val storage = FakeStudioStorageGateway(durationMs = 300_000L)
+        val sliceScheduler = FakeAlbumSliceScheduler()
+        val taskRepo = NoOpStudioTaskRepo()
+        val reconcile = ReconcileLibraryUseCase(NoOpStudioScanner)
+        val previewDispatcher = StandardTestDispatcher(testScheduler)
+        val previewController = PreviewTransitionController(
+            playerFactory = { FakeLocalPreviewPlayer(durationMs = 300_000L) },
+            dispatcherProvider = object : DispatcherProvider {
+                override val main: CoroutineDispatcher = previewDispatcher
+                override val io: CoroutineDispatcher = previewDispatcher
+                override val default: CoroutineDispatcher = previewDispatcher
+                override val unconfined: CoroutineDispatcher = previewDispatcher
+            }
+        )
+
+        val viewModel = SlicingStudioViewModel(
+            slicingDraftRepository = draftRepo,
+            mediaRepository = mediaRepo,
+            chapterRepository = chapterRepo,
+            playlistRepository = playlistRepo,
+            preferencesRepository = prefsRepo,
+            storageGateway = storage,
+            discoverTracklistsUseCase = DiscoverTracklistsUseCase(emptySet()),
+            releaseCatalogGateway = FakeReleaseCatalogGateway(),
+            detectAudioSilencesUseCase = DetectAudioSilencesUseCase(FakeStudioAudioSlicerGateway(emptyList())),
+            saveTimelineAsChaptersUseCase = SaveTimelineAsChaptersUseCase(
+                mediaRepo, chapterRepo, draftRepo, prefsRepo, storage
+            ),
+            albumSliceScheduler = sliceScheduler,
+            previewController = previewController,
+            playbackController = FakeStudioPlaybackController(),
+            renameFolderUseCase = RenameFolderUseCase(
+                prefsRepo, storage, mediaRepo, draftRepo, taskRepo, sliceScheduler, reconcile
+            ),
+            deleteFolderUseCase = DeleteFolderUseCase(
+                prefsRepo, storage, mediaRepo, draftRepo, taskRepo, sliceScheduler, reconcile
+            )
+        )
+        advanceUntilIdle()
+
+        viewModel.openDraft(1L)
+        advanceUntilIdle()
+        assertEquals("Pink Floyd/Dark Side", viewModel.uiState.value.suggestedExportFolderPath)
+
+        viewModel.onOpenExportDialog()
+        viewModel.onApplySuggestedExportFolder("Pink Floyd/Dark Side")
+        advanceUntilIdle()
+        assertEquals("Pink Floyd/Dark Side", viewModel.uiState.value.exportDialog.targetRelativePath)
+
+        viewModel.onRenameFolder("Pink Floyd", "Floyd")
+        advanceUntilIdle()
+        assertEquals("Floyd/Dark Side", viewModel.uiState.value.exportDialog.targetRelativePath)
+        assertTrue("Floyd/Dark Side" in viewModel.uiState.value.availableFolders)
+        assertTrue("Pink Floyd/Dark Side" !in viewModel.uiState.value.availableFolders)
+
+        viewModel.onConfirmDeleteFolder("Floyd/Dark Side", moveContentsToParent = false)
+        advanceUntilIdle()
+        assertEquals("Floyd", viewModel.uiState.value.exportDialog.targetRelativePath)
+        assertTrue("Floyd/Dark Side" !in viewModel.uiState.value.availableFolders)
 
         previewController.release()
     }
@@ -572,6 +688,9 @@ private class FakeStudioDraftRepo(initial: List<SlicingDraft>) : SlicingDraftRep
     override fun observeDraftById(draftId: Long): Flow<SlicingDraft?> = drafts.map { l -> l.firstOrNull { it.id == draftId } }
     override suspend fun getDraftById(draftId: Long): SlicingDraft? = drafts.value.firstOrNull { it.id == draftId }
     override suspend fun getDraftBySourceFile(sourceFilePath: String): SlicingDraft? = drafts.value.firstOrNull { it.sourceFilePath == sourceFilePath }
+    override suspend fun getAllDraftsSnapshot(): List<SlicingDraft> = drafts.value
+    override suspend fun updateTargetPathPrefix(oldPrefix: String, newPrefix: String): Int = 0
+    override suspend fun resetTargetPathForPrefix(oldPrefix: String, fallbackPath: String): Int = 0
     override suspend fun upsertDraft(draft: SlicingDraft): Long {
         val resolved = if (draft.id > 0L) draft else draft.copy(id = nextId++)
         drafts.update { list ->
@@ -603,10 +722,12 @@ private class FakeStudioMediaRepo(initial: List<MediaItem>) : MediaRepository {
     }
     override suspend fun upsertAllMedia(items: List<MediaItem>): List<Long> = items.map { it.id }
     override suspend fun updateMediaLocation(mediaId: Long, documentUri: String, relativePath: String, fileName: String, isMissing: Boolean) = Unit
+    override suspend fun updateRelativePathPrefix(oldPrefix: String, newPrefix: String): Int = 0
     override suspend fun markMissing(mediaIds: List<Long>, isMissing: Boolean) = Unit
     override suspend fun updateLastPlayedPosition(mediaId: Long, positionMs: Long) = Unit
     override suspend fun updateRawDescription(mediaId: Long, rawDescription: String?) = Unit
     override suspend fun deleteMediaById(mediaId: Long) = Unit
+    override suspend fun deleteMediaByFolderPrefix(relativePathPrefix: String): Int = 0
     override suspend fun deleteMissingMedia(): Int = 0
     override suspend fun getMonitoredRootsSnapshot(): List<MonitoredRoot> = emptyList()
     override suspend fun upsertMonitoredRoot(root: MonitoredRoot): Long = 1L
@@ -642,9 +763,36 @@ private class FakeStudioPlaylistRepo : PlaylistRepository {
 }
 
 private class FakeStudioStorageGateway(private val durationMs: Long) : StorageGateway {
+    private val folders = mutableListOf("Rock", "Podcasts")
     override suspend fun persistTreePermission(treeUri: String) = error("unused")
-    override suspend fun listSubfolders(treeUri: String) = AppResult.Success(listOf("Rock", "Podcasts"))
-    override suspend fun createSubfolder(treeUri: String, relativePath: String) = AppResult.Success(relativePath)
+    override suspend fun listSubfolders(treeUri: String) = AppResult.Success(folders.toList())
+    override suspend fun createSubfolder(treeUri: String, relativePath: String): AppResult<String, DomainError> {
+        if (relativePath !in folders) folders += relativePath
+        return AppResult.Success(relativePath)
+    }
+    override suspend fun inspectSubfolder(treeUri: String, relativePath: String) =
+        AppResult.Success(SubfolderInspection(relativePath, 0, 0, 0, 0))
+    override suspend fun renameSubfolder(treeUri: String, oldRelativePath: String, newFolderName: String): AppResult<String, DomainError> {
+        val parent = FolderPathUtils.parentPathOf(oldRelativePath)
+        val newPath = FolderPathUtils.joinPath(parent, newFolderName)
+        val updated = folders.map { FolderPathUtils.rewritePathPrefix(it, oldRelativePath, newPath) ?: it }
+        folders.clear()
+        folders.addAll(updated)
+        return AppResult.Success(newPath)
+    }
+    override suspend fun deleteSubfolder(treeUri: String, relativePath: String, moveContentsToParent: Boolean): AppResult<Unit, DomainError> {
+        val parent = FolderPathUtils.parentPathOf(relativePath)
+        val updated = folders.mapNotNull {
+            when {
+                !FolderPathUtils.isSameOrDescendant(it, relativePath) -> it
+                moveContentsToParent -> FolderPathUtils.rewritePathPrefix(it, relativePath, parent)?.takeIf { p -> p.isNotEmpty() }
+                else -> null
+            }
+        }
+        folders.clear()
+        folders.addAll(updated)
+        return AppResult.Success(Unit)
+    }
     override suspend fun listSupportedFiles(treeUri: String) = AppResult.Success(emptyList<SafFileEntry>())
     override suspend fun copyLocalFileToSaf(localFilePath: String, treeUri: String, relativePath: String, targetFileName: String, mimeType: String) = error("unused")
     override suspend fun copySafFileToLocal(documentUri: String, localDestPath: String) = error("unused")
@@ -739,4 +887,23 @@ private class FakeStudioPlaybackController : PlaybackController {
     override fun moveQueueItem(fromIndex: Int, toIndex: Int) = Unit
     override fun stopAndClear() = Unit
     override fun release() = Unit
+}
+
+private object NoOpStudioScanner : LibraryScannerGateway {
+    override suspend fun scanAndReconcile(): AppResult<ReconciliationReport, DomainError> =
+        AppResult.Success(ReconciliationReport(0, 0, 0, 0, 0))
+}
+
+private class NoOpStudioTaskRepo : DownloadTaskRepository {
+    override fun observeTasks(): Flow<List<DownloadTask>> = emptyFlow()
+    override fun observeTaskById(taskId: String): Flow<DownloadTask?> = emptyFlow()
+    override suspend fun getTaskById(taskId: String): DownloadTask? = null
+    override suspend fun getAllTasksSnapshot(): List<DownloadTask> = emptyList()
+    override suspend fun updateTargetPathPrefix(oldPrefix: String, newPrefix: String): Int = 0
+    override suspend fun resetTargetPathForPrefix(oldPrefix: String, fallbackPath: String): Int = 0
+    override suspend fun upsertTask(task: DownloadTask) = Unit
+    override suspend fun updateProgress(taskId: String, status: DownloadStatus, progressPercent: Int, errorMessage: String?) = Unit
+    override suspend fun updateCompleted(taskId: String, rawTempFilePath: String?) = Unit
+    override suspend fun deleteTask(taskId: String) = Unit
+    override suspend fun clearCompletedTasks() = Unit
 }

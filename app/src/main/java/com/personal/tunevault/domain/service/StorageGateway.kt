@@ -5,6 +5,7 @@ import com.personal.tunevault.core.common.DomainError
 import com.personal.tunevault.domain.model.LocalMediaMetadata
 import com.personal.tunevault.domain.model.MonitoredRoot
 import com.personal.tunevault.domain.model.SafFileEntry
+import com.personal.tunevault.domain.model.SubfolderInspection
 
 /**
  * Gateway isolating Android SAF (`DocumentFile`, `ContentResolver`, `FileChannel`) operations (ADR-02).
@@ -18,6 +19,23 @@ interface StorageGateway {
         treeUri: String,
         relativePath: String
     ): AppResult<String, DomainError>
+
+    suspend fun inspectSubfolder(
+        treeUri: String,
+        relativePath: String
+    ): AppResult<SubfolderInspection, DomainError>
+
+    suspend fun renameSubfolder(
+        treeUri: String,
+        oldRelativePath: String,
+        newFolderName: String
+    ): AppResult<String, DomainError>
+
+    suspend fun deleteSubfolder(
+        treeUri: String,
+        relativePath: String,
+        moveContentsToParent: Boolean
+    ): AppResult<Unit, DomainError>
 
     suspend fun listSupportedFiles(treeUri: String): AppResult<List<SafFileEntry>, DomainError>
 

@@ -12,6 +12,12 @@ interface SlicingDraftRepository {
 
     suspend fun getDraftBySourceFile(sourceFilePath: String): SlicingDraft?
 
+    suspend fun getAllDraftsSnapshot(): List<SlicingDraft>
+
+    suspend fun updateTargetPathPrefix(oldPrefix: String, newPrefix: String): Int
+
+    suspend fun resetTargetPathForPrefix(oldPrefix: String, fallbackPath: String): Int
+
     suspend fun upsertDraft(draft: SlicingDraft): Long
 
     suspend fun deleteDraft(draftId: Long)

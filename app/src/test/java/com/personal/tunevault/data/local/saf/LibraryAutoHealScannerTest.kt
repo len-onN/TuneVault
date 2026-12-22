@@ -9,6 +9,7 @@ import com.personal.tunevault.domain.model.MediaType
 import com.personal.tunevault.domain.model.MonitoredRoot
 import com.personal.tunevault.domain.model.PlayScope
 import com.personal.tunevault.domain.model.SafFileEntry
+import com.personal.tunevault.domain.model.SubfolderInspection
 import com.personal.tunevault.domain.repository.MediaRepository
 import com.personal.tunevault.domain.service.StorageGateway
 import com.personal.tunevault.domain.usecase.ReconcileLibraryUseCase
@@ -531,6 +532,15 @@ class LibraryAutoHealScannerTest {
         override suspend fun createSubfolder(treeUri: String, relativePath: String): AppResult<String, DomainError> =
             AppResult.Success(SupportedMediaFormats.normalizeRelativePath(relativePath))
 
+        override suspend fun inspectSubfolder(treeUri: String, relativePath: String): AppResult<SubfolderInspection, DomainError> =
+            AppResult.Success(SubfolderInspection(relativePath, 0, 0, 0, 0))
+
+        override suspend fun renameSubfolder(treeUri: String, oldRelativePath: String, newFolderName: String): AppResult<String, DomainError> =
+            AppResult.Success(newFolderName)
+
+        override suspend fun deleteSubfolder(treeUri: String, relativePath: String, moveContentsToParent: Boolean): AppResult<Unit, DomainError> =
+            AppResult.Success(Unit)
+
         override suspend fun listSupportedFiles(treeUri: String): AppResult<List<SafFileEntry>, DomainError> {
             listErrorsByRoot[treeUri]?.let { return AppResult.Failure(it) }
             return AppResult.Success(filesByRoot[treeUri].orEmpty())
@@ -672,6 +682,8 @@ class LibraryAutoHealScannerTest {
             )
         }
 
+        override suspend fun updateRelativePathPrefix(oldPrefix: String, newPrefix: String): Int = 0
+
         override suspend fun markMissing(mediaIds: List<Long>, isMissing: Boolean) {
             for (id in mediaIds) {
                 val current = itemsById[id] ?: continue
@@ -686,6 +698,8 @@ class LibraryAutoHealScannerTest {
         override suspend fun deleteMediaById(mediaId: Long) {
             itemsById.remove(mediaId)
         }
+
+        override suspend fun deleteMediaByFolderPrefix(relativePathPrefix: String): Int = 0
 
         override suspend fun deleteMissingMedia(): Int = 0
 

@@ -147,6 +147,17 @@ data class SafFileEntry(
     val mediaType: MediaType
 )
 
+data class SubfolderInspection(
+    val relativePath: String,
+    val directFileCount: Int,
+    val totalFileCount: Int,
+    val directSubfolderCount: Int,
+    val totalSubfolderCount: Int
+) {
+    val isEmpty: Boolean
+        get() = totalFileCount == 0 && totalSubfolderCount == 0
+}
+
 data class LocalMediaMetadata(
     val title: String?,
     val artist: String?,

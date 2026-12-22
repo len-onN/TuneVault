@@ -166,6 +166,12 @@ internal class InMemoryDownloadTaskRepository : DownloadTaskRepository {
     override suspend fun getTaskById(taskId: String): DownloadTask? =
         tasks.value.firstOrNull { it.id == taskId }
 
+    override suspend fun getAllTasksSnapshot(): List<DownloadTask> = tasks.value
+
+    override suspend fun updateTargetPathPrefix(oldPrefix: String, newPrefix: String): Int = 0
+
+    override suspend fun resetTargetPathForPrefix(oldPrefix: String, fallbackPath: String): Int = 0
+
     override suspend fun upsertTask(task: DownloadTask) {
         tasks.value = listOf(task) + tasks.value.filterNot { it.id == task.id }
     }

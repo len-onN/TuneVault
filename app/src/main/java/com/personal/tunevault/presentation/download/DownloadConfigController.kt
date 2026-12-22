@@ -14,7 +14,11 @@ import com.personal.tunevault.domain.service.StorageGateway
 import com.personal.tunevault.domain.usecase.download.EnqueueDownloadParams
 import com.personal.tunevault.domain.usecase.download.EnqueueDownloadUseCase
 import com.personal.tunevault.domain.usecase.download.InspectYoutubeUrlUseCase
+import com.personal.tunevault.domain.usecase.storage.DeleteFolderUseCase
+import com.personal.tunevault.domain.usecase.storage.RenameFolderUseCase
+import com.personal.tunevault.domain.util.FolderPathUtils
 import com.personal.tunevault.domain.util.YoutubeUrlSanitizer
+import com.personal.tunevault.presentation.common.FolderDeletePromptState
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -39,7 +43,9 @@ class DownloadConfigController(
     private val storageGateway: StorageGateway,
     private val mediaRepository: MediaRepository,
     private val playlistRepository: PlaylistRepository,
-    private val preferencesRepository: PreferencesRepository
+    private val preferencesRepository: PreferencesRepository,
+    private val renameFolderUseCase: RenameFolderUseCase,
+    private val deleteFolderUseCase: DeleteFolderUseCase
 ) {
     private val _state = MutableStateFlow(DownloadConfigState())
     val state: StateFlow<DownloadConfigState> = _state.asStateFlow()
@@ -260,17 +266,39 @@ class DownloadConfigController(
     fun createSubfolder(rawName: String) {
         val normalized = normalizeFolderPath(rawName)
         if (normalized.isEmpty()) {
-            _state.update { it.copy(folderError = "Informe um nome válido para a subpasta.") }
+            _state.update {
+                it.copy(
+                    folderError = "Informe um nome válido para a subpasta.",
+                    folderManagement = it.folderManagement.copy(
+                        errorMessage = "Informe um nome válido para a subpasta."
+                    )
+                )
+            }
             return
         }
         val treeUri = _state.value.primaryRootUri
         if (treeUri.isNullOrBlank()) {
-            _state.update { it.copy(folderError = "Configure uma pasta raiz nos Ajustes primeiro.") }
+            val msg = "Configure uma pasta raiz nos Ajustes primeiro."
+            _state.update {
+                it.copy(
+                    folderError = msg,
+                    folderManagement = it.folderManagement.copy(errorMessage = msg)
+                )
+            }
             return
         }
 
         scope.launch {
-            _state.update { it.copy(isCreatingFolder = true, folderError = null) }
+            _state.update {
+                it.copy(
+                    isCreatingFolder = true,
+                    folderError = null,
+                    folderManagement = it.folderManagement.copy(
+                        isCreatingFolder = true,
+                        errorMessage = null
+                    )
+                )
+            }
             when (val result = storageGateway.createSubfolder(treeUri, normalized)) {
                 is AppResult.Success -> {
                     val created = normalizeFolderPath(result.data).ifEmpty { normalized }
@@ -279,7 +307,11 @@ class DownloadConfigController(
                         current.copy(
                             isCreatingFolder = false,
                             selectedRelativePath = created,
-                            folderError = null
+                            folderError = null,
+                            folderManagement = current.folderManagement.copy(
+                                isCreatingFolder = false,
+                                errorMessage = null
+                            )
                         )
                     }
                 }
@@ -287,7 +319,210 @@ class DownloadConfigController(
                     _state.update {
                         it.copy(
                             isCreatingFolder = false,
-                            folderError = result.error.message
+                            folderError = result.error.message,
+                            folderManagement = it.folderManagement.copy(
+                                isCreatingFolder = false,
+                                errorMessage = result.error.message
+                            )
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    fun applySuggestedFolder(suggestedPath: String) {
+        val normalized = normalizeFolderPath(suggestedPath)
+        if (normalized.isEmpty()) return
+        val existing = _state.value.availableFolders.firstOrNull {
+            it.equals(normalized, ignoreCase = true)
+        }
+        if (existing != null) {
+            selectFolder(existing)
+        } else {
+            createSubfolder(normalized)
+        }
+    }
+
+    fun renameFolder(oldRelativePath: String, newFolderName: String) {
+        val oldPath = normalizeFolderPath(oldRelativePath)
+        if (oldPath.isEmpty()) return
+
+        scope.launch {
+            _state.update {
+                it.copy(
+                    folderError = null,
+                    folderManagement = it.folderManagement.copy(
+                        isRenamingFolder = true,
+                        errorMessage = null
+                    )
+                )
+            }
+            when (val result = renameFolderUseCase(oldPath, newFolderName)) {
+                is AppResult.Success -> {
+                    val newPath = result.data.newRelativePath
+                    extraCreatedFolders.update { set ->
+                        set.map { folder ->
+                            FolderPathUtils.rewritePathPrefix(folder, oldPath, newPath) ?: folder
+                        }.filter { it.isNotEmpty() }.toSet()
+                    }
+                    safSubfolders.update { list ->
+                        list.map { folder ->
+                            FolderPathUtils.rewritePathPrefix(folder, oldPath, newPath) ?: folder
+                        }.filter { it.isNotEmpty() }.distinct()
+                    }
+                    _state.value.primaryRootUri?.takeIf { it.isNotBlank() }?.let(::refreshSafSubfolders)
+                    _state.update { current ->
+                        val updatedSelected = FolderPathUtils.rewritePathPrefix(
+                            current.selectedRelativePath,
+                            oldPath,
+                            newPath
+                        ) ?: current.selectedRelativePath
+                        current.copy(
+                            selectedRelativePath = updatedSelected,
+                            folderError = null,
+                            folderManagement = current.folderManagement.copy(
+                                isRenamingFolder = false,
+                                errorMessage = null
+                            )
+                        )
+                    }
+                }
+                is AppResult.Failure -> {
+                    _state.update {
+                        it.copy(
+                            folderError = result.error.message,
+                            folderManagement = it.folderManagement.copy(
+                                isRenamingFolder = false,
+                                errorMessage = result.error.message
+                            )
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    fun requestDeleteFolder(relativePath: String) {
+        val targetPath = normalizeFolderPath(relativePath)
+        if (targetPath.isEmpty()) return
+
+        scope.launch {
+            _state.update {
+                it.copy(
+                    folderError = null,
+                    folderManagement = it.folderManagement.copy(
+                        deletePrompt = FolderDeletePromptState.Inspecting(targetPath),
+                        errorMessage = null
+                    )
+                )
+            }
+            when (val result = deleteFolderUseCase.inspect(targetPath)) {
+                is AppResult.Success -> {
+                    _state.update {
+                        it.copy(
+                            folderManagement = it.folderManagement.copy(
+                                deletePrompt = FolderDeletePromptState.Ready(result.data)
+                            )
+                        )
+                    }
+                }
+                is AppResult.Failure -> {
+                    _state.update {
+                        it.copy(
+                            folderError = result.error.message,
+                            folderManagement = it.folderManagement.copy(
+                                deletePrompt = FolderDeletePromptState.Idle,
+                                errorMessage = result.error.message
+                            )
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    fun dismissDeleteFolderPrompt() {
+        _state.update {
+            it.copy(
+                folderManagement = it.folderManagement.copy(
+                    deletePrompt = FolderDeletePromptState.Idle
+                )
+            )
+        }
+    }
+
+    fun confirmDeleteFolder(relativePath: String, moveContentsToParent: Boolean) {
+        val targetPath = normalizeFolderPath(relativePath)
+        if (targetPath.isEmpty()) return
+
+        scope.launch {
+            _state.update { current ->
+                val ready = current.folderManagement.deletePrompt as? FolderDeletePromptState.Ready
+                current.copy(
+                    folderError = null,
+                    folderManagement = current.folderManagement.copy(
+                        isDeletingFolder = true,
+                        deletePrompt = ready?.copy(isDeleting = true) ?: current.folderManagement.deletePrompt,
+                        errorMessage = null
+                    )
+                )
+            }
+            when (val result = deleteFolderUseCase(targetPath, moveContentsToParent)) {
+                is AppResult.Success -> {
+                    val parentPath = FolderPathUtils.parentPathOf(targetPath)
+                    extraCreatedFolders.update { set ->
+                        set.mapNotNull { folder ->
+                            when {
+                                !FolderPathUtils.isSameOrDescendant(folder, targetPath) -> folder
+                                moveContentsToParent -> FolderPathUtils.rewritePathPrefix(folder, targetPath, parentPath)
+                                    ?.takeIf { it.isNotEmpty() }
+                                else -> null
+                            }
+                        }.toSet()
+                    }
+                    safSubfolders.update { list ->
+                        list.mapNotNull { folder ->
+                            when {
+                                !FolderPathUtils.isSameOrDescendant(folder, targetPath) -> folder
+                                moveContentsToParent -> FolderPathUtils.rewritePathPrefix(folder, targetPath, parentPath)
+                                    ?.takeIf { it.isNotEmpty() }
+                                else -> null
+                            }
+                        }.distinct()
+                    }
+                    _state.value.primaryRootUri?.takeIf { it.isNotBlank() }?.let(::refreshSafSubfolders)
+                    _state.update { current ->
+                        val updatedSelected = if (FolderPathUtils.isSameOrDescendant(current.selectedRelativePath, targetPath)) {
+                            if (moveContentsToParent) {
+                                FolderPathUtils.rewritePathPrefix(current.selectedRelativePath, targetPath, parentPath)
+                                    ?: parentPath
+                            } else {
+                                parentPath
+                            }
+                        } else {
+                            current.selectedRelativePath
+                        }
+                        current.copy(
+                            selectedRelativePath = updatedSelected,
+                            folderError = null,
+                            folderManagement = current.folderManagement.copy(
+                                isDeletingFolder = false,
+                                deletePrompt = FolderDeletePromptState.Idle,
+                                errorMessage = null
+                            )
+                        )
+                    }
+                }
+                is AppResult.Failure -> {
+                    _state.update {
+                        it.copy(
+                            folderError = result.error.message,
+                            folderManagement = it.folderManagement.copy(
+                                isDeletingFolder = false,
+                                deletePrompt = FolderDeletePromptState.Idle,
+                                errorMessage = result.error.message
+                            )
                         )
                     }
                 }
@@ -328,7 +563,12 @@ class DownloadConfigController(
     }
 
     fun clearFolderError() {
-        _state.update { it.copy(folderError = null) }
+        _state.update {
+            it.copy(
+                folderError = null,
+                folderManagement = it.folderManagement.copy(errorMessage = null)
+            )
+        }
     }
 
     fun clearPlaylistError() {

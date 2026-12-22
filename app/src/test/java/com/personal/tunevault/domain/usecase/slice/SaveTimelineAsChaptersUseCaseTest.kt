@@ -11,6 +11,7 @@ import com.personal.tunevault.domain.model.SafFileEntry
 import com.personal.tunevault.domain.model.SegmentSource
 import com.personal.tunevault.domain.model.SliceSegment
 import com.personal.tunevault.domain.model.SlicingDraft
+import com.personal.tunevault.domain.model.SubfolderInspection
 import com.personal.tunevault.domain.model.UserPreferences
 import com.personal.tunevault.domain.repository.ChapterRepository
 import com.personal.tunevault.domain.repository.MediaRepository
@@ -189,10 +190,12 @@ private class FakeChaptersMediaRepo(initial: List<MediaItem>) : MediaRepository 
     }
     override suspend fun upsertAllMedia(items: List<MediaItem>): List<Long> = items.map { upsertMedia(it) }
     override suspend fun updateMediaLocation(mediaId: Long, documentUri: String, relativePath: String, fileName: String, isMissing: Boolean) = Unit
+    override suspend fun updateRelativePathPrefix(oldPrefix: String, newPrefix: String): Int = 0
     override suspend fun markMissing(mediaIds: List<Long>, isMissing: Boolean) = Unit
     override suspend fun updateLastPlayedPosition(mediaId: Long, positionMs: Long) = Unit
     override suspend fun updateRawDescription(mediaId: Long, rawDescription: String?) = Unit
     override suspend fun deleteMediaById(mediaId: Long) = Unit
+    override suspend fun deleteMediaByFolderPrefix(relativePathPrefix: String): Int = 0
     override suspend fun deleteMissingMedia(): Int = 0
     override suspend fun getMonitoredRootsSnapshot(): List<MonitoredRoot> = emptyList()
     override suspend fun upsertMonitoredRoot(root: MonitoredRoot): Long = 1L
@@ -220,6 +223,9 @@ private class FakeDraftRepo(initial: SlicingDraft?) : SlicingDraftRepository {
     override fun observeDraftById(draftId: Long): Flow<SlicingDraft?> = drafts.map { l -> l.firstOrNull { it.id == draftId } }
     override suspend fun getDraftById(draftId: Long): SlicingDraft? = drafts.value.firstOrNull { it.id == draftId }
     override suspend fun getDraftBySourceFile(sourceFilePath: String): SlicingDraft? = drafts.value.firstOrNull { it.sourceFilePath == sourceFilePath }
+    override suspend fun getAllDraftsSnapshot(): List<SlicingDraft> = drafts.value
+    override suspend fun updateTargetPathPrefix(oldPrefix: String, newPrefix: String): Int = 0
+    override suspend fun resetTargetPathForPrefix(oldPrefix: String, fallbackPath: String): Int = 0
     override suspend fun upsertDraft(draft: SlicingDraft): Long {
         drafts.update { list -> list.filterNot { it.id == draft.id } + draft }
         return draft.id
@@ -234,6 +240,9 @@ private class FakeChaptersStorageGateway : StorageGateway {
     override suspend fun persistTreePermission(treeUri: String) = error("unused")
     override suspend fun listSubfolders(treeUri: String) = AppResult.Success(emptyList<String>())
     override suspend fun createSubfolder(treeUri: String, relativePath: String) = AppResult.Success(relativePath)
+    override suspend fun inspectSubfolder(treeUri: String, relativePath: String) = AppResult.Success(SubfolderInspection(relativePath, 0, 0, 0, 0))
+    override suspend fun renameSubfolder(treeUri: String, oldRelativePath: String, newFolderName: String) = AppResult.Success(newFolderName)
+    override suspend fun deleteSubfolder(treeUri: String, relativePath: String, moveContentsToParent: Boolean) = AppResult.Success(Unit)
     override suspend fun listSupportedFiles(treeUri: String) = AppResult.Success(emptyList<SafFileEntry>())
     override suspend fun copyLocalFileToSaf(
         localFilePath: String,

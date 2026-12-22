@@ -11,6 +11,12 @@ interface DownloadTaskRepository {
 
     suspend fun getTaskById(taskId: String): DownloadTask?
 
+    suspend fun getAllTasksSnapshot(): List<DownloadTask>
+
+    suspend fun updateTargetPathPrefix(oldPrefix: String, newPrefix: String): Int
+
+    suspend fun resetTargetPathForPrefix(oldPrefix: String, fallbackPath: String): Int
+
     suspend fun upsertTask(task: DownloadTask)
 
     suspend fun updateProgress(

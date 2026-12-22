@@ -17,6 +17,8 @@ import com.personal.tunevault.domain.service.DownloadScheduler
 import com.personal.tunevault.domain.service.StorageGateway
 import com.personal.tunevault.domain.usecase.download.EnqueueDownloadUseCase
 import com.personal.tunevault.domain.usecase.download.InspectYoutubeUrlUseCase
+import com.personal.tunevault.domain.usecase.storage.DeleteFolderUseCase
+import com.personal.tunevault.domain.usecase.storage.RenameFolderUseCase
 import dagger.hilt.android.lifecycle.HiltViewModel
 import javax.inject.Inject
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -43,6 +45,8 @@ class DownloadViewModel @Inject constructor(
     mediaRepository: MediaRepository,
     playlistRepository: PlaylistRepository,
     preferencesRepository: PreferencesRepository,
+    renameFolderUseCase: RenameFolderUseCase,
+    deleteFolderUseCase: DeleteFolderUseCase,
     private val downloadTaskRepository: DownloadTaskRepository,
     private val downloadScheduler: DownloadScheduler,
     private val slicingDraftRepository: SlicingDraftRepository
@@ -55,7 +59,9 @@ class DownloadViewModel @Inject constructor(
         storageGateway = storageGateway,
         mediaRepository = mediaRepository,
         playlistRepository = playlistRepository,
-        preferencesRepository = preferencesRepository
+        preferencesRepository = preferencesRepository,
+        renameFolderUseCase = renameFolderUseCase,
+        deleteFolderUseCase = deleteFolderUseCase
     )
 
     private val _uiState = MutableStateFlow(DownloadScreenUiState())
@@ -137,6 +143,20 @@ class DownloadViewModel @Inject constructor(
     fun onFolderSelected(relativePath: String) = configController.selectFolder(relativePath)
 
     fun onCreateSubfolder(name: String) = configController.createSubfolder(name)
+
+    fun onApplySuggestedFolder(suggestedPath: String) = configController.applySuggestedFolder(suggestedPath)
+
+    fun onRenameFolder(oldRelativePath: String, newFolderName: String) =
+        configController.renameFolder(oldRelativePath, newFolderName)
+
+    fun onRequestDeleteFolder(relativePath: String) = configController.requestDeleteFolder(relativePath)
+
+    fun onConfirmDeleteFolder(relativePath: String, moveContentsToParent: Boolean) =
+        configController.confirmDeleteFolder(relativePath, moveContentsToParent)
+
+    fun onDismissDeleteFolderPrompt() = configController.dismissDeleteFolderPrompt()
+
+    fun onClearFolderError() = configController.clearFolderError()
 
     fun onPlaylistSelected(playlistId: Long?) = configController.selectPlaylist(playlistId)
 

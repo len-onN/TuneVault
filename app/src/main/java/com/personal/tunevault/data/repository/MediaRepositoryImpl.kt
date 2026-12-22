@@ -152,6 +152,17 @@ class MediaRepositoryImpl @Inject constructor(
         )
     }
 
+    override suspend fun updateRelativePathPrefix(oldPrefix: String, newPrefix: String): Int {
+        val normalizedOld = normalizeRelativePath(oldPrefix)
+        if (normalizedOld.isEmpty()) return 0
+        val normalizedNew = normalizeRelativePath(newPrefix)
+        return mediaItemDao.updateRelativePathPrefix(
+            oldPrefix = normalizedOld,
+            escapedOldPrefix = escapeSqlLike(normalizedOld),
+            newPrefix = normalizedNew
+        )
+    }
+
     override suspend fun markMissing(mediaIds: List<Long>, isMissing: Boolean) {
         if (mediaIds.isEmpty()) return
         mediaItemDao.markMissing(mediaIds, isMissing)
@@ -167,6 +178,15 @@ class MediaRepositoryImpl @Inject constructor(
 
     override suspend fun deleteMediaById(mediaId: Long) {
         mediaItemDao.deleteById(mediaId)
+    }
+
+    override suspend fun deleteMediaByFolderPrefix(relativePathPrefix: String): Int {
+        val normalized = normalizeRelativePath(relativePathPrefix)
+        if (normalized.isEmpty()) return 0
+        return mediaItemDao.deleteByFolderPrefix(
+            prefix = normalized,
+            escapedPrefix = escapeSqlLike(normalized)
+        )
     }
 
     override suspend fun deleteMissingMedia(): Int = mediaItemDao.deleteMissing()

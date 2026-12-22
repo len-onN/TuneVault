@@ -12,11 +12,46 @@ interface DownloadTaskDao {
     @Query("SELECT * FROM download_tasks ORDER BY createdAtEpochMs DESC, id ASC")
     fun observeTasks(): Flow<List<DownloadTaskEntity>>
 
+    @Query("SELECT * FROM download_tasks ORDER BY createdAtEpochMs DESC, id ASC")
+    suspend fun getAllTasks(): List<DownloadTaskEntity>
+
     @Query("SELECT * FROM download_tasks WHERE id = :taskId LIMIT 1")
     fun observeTaskById(taskId: String): Flow<DownloadTaskEntity?>
 
     @Query("SELECT * FROM download_tasks WHERE id = :taskId LIMIT 1")
     suspend fun getTaskById(taskId: String): DownloadTaskEntity?
+
+    @Query(
+        """
+        UPDATE download_tasks
+        SET targetRelativePath = CASE
+            WHEN targetRelativePath = :oldPrefix THEN :newPrefix
+            WHEN :newPrefix = '' THEN SUBSTR(targetRelativePath, LENGTH(:oldPrefix) + 2)
+            ELSE :newPrefix || '/' || SUBSTR(targetRelativePath, LENGTH(:oldPrefix) + 2)
+        END
+        WHERE targetRelativePath = :oldPrefix
+           OR targetRelativePath LIKE :escapedOldPrefix || '/%' ESCAPE '\'
+        """
+    )
+    suspend fun updateTargetPathPrefix(
+        oldPrefix: String,
+        escapedOldPrefix: String,
+        newPrefix: String
+    ): Int
+
+    @Query(
+        """
+        UPDATE download_tasks
+        SET targetRelativePath = :fallbackPath
+        WHERE targetRelativePath = :oldPrefix
+           OR targetRelativePath LIKE :escapedOldPrefix || '/%' ESCAPE '\'
+        """
+    )
+    suspend fun resetTargetPathForPrefix(
+        oldPrefix: String,
+        escapedOldPrefix: String,
+        fallbackPath: String
+    ): Int
 
     @Upsert
     suspend fun upsertTask(entity: DownloadTaskEntity)

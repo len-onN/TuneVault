@@ -13,7 +13,9 @@ import com.personal.tunevault.domain.model.LocalMediaMetadata
 import com.personal.tunevault.domain.model.MediaType
 import com.personal.tunevault.domain.model.MonitoredRoot
 import com.personal.tunevault.domain.model.SafFileEntry
+import com.personal.tunevault.domain.model.SubfolderInspection
 import com.personal.tunevault.domain.service.StorageGateway
+import com.personal.tunevault.domain.util.FolderPathUtils
 import dagger.hilt.android.qualifiers.ApplicationContext
 import java.io.BufferedInputStream
 import java.io.File
@@ -115,6 +117,132 @@ class SafStorageManager @Inject constructor(
         when (val resolved = resolveOrCreateDirectory(rootDoc, normalized)) {
             is AppResult.Success -> AppResult.Success(normalized)
             is AppResult.Failure -> resolved
+        }
+    }
+
+    override suspend fun inspectSubfolder(
+        treeUri: String,
+        relativePath: String
+    ): AppResult<SubfolderInspection, DomainError> = runStorageCall("inspect SAF subfolder") {
+        val normalized = FolderPathUtils.normalizeRelativePath(relativePath)
+        if (normalized.isEmpty()) {
+            return@runStorageCall AppResult.Failure(
+                DomainError.InvalidInput("A Pasta Geral (raiz) não pode ser inspecionada para exclusão.")
+            )
+        }
+
+        val (rootUri, rootDoc) = resolveReadableRoot(treeUri)
+            ?: return@runStorageCall AppResult.Failure(
+                DomainError.PermissionDenied("Cannot read SAF root directory: $treeUri")
+            )
+
+        val (_, targetDir) = findParentAndTarget(rootDoc, normalized)
+            ?: return@runStorageCall AppResult.Failure(
+                DomainError.NotFound("Pasta não encontrada: $normalized")
+            )
+
+        val counts = countSubfolderContentsWithContract(rootUri, targetDir.uri)
+            ?: countSubfolderContentsWithDocumentFile(targetDir)
+
+        AppResult.Success(
+            SubfolderInspection(
+                relativePath = normalized,
+                directFileCount = counts.directFiles,
+                totalFileCount = counts.totalFiles,
+                directSubfolderCount = counts.directSubfolders,
+                totalSubfolderCount = counts.totalSubfolders
+            )
+        )
+    }
+
+    override suspend fun renameSubfolder(
+        treeUri: String,
+        oldRelativePath: String,
+        newFolderName: String
+    ): AppResult<String, DomainError> = runStorageCall("rename SAF subfolder") {
+        val normalizedOld = FolderPathUtils.normalizeRelativePath(oldRelativePath)
+        if (normalizedOld.isEmpty()) {
+            return@runStorageCall AppResult.Failure(
+                DomainError.InvalidInput("A Pasta Geral (raiz) não pode ser renomeada.")
+            )
+        }
+
+        val validatedName = when (val validation = FolderPathUtils.validateSingleFolderName(newFolderName)) {
+            is AppResult.Success -> validation.data
+            is AppResult.Failure -> return@runStorageCall validation
+        }
+
+        val (_, rootDoc) = resolveWritableRoot(treeUri)
+            ?: return@runStorageCall AppResult.Failure(
+                DomainError.PermissionDenied("Cannot write to SAF root directory: $treeUri")
+            )
+
+        val (parentDir, targetDir) = findParentAndTarget(rootDoc, normalizedOld)
+            ?: return@runStorageCall AppResult.Failure(
+                DomainError.NotFound("Pasta não encontrada: $normalizedOld")
+            )
+
+        val conflict = parentDir.listFiles().any { sibling ->
+            sibling.uri != targetDir.uri &&
+                sibling.name?.equals(validatedName, ignoreCase = true) == true
+        }
+        if (conflict) {
+            return@runStorageCall AppResult.Failure(
+                DomainError.InvalidInput("Já existe um item com o nome \"$validatedName\" neste local.")
+            )
+        }
+
+        val renamedByContract = runCatching {
+            DocumentsContract.renameDocument(context.contentResolver, targetDir.uri, validatedName) != null
+        }.getOrDefault(false)
+
+        val renamed = renamedByContract || runCatching { targetDir.renameTo(validatedName) }.getOrDefault(false)
+        if (!renamed) {
+            return@runStorageCall AppResult.Failure(
+                DomainError.Storage("Não foi possível renomear a pasta \"$normalizedOld\".")
+            )
+        }
+
+        val parentPath = FolderPathUtils.parentPathOf(normalizedOld)
+        AppResult.Success(FolderPathUtils.joinPath(parentPath, validatedName))
+    }
+
+    override suspend fun deleteSubfolder(
+        treeUri: String,
+        relativePath: String,
+        moveContentsToParent: Boolean
+    ): AppResult<Unit, DomainError> = runStorageCall("delete SAF subfolder") {
+        val normalized = FolderPathUtils.normalizeRelativePath(relativePath)
+        if (normalized.isEmpty()) {
+            return@runStorageCall AppResult.Failure(
+                DomainError.InvalidInput("A Pasta Geral (raiz) não pode ser excluída.")
+            )
+        }
+
+        val (_, rootDoc) = resolveWritableRoot(treeUri)
+            ?: return@runStorageCall AppResult.Failure(
+                DomainError.PermissionDenied("Cannot write to SAF root directory: $treeUri")
+            )
+
+        val (parentDir, targetDir) = findParentAndTarget(rootDoc, normalized)
+            ?: return@runStorageCall AppResult.Failure(
+                DomainError.NotFound("Pasta não encontrada: $normalized")
+            )
+
+        if (moveContentsToParent) {
+            when (val moveResult = moveDirectoryContentsToParent(targetDir, parentDir)) {
+                is AppResult.Success -> Unit
+                is AppResult.Failure -> return@runStorageCall moveResult
+            }
+        }
+
+        val deleted = deleteRecursively(targetDir)
+        if (deleted) {
+            AppResult.Success(Unit)
+        } else {
+            AppResult.Failure(
+                DomainError.Storage("Não foi possível excluir a pasta \"$normalized\".")
+            )
         }
     }
 
@@ -407,6 +535,320 @@ class SafStorageManager @Inject constructor(
 
         return AppResult.Success(current)
     }
+
+    private fun findChildCaseInsensitive(
+        parent: DocumentFile,
+        segment: String
+    ): DocumentFile? {
+        parent.findFile(segment)?.let { return it }
+        return parent.listFiles().firstOrNull { child ->
+            child.name?.equals(segment, ignoreCase = true) == true
+        }
+    }
+
+    private fun findParentAndTarget(
+        rootDoc: DocumentFile,
+        normalizedRelativePath: String
+    ): Pair<DocumentFile, DocumentFile>? {
+        val segments = normalizedRelativePath.split('/').filter { it.isNotEmpty() }
+        if (segments.isEmpty()) return null
+
+        var parent = rootDoc
+        for (index in segments.indices) {
+            val child = findChildCaseInsensitive(parent, segments[index]) ?: return null
+            if (!child.isDirectory) return null
+            if (index == segments.lastIndex) {
+                return parent to child
+            }
+            parent = child
+        }
+        return null
+    }
+
+    private fun countSubfolderContentsWithContract(
+        rootUri: Uri,
+        targetUri: Uri
+    ): FolderCounts? {
+        val targetDocId = runCatching { DocumentsContract.getDocumentId(targetUri) }.getOrNull()
+            ?: return null
+
+        val queue = ArrayDeque<Pair<String, Int>>()
+        val visited = hashSetOf(targetDocId)
+        queue.addLast(targetDocId to 0)
+
+        var directFiles = 0
+        var totalFiles = 0
+        var directSubfolders = 0
+        var totalSubfolders = 0
+        var isFirstQuery = true
+
+        while (queue.isNotEmpty()) {
+            val (parentDocId, depth) = queue.removeFirst()
+            val childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(rootUri, parentDocId)
+            val cursor = context.contentResolver.query(
+                childrenUri,
+                CHILD_PROJECTION,
+                null,
+                null,
+                null
+            )
+
+            if (cursor == null) {
+                if (isFirstQuery) return null
+                continue
+            }
+            isFirstQuery = false
+
+            cursor.use { c ->
+                val idCol = c.getColumnIndex(DocumentsContract.Document.COLUMN_DOCUMENT_ID)
+                val nameCol = c.getColumnIndex(DocumentsContract.Document.COLUMN_DISPLAY_NAME)
+                val mimeCol = c.getColumnIndex(DocumentsContract.Document.COLUMN_MIME_TYPE)
+                if (idCol < 0 || nameCol < 0 || mimeCol < 0) return null
+
+                while (c.moveToNext()) {
+                    val childDocId = c.getString(idCol) ?: continue
+                    val displayName = c.getString(nameCol)?.trim().orEmpty()
+                    if (displayName.isEmpty() || displayName.startsWith(".")) continue
+
+                    val mimeType = c.getString(mimeCol).orEmpty()
+                    if (mimeType == DocumentsContract.Document.MIME_TYPE_DIR) {
+                        totalSubfolders++
+                        if (depth == 0) directSubfolders++
+                        if (visited.add(childDocId)) {
+                            queue.addLast(childDocId to (depth + 1))
+                        }
+                    } else {
+                        totalFiles++
+                        if (depth == 0) directFiles++
+                    }
+                }
+            }
+        }
+
+        return FolderCounts(
+            directFiles = directFiles,
+            totalFiles = totalFiles,
+            directSubfolders = directSubfolders,
+            totalSubfolders = totalSubfolders
+        )
+    }
+
+    private fun countSubfolderContentsWithDocumentFile(
+        directory: DocumentFile
+    ): FolderCounts {
+        var directFiles = 0
+        var totalFiles = 0
+        var directSubfolders = 0
+        var totalSubfolders = 0
+
+        fun visit(dir: DocumentFile, depth: Int) {
+            for (child in dir.listFiles()) {
+                val name = child.name?.trim().orEmpty()
+                if (name.isEmpty() || name.startsWith(".")) continue
+                if (child.isDirectory) {
+                    totalSubfolders++
+                    if (depth == 0) directSubfolders++
+                    visit(child, depth + 1)
+                } else {
+                    totalFiles++
+                    if (depth == 0) directFiles++
+                }
+            }
+        }
+
+        visit(directory, 0)
+        return FolderCounts(
+            directFiles = directFiles,
+            totalFiles = totalFiles,
+            directSubfolders = directSubfolders,
+            totalSubfolders = totalSubfolders
+        )
+    }
+
+    private fun moveDirectoryContentsToParent(
+        sourceDir: DocumentFile,
+        targetParent: DocumentFile
+    ): AppResult<Unit, DomainError> {
+        val sourceName = sourceDir.name?.trim().orEmpty()
+        val deferredRenames = mutableListOf<Pair<DocumentFile, String>>()
+
+        for (child in sourceDir.listFiles()) {
+            val childName = child.name?.trim().orEmpty()
+            if (childName.isEmpty()) continue
+
+            val collidesWithSourceDir = child.isDirectory &&
+                sourceName.isNotEmpty() &&
+                childName.equals(sourceName, ignoreCase = true)
+            val existingSibling = findChildCaseInsensitive(targetParent, childName)
+            val hasConflict = existingSibling != null
+
+            if (!hasConflict && !collidesWithSourceDir) {
+                val movedUri = runCatching {
+                    DocumentsContract.moveDocument(
+                        context.contentResolver,
+                        child.uri,
+                        sourceDir.uri,
+                        targetParent.uri
+                    )
+                }.getOrNull()
+                if (movedUri != null) {
+                    continue
+                }
+            }
+
+            if (child.isDirectory) {
+                val destinationDir = when {
+                    collidesWithSourceDir -> {
+                        val tempName = "__tunevault_move_${System.nanoTime()}"
+                        val tempDir = targetParent.createDirectory(tempName)
+                            ?: return AppResult.Failure(
+                                DomainError.Storage("Não foi possível mover a subpasta \"$childName\" para a pasta pai.")
+                            )
+                        deferredRenames += tempDir to childName
+                        tempDir
+                    }
+                    existingSibling != null && existingSibling.isDirectory -> existingSibling
+                    existingSibling != null -> {
+                        val uniqueName = resolveUniqueFileName(targetParent, childName)
+                        targetParent.createDirectory(uniqueName)
+                            ?: return AppResult.Failure(
+                                DomainError.Storage("Não foi possível criar subpasta destino \"$uniqueName\".")
+                            )
+                    }
+                    else -> {
+                        targetParent.createDirectory(childName)
+                            ?: return AppResult.Failure(
+                                DomainError.Storage("Não foi possível criar subpasta destino \"$childName\".")
+                            )
+                    }
+                }
+
+                when (val mergeResult = moveDirectoryContentsToParent(child, destinationDir)) {
+                    is AppResult.Success -> Unit
+                    is AppResult.Failure -> return mergeResult
+                }
+
+                if (!deleteRecursively(child)) {
+                    return AppResult.Failure(
+                        DomainError.Storage("Não foi possível remover a subpasta vazia \"$childName\" após mover os arquivos.")
+                    )
+                }
+            } else {
+                val copied = copyDocumentFileToDirectory(child, targetParent)
+                if (!copied) {
+                    return AppResult.Failure(
+                        DomainError.Storage("Não foi possível mover o arquivo \"$childName\" para a pasta pai.")
+                    )
+                }
+                val deletedSource = runCatching {
+                    DocumentsContract.deleteDocument(context.contentResolver, child.uri)
+                }.getOrDefault(false) || runCatching { child.delete() }.getOrDefault(false)
+                if (!deletedSource) {
+                    return AppResult.Failure(
+                        DomainError.Storage("Arquivo \"$childName\" copiado, mas não foi possível remover a origem.")
+                    )
+                }
+            }
+        }
+
+        if (deferredRenames.isNotEmpty()) {
+            // Best-effort note: callers delete sourceDir right after this method succeeds, so if
+            // we rename temp folders here they might still collide with sourceDir. Delete sourceDir
+            // only if empty before renaming deferred temp folders.
+            if (sourceDir.listFiles().isEmpty()) {
+                deleteRecursively(sourceDir)
+                for ((tempDir, desiredName) in deferredRenames) {
+                    val renamedByContract = runCatching {
+                        DocumentsContract.renameDocument(context.contentResolver, tempDir.uri, desiredName) != null
+                    }.getOrDefault(false)
+                    if (!renamedByContract) {
+                        runCatching { tempDir.renameTo(desiredName) }
+                    }
+                }
+            }
+        }
+
+        return AppResult.Success(Unit)
+    }
+
+    private fun copyDocumentFileToDirectory(
+        sourceFile: DocumentFile,
+        targetParent: DocumentFile
+    ): Boolean {
+        val originalName = sourceFile.name?.trim()?.takeIf { it.isNotEmpty() } ?: return false
+        val targetName = resolveUniqueFileName(targetParent, originalName)
+        val mimeType = sourceFile.type?.takeIf { it.isNotBlank() }
+            ?: SupportedMediaFormats.mimeTypeForFileName(originalName)
+
+        val destDoc = targetParent.createFile(mimeType, targetName) ?: return false
+        return try {
+            val input = context.contentResolver.openInputStream(sourceFile.uri)
+                ?: throw IOException("Null InputStream for ${sourceFile.uri}")
+            val output = context.contentResolver.openOutputStream(destDoc.uri, "w")
+                ?: throw IOException("Null OutputStream for ${destDoc.uri}")
+
+            input.use { inp ->
+                output.use { out ->
+                    val buffer = ByteArray(COPY_BUFFER_SIZE_BYTES)
+                    while (true) {
+                        val read = inp.read(buffer)
+                        if (read < 0) break
+                        out.write(buffer, 0, read)
+                    }
+                    out.flush()
+                }
+            }
+            true
+        } catch (e: Throwable) {
+            runCatching { destDoc.delete() }
+            if (e is CancellationException) throw e
+            false
+        }
+    }
+
+    private fun resolveUniqueFileName(
+        parentDir: DocumentFile,
+        originalName: String
+    ): String {
+        if (findChildCaseInsensitive(parentDir, originalName) == null) {
+            return originalName
+        }
+        val dotIndex = originalName.lastIndexOf('.')
+        val stem = if (dotIndex > 0) originalName.substring(0, dotIndex) else originalName
+        val ext = if (dotIndex > 0) originalName.substring(dotIndex) else ""
+
+        var counter = 2
+        while (counter < 10_000) {
+            val candidate = "$stem ($counter)$ext"
+            if (findChildCaseInsensitive(parentDir, candidate) == null) {
+                return candidate
+            }
+            counter++
+        }
+        return "${stem}_${System.currentTimeMillis()}$ext"
+    }
+
+    private fun deleteRecursively(doc: DocumentFile): Boolean {
+        if (!doc.exists()) return true
+        val deletedDirect = runCatching {
+            DocumentsContract.deleteDocument(context.contentResolver, doc.uri)
+        }.getOrDefault(false)
+        if (deletedDirect) return true
+
+        if (doc.isDirectory) {
+            for (child in doc.listFiles()) {
+                if (!deleteRecursively(child)) return false
+            }
+        }
+        return runCatching { doc.delete() }.getOrDefault(false)
+    }
+
+    private data class FolderCounts(
+        val directFiles: Int,
+        val totalFiles: Int,
+        val directSubfolders: Int,
+        val totalSubfolders: Int
+    )
 
     /**
      * Iterative BFS traversal using `DocumentsContract` child queries to minimize SAF IPC overhead.

@@ -221,6 +221,24 @@ interface MediaItemDao {
         isMissing: Boolean
     )
 
+    @Query(
+        """
+        UPDATE media_items
+        SET relativePath = CASE
+            WHEN relativePath = :oldPrefix THEN :newPrefix
+            WHEN :newPrefix = '' THEN SUBSTR(relativePath, LENGTH(:oldPrefix) + 2)
+            ELSE :newPrefix || '/' || SUBSTR(relativePath, LENGTH(:oldPrefix) + 2)
+        END
+        WHERE relativePath = :oldPrefix
+           OR relativePath LIKE :escapedOldPrefix || '/%' ESCAPE '\'
+        """
+    )
+    suspend fun updateRelativePathPrefix(
+        oldPrefix: String,
+        escapedOldPrefix: String,
+        newPrefix: String
+    ): Int
+
     @Query("UPDATE media_items SET isMissing = :isMissing WHERE id IN (:mediaIds)")
     suspend fun markMissing(mediaIds: List<Long>, isMissing: Boolean)
 
@@ -232,6 +250,18 @@ interface MediaItemDao {
 
     @Query("DELETE FROM media_items WHERE id = :mediaId")
     suspend fun deleteById(mediaId: Long)
+
+    @Query(
+        """
+        DELETE FROM media_items
+        WHERE relativePath = :prefix
+           OR relativePath LIKE :escapedPrefix || '/%' ESCAPE '\'
+        """
+    )
+    suspend fun deleteByFolderPrefix(
+        prefix: String,
+        escapedPrefix: String
+    ): Int
 
     @Query("DELETE FROM media_items WHERE isMissing = 1")
     suspend fun deleteMissing(): Int

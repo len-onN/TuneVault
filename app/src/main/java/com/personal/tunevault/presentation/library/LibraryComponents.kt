@@ -272,8 +272,13 @@ fun FolderRow(
     isSelected: Boolean,
     onClick: () -> Unit,
     onPlayDirect: () -> Unit,
+    onCreateSubfolderHere: () -> Unit = {},
+    onRename: () -> Unit = {},
+    onDelete: () -> Unit = {},
+    canManage: Boolean = true,
     modifier: Modifier = Modifier
 ) {
+    var menuExpanded by remember { mutableStateOf(false) }
     val indentation = (folder.depth * 18).dp
     val containerColor = if (isSelected) {
         MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.6f)
@@ -302,12 +307,12 @@ fun FolderRow(
                 .fillMaxWidth()
                 .padding(
                     start = TuneVaultSpacing.Large + indentation,
-                    end = TuneVaultSpacing.Medium,
+                    end = TuneVaultSpacing.Small,
                     top = TuneVaultSpacing.Small + 2.dp,
                     bottom = TuneVaultSpacing.Small + 2.dp
                 ),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(TuneVaultSpacing.Medium)
+            horizontalArrangement = Arrangement.spacedBy(TuneVaultSpacing.Small)
         ) {
             Icon(
                 imageVector = if (isSelected || folder.hasChildFolders) {
@@ -349,6 +354,60 @@ fun FolderRow(
                     contentDescription = "Tocar pasta ${folder.displayName}",
                     modifier = Modifier.size(20.dp)
                 )
+            }
+            Box {
+                IconButton(
+                    onClick = { menuExpanded = true },
+                    enabled = canManage
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.MoreVert,
+                        contentDescription = "Opções da pasta ${folder.displayName}"
+                    )
+                }
+                DropdownMenu(
+                    expanded = menuExpanded,
+                    onDismissRequest = { menuExpanded = false }
+                ) {
+                    DropdownMenuItem(
+                        text = { Text("Criar subpasta aqui") },
+                        leadingIcon = { Icon(Icons.Outlined.CreateNewFolder, contentDescription = null) },
+                        onClick = {
+                            menuExpanded = false
+                            onCreateSubfolderHere()
+                        }
+                    )
+                    if (!folder.isGeneralFolder) {
+                        DropdownMenuItem(
+                            text = { Text("Renomear") },
+                            leadingIcon = { Icon(Icons.Outlined.Edit, contentDescription = null) },
+                            onClick = {
+                                menuExpanded = false
+                                onRename()
+                            }
+                        )
+                        HorizontalDivider()
+                        DropdownMenuItem(
+                            text = {
+                                Text(
+                                    text = "Excluir",
+                                    color = MaterialTheme.colorScheme.error
+                                )
+                            },
+                            leadingIcon = {
+                                Icon(
+                                    Icons.Outlined.DeleteOutline,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.error
+                                )
+                            },
+                            onClick = {
+                                menuExpanded = false
+                                onDelete()
+                            }
+                        )
+                    }
+                }
             }
         }
     }

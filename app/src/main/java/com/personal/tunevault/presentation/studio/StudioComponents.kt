@@ -94,6 +94,9 @@ import com.personal.tunevault.domain.model.SlicingTimeline
 import com.personal.tunevault.domain.model.TracklistCandidate
 import com.personal.tunevault.playback.controller.PreviewMode
 import com.personal.tunevault.playback.controller.TransitionPhase
+import com.personal.tunevault.presentation.common.FolderBrowserDialog
+import com.personal.tunevault.presentation.common.FolderManagementUiState
+import com.personal.tunevault.presentation.common.FolderSelectionField
 import com.personal.tunevault.presentation.common.MediaArtworkImage
 import com.personal.tunevault.presentation.common.RemoteThumbnailImage
 import java.util.Locale
@@ -1086,6 +1089,9 @@ fun SliceExportDialog(
     folders: List<String>,
     playlists: List<Playlist>,
     isLinkedLibraryItem: Boolean,
+    folderManagement: FolderManagementUiState = FolderManagementUiState(),
+    suggestedFolderPath: String? = null,
+    canManageFolders: Boolean = true,
     onUpdate: (
         targetRelativePath: String?,
         createPlaylist: Boolean?,
@@ -1097,11 +1103,16 @@ fun SliceExportDialog(
         deleteSourceAfterSlice: Boolean?
     ) -> Unit,
     onCreateSubfolder: (String) -> Unit,
+    onApplySuggestedFolder: (String) -> Unit = onCreateSubfolder,
+    onRenameFolder: (oldRelativePath: String, newFolderName: String) -> Unit = { _, _ -> },
+    onRequestDeleteFolder: (relativePath: String) -> Unit = {},
+    onConfirmDeleteFolder: (relativePath: String, moveContentsToParent: Boolean) -> Unit = { _, _ -> },
+    onDismissDeleteFolderPrompt: () -> Unit = {},
+    onClearFolderError: () -> Unit = {},
     onConfirm: () -> Unit,
     onDismiss: () -> Unit
 ) {
-    var showNewFolderField by remember { mutableStateOf(false) }
-    var newFolderName by remember { mutableStateOf("") }
+    var showFolderBrowser by remember { mutableStateOf(false) }
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -1115,64 +1126,15 @@ fun SliceExportDialog(
                     .verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(TuneVaultSpacing.Medium)
             ) {
-                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Text(
-                        text = "Pasta de destino (SAF)",
-                        style = MaterialTheme.typography.labelLarge
-                    )
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        folders.forEach { folder ->
-                            val label = folder.ifBlank { "Pasta Geral" }
-                            FilterChip(
-                                selected = state.targetRelativePath == folder,
-                                onClick = {
-                                    onUpdate(folder, null, null, null, false, null, false, null)
-                                },
-                                leadingIcon = {
-                                    Icon(Icons.Outlined.Folder, contentDescription = null, modifier = Modifier.size(16.dp))
-                                },
-                                label = { Text(label) }
-                            )
-                        }
-                        FilterChip(
-                            selected = showNewFolderField,
-                            onClick = { showNewFolderField = !showNewFolderField },
-                            leadingIcon = {
-                                Icon(Icons.Outlined.CreateNewFolder, contentDescription = null, modifier = Modifier.size(16.dp))
-                            },
-                            label = { Text("+ Nova") }
-                        )
-                    }
-                    if (showNewFolderField) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(TuneVaultSpacing.Small)
-                        ) {
-                            OutlinedTextField(
-                                value = newFolderName,
-                                onValueChange = { newFolderName = it },
-                                label = { Text("Ex: Rock/Pink Floyd") },
-                                singleLine = true,
-                                modifier = Modifier.weight(1f)
-                            )
-                            Button(
-                                onClick = {
-                                    onCreateSubfolder(newFolderName)
-                                    newFolderName = ""
-                                    showNewFolderField = false
-                                },
-                                enabled = newFolderName.isNotBlank() && !state.isCreatingSubfolder
-                            ) {
-                                Text("Criar")
-                            }
-                        }
-                    }
-                }
+                FolderSelectionField(
+                    selectedRelativePath = state.targetRelativePath,
+                    label = "Pasta de destino (SAF)",
+                    enabled = !folderManagement.isBusy,
+                    suggestedPath = if (canManageFolders) suggestedFolderPath else null,
+                    isApplyingSuggestion = state.isCreatingSubfolder,
+                    onOpenBrowser = { showFolderBrowser = true },
+                    onApplySuggestedPath = onApplySuggestedFolder
+                )
 
                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     Text(
@@ -1295,6 +1257,31 @@ fun SliceExportDialog(
             TextButton(onClick = onDismiss) { Text("Cancelar") }
         }
     )
+
+    if (showFolderBrowser) {
+        FolderBrowserDialog(
+            initialSelectedPath = state.targetRelativePath,
+            availableFolders = folders,
+            managementState = folderManagement,
+            suggestedPath = if (canManageFolders) suggestedFolderPath else null,
+            canManageFolders = canManageFolders,
+            onCreateSubfolder = onCreateSubfolder,
+            onRenameFolder = onRenameFolder,
+            onRequestDeleteFolder = onRequestDeleteFolder,
+            onConfirmDeleteFolder = onConfirmDeleteFolder,
+            onDismissDeleteFolderPrompt = onDismissDeleteFolderPrompt,
+            onClearError = onClearFolderError,
+            onApplySuggestedPath = onApplySuggestedFolder,
+            onConfirmSelection = { path ->
+                onUpdate(path, null, null, null, false, null, false, null)
+                showFolderBrowser = false
+            },
+            onDismiss = {
+                onClearFolderError()
+                showFolderBrowser = false
+            }
+        )
+    }
 }
 
 @Composable

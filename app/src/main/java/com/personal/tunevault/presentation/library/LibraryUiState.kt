@@ -4,6 +4,7 @@ import com.personal.tunevault.domain.model.MediaItem
 import com.personal.tunevault.domain.model.MediaType
 import com.personal.tunevault.domain.model.Playlist
 import com.personal.tunevault.domain.model.PlaylistWithItems
+import com.personal.tunevault.presentation.common.FolderManagementUiState
 
 enum class LibraryTab(val label: String) {
     ALL("Tudo"),
@@ -59,6 +60,7 @@ data class LibraryUiState(
     val primaryRootUri: String? = null,
     val isReconciling: Boolean = false,
     val isCreatingSubfolder: Boolean = false,
+    val folderManagement: FolderManagementUiState = FolderManagementUiState(),
     val snackbarMessage: String? = null,
     val errorMessage: String? = null
 )

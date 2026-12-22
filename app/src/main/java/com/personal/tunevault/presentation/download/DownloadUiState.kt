@@ -7,6 +7,8 @@ import com.personal.tunevault.domain.model.DownloadTask
 import com.personal.tunevault.domain.model.Playlist
 import com.personal.tunevault.domain.model.VideoInfo
 import com.personal.tunevault.domain.model.VideoQuality
+import com.personal.tunevault.domain.util.FolderPathUtils
+import com.personal.tunevault.presentation.common.FolderManagementUiState
 
 /**
  * Shared immutable state for [DownloadConfigSheetContent], used both by the main Download tab
@@ -33,6 +35,7 @@ data class DownloadConfigState(
     val selectedPlaylistId: Long? = null,
     val isCreatingFolder: Boolean = false,
     val folderError: String? = null,
+    val folderManagement: FolderManagementUiState = FolderManagementUiState(),
     val isCreatingPlaylist: Boolean = false,
     val playlistError: String? = null,
     val isEnqueuing: Boolean = false,
@@ -43,6 +46,12 @@ data class DownloadConfigState(
 
     val needsStorageSetup: Boolean
         get() = primaryRootUri.isNullOrBlank()
+
+    val suggestedFolderPath: String?
+        get() = FolderPathUtils.suggestFromVideoMetadata(
+            title = videoInfo?.title,
+            uploader = videoInfo?.uploader
+        )
 
     val displayTitle: String
         get() = videoInfo?.title?.takeIf { it.isNotBlank() }

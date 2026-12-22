@@ -9,7 +9,9 @@ import com.personal.tunevault.domain.model.SlicingDraft
 import com.personal.tunevault.domain.model.SlicingTimeline
 import com.personal.tunevault.domain.model.TracklistCandidate
 import com.personal.tunevault.domain.service.AlbumSliceWorkState
+import com.personal.tunevault.domain.util.FolderPathUtils
 import com.personal.tunevault.playback.controller.PreviewPlaybackState
+import com.personal.tunevault.presentation.common.FolderManagementUiState
 
 enum class StudioViewMode {
     HUB,
@@ -115,6 +117,7 @@ data class SlicingStudioUiState(
     val segmentEditorDialog: SegmentEditorDialogState = SegmentEditorDialogState(),
     val metadataDialog: DraftMetadataDialogState = DraftMetadataDialogState(),
     val exportDialog: SliceExportDialogState = SliceExportDialogState(),
+    val folderManagement: FolderManagementUiState = FolderManagementUiState(),
     val libraryPickerDialog: LibraryMediaPickerDialogState = LibraryMediaPickerDialogState(),
     val snackbarMessage: String? = null,
     val errorMessage: String? = null
@@ -140,4 +143,10 @@ data class SlicingStudioUiState(
 
     val effectiveDurationMs: Long
         get() = maxOf(timeline.totalDurationMs, previewState.durationMs)
+
+    val suggestedExportFolderPath: String?
+        get() = FolderPathUtils.suggestArtistAlbumPath(
+            artist = activeDraft?.artistName,
+            albumOrTitle = activeDraft?.albumTitle
+        )
 }

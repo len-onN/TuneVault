@@ -20,6 +20,7 @@ import com.personal.tunevault.domain.model.Playlist
 import com.personal.tunevault.domain.model.PlaylistWithItems
 import com.personal.tunevault.domain.model.SafFileEntry
 import com.personal.tunevault.domain.model.SegmentSource
+import com.personal.tunevault.domain.model.SubfolderInspection
 import com.personal.tunevault.domain.model.SliceProgress
 import com.personal.tunevault.domain.model.SliceRequest
 import com.personal.tunevault.domain.model.SliceSegment
@@ -317,6 +318,12 @@ class DownloadAndSliceUseCasesTest {
             AppResult.Success(emptyList())
         override suspend fun createSubfolder(treeUri: String, relativePath: String): AppResult<String, DomainError> =
             AppResult.Success(relativePath)
+        override suspend fun inspectSubfolder(treeUri: String, relativePath: String): AppResult<SubfolderInspection, DomainError> =
+            AppResult.Success(SubfolderInspection(relativePath, 0, 0, 0, 0))
+        override suspend fun renameSubfolder(treeUri: String, oldRelativePath: String, newFolderName: String): AppResult<String, DomainError> =
+            AppResult.Success(newFolderName)
+        override suspend fun deleteSubfolder(treeUri: String, relativePath: String, moveContentsToParent: Boolean): AppResult<Unit, DomainError> =
+            AppResult.Success(Unit)
         override suspend fun listSupportedFiles(treeUri: String): AppResult<List<SafFileEntry>, DomainError> =
             AppResult.Success(emptyList())
         override suspend fun copyLocalFileToSaf(
@@ -352,6 +359,9 @@ class DownloadAndSliceUseCasesTest {
         override fun observeTasks(): Flow<List<DownloadTask>> = emptyFlow()
         override fun observeTaskById(taskId: String): Flow<DownloadTask?> = emptyFlow()
         override suspend fun getTaskById(taskId: String): DownloadTask? = tasks[taskId]
+        override suspend fun getAllTasksSnapshot(): List<DownloadTask> = tasks.values.toList()
+        override suspend fun updateTargetPathPrefix(oldPrefix: String, newPrefix: String): Int = 0
+        override suspend fun resetTargetPathForPrefix(oldPrefix: String, fallbackPath: String): Int = 0
         override suspend fun upsertTask(task: DownloadTask) {
             tasks[task.id] = task
         }
@@ -394,10 +404,12 @@ class DownloadAndSliceUseCasesTest {
         }
         override suspend fun upsertAllMedia(items: List<MediaItem>): List<Long> = items.map { upsertMedia(it) }
         override suspend fun updateMediaLocation(mediaId: Long, documentUri: String, relativePath: String, fileName: String, isMissing: Boolean) = Unit
+        override suspend fun updateRelativePathPrefix(oldPrefix: String, newPrefix: String): Int = 0
         override suspend fun markMissing(mediaIds: List<Long>, isMissing: Boolean) = Unit
         override suspend fun updateLastPlayedPosition(mediaId: Long, positionMs: Long) = Unit
         override suspend fun updateRawDescription(mediaId: Long, rawDescription: String?) = Unit
         override suspend fun deleteMediaById(mediaId: Long) { items.remove(mediaId) }
+        override suspend fun deleteMediaByFolderPrefix(relativePathPrefix: String): Int = 0
         override suspend fun deleteMissingMedia(): Int = 0
         override suspend fun getMonitoredRootsSnapshot(): List<MonitoredRoot> = emptyList()
         override suspend fun upsertMonitoredRoot(root: MonitoredRoot): Long = 1L
@@ -458,6 +470,9 @@ class DownloadAndSliceUseCasesTest {
         override suspend fun getDraftById(draftId: Long): SlicingDraft? = drafts[draftId]
         override suspend fun getDraftBySourceFile(sourceFilePath: String): SlicingDraft? =
             drafts.values.firstOrNull { it.sourceFilePath == sourceFilePath }
+        override suspend fun getAllDraftsSnapshot(): List<SlicingDraft> = drafts.values.toList()
+        override suspend fun updateTargetPathPrefix(oldPrefix: String, newPrefix: String): Int = 0
+        override suspend fun resetTargetPathForPrefix(oldPrefix: String, fallbackPath: String): Int = 0
         override suspend fun upsertDraft(draft: SlicingDraft): Long {
             val id = if (draft.id > 0L) draft.id else nextId++
             drafts[id] = draft.copy(id = id)

@@ -2,6 +2,8 @@ package com.personal.tunevault.data.repository
 
 import com.personal.tunevault.data.local.db.dao.DownloadTaskDao
 import com.personal.tunevault.data.local.db.entity.DownloadTaskEntity
+import com.personal.tunevault.data.local.db.mapper.escapeSqlLike
+import com.personal.tunevault.data.local.db.mapper.normalizeRelativePath
 import com.personal.tunevault.data.local.db.mapper.toDomain
 import com.personal.tunevault.data.local.db.mapper.toEntity
 import com.personal.tunevault.domain.model.DownloadStatus
@@ -25,6 +27,30 @@ class DownloadTaskRepositoryImpl @Inject constructor(
 
     override suspend fun getTaskById(taskId: String): DownloadTask? =
         downloadTaskDao.getTaskById(taskId)?.toDomain()
+
+    override suspend fun getAllTasksSnapshot(): List<DownloadTask> =
+        downloadTaskDao.getAllTasks().map(DownloadTaskEntity::toDomain)
+
+    override suspend fun updateTargetPathPrefix(oldPrefix: String, newPrefix: String): Int {
+        val normalizedOld = normalizeRelativePath(oldPrefix)
+        if (normalizedOld.isEmpty()) return 0
+        val normalizedNew = normalizeRelativePath(newPrefix)
+        return downloadTaskDao.updateTargetPathPrefix(
+            oldPrefix = normalizedOld,
+            escapedOldPrefix = escapeSqlLike(normalizedOld),
+            newPrefix = normalizedNew
+        )
+    }
+
+    override suspend fun resetTargetPathForPrefix(oldPrefix: String, fallbackPath: String): Int {
+        val normalizedOld = normalizeRelativePath(oldPrefix)
+        if (normalizedOld.isEmpty()) return 0
+        return downloadTaskDao.resetTargetPathForPrefix(
+            oldPrefix = normalizedOld,
+            escapedOldPrefix = escapeSqlLike(normalizedOld),
+            fallbackPath = normalizeRelativePath(fallbackPath)
+        )
+    }
 
     override suspend fun upsertTask(task: DownloadTask) {
         downloadTaskDao.upsertTask(task.toEntity())

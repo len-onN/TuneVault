@@ -14,6 +14,10 @@ import com.personal.tunevault.domain.service.PlaybackController
 import com.personal.tunevault.domain.service.StorageGateway
 import com.personal.tunevault.domain.usecase.ReconcileLibraryUseCase
 import com.personal.tunevault.domain.usecase.playback.PlayScopeUseCase
+import com.personal.tunevault.domain.usecase.storage.DeleteFolderUseCase
+import com.personal.tunevault.domain.usecase.storage.RenameFolderUseCase
+import com.personal.tunevault.domain.util.FolderPathUtils
+import com.personal.tunevault.presentation.common.FolderDeletePromptState
 import dagger.hilt.android.lifecycle.HiltViewModel
 import javax.inject.Inject
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -39,7 +43,9 @@ class LibraryViewModel @Inject constructor(
     private val storageGateway: StorageGateway,
     private val reconcileLibraryUseCase: ReconcileLibraryUseCase,
     private val playScopeUseCase: PlayScopeUseCase,
-    private val playbackController: PlaybackController
+    private val playbackController: PlaybackController,
+    private val renameFolderUseCase: RenameFolderUseCase,
+    private val deleteFolderUseCase: DeleteFolderUseCase
 ) : ViewModel() {
 
     private val _uiState = MutableStateFlow(LibraryUiState())
@@ -381,7 +387,16 @@ class LibraryViewModel @Inject constructor(
         }
 
         viewModelScope.launch {
-            _uiState.update { it.copy(isCreatingSubfolder = true, errorMessage = null) }
+            _uiState.update {
+                it.copy(
+                    isCreatingSubfolder = true,
+                    errorMessage = null,
+                    folderManagement = it.folderManagement.copy(
+                        isCreatingFolder = true,
+                        errorMessage = null
+                    )
+                )
+            }
             when (val result = storageGateway.createSubfolder(treeUri, normalized)) {
                 is AppResult.Success -> {
                     val created = LibraryFolderBuilder.normalizePath(result.data).ifEmpty { normalized }
@@ -389,6 +404,10 @@ class LibraryViewModel @Inject constructor(
                     _uiState.update {
                         it.copy(
                             isCreatingSubfolder = false,
+                            folderManagement = it.folderManagement.copy(
+                                isCreatingFolder = false,
+                                errorMessage = null
+                            ),
                             snackbarMessage = "Subpasta \"$created\" criada."
                         )
                     }
@@ -397,11 +416,231 @@ class LibraryViewModel @Inject constructor(
                     _uiState.update {
                         it.copy(
                             isCreatingSubfolder = false,
-                            errorMessage = result.error.message
+                            errorMessage = result.error.message,
+                            folderManagement = it.folderManagement.copy(
+                                isCreatingFolder = false,
+                                errorMessage = result.error.message
+                            )
                         )
                     }
                 }
             }
+        }
+    }
+
+    fun onRenameFolder(oldRelativePath: String, newFolderName: String) {
+        val oldPath = LibraryFolderBuilder.normalizePath(oldRelativePath)
+        if (oldPath.isEmpty()) return
+
+        viewModelScope.launch {
+            _uiState.update {
+                it.copy(
+                    errorMessage = null,
+                    folderManagement = it.folderManagement.copy(
+                        isRenamingFolder = true,
+                        errorMessage = null
+                    )
+                )
+            }
+            when (val result = renameFolderUseCase(oldPath, newFolderName)) {
+                is AppResult.Success -> {
+                    val newPath = result.data.newRelativePath
+                    extraCreatedFolders.update { set ->
+                        set.map { folder ->
+                            FolderPathUtils.rewritePathPrefix(folder, oldPath, newPath) ?: folder
+                        }.filter { it.isNotEmpty() }.toSet()
+                    }
+                    safSubfolders.update { list ->
+                        list.map { folder ->
+                            FolderPathUtils.rewritePathPrefix(folder, oldPath, newPath) ?: folder
+                        }.filter { it.isNotEmpty() }.distinct()
+                    }
+                    _uiState.value.primaryRootUri?.takeIf { it.isNotBlank() }?.let(::refreshSafSubfolders)
+
+                    val currentDetail = selectedDetail.value
+                    val updatedDetail = if (currentDetail is LibraryDetailSelection.FolderDetail) {
+                        val rewritten = FolderPathUtils.rewritePathPrefix(currentDetail.relativePath, oldPath, newPath)
+                        if (rewritten != null) LibraryDetailSelection.FolderDetail(rewritten) else currentDetail
+                    } else {
+                        currentDetail
+                    }
+                    if (updatedDetail != currentDetail) {
+                        selectedDetail.value = updatedDetail
+                    }
+
+                    _uiState.update {
+                        it.copy(
+                            selectedDetail = updatedDetail,
+                            folderManagement = it.folderManagement.copy(
+                                isRenamingFolder = false,
+                                errorMessage = null
+                            ),
+                            snackbarMessage = "Pasta renomeada para \"$newPath\"."
+                        )
+                    }
+                }
+                is AppResult.Failure -> {
+                    _uiState.update {
+                        it.copy(
+                            errorMessage = result.error.message,
+                            folderManagement = it.folderManagement.copy(
+                                isRenamingFolder = false,
+                                errorMessage = result.error.message
+                            )
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    fun onRequestDeleteFolder(relativePath: String) {
+        val targetPath = LibraryFolderBuilder.normalizePath(relativePath)
+        if (targetPath.isEmpty()) return
+
+        viewModelScope.launch {
+            _uiState.update {
+                it.copy(
+                    errorMessage = null,
+                    folderManagement = it.folderManagement.copy(
+                        deletePrompt = FolderDeletePromptState.Inspecting(targetPath),
+                        errorMessage = null
+                    )
+                )
+            }
+            when (val result = deleteFolderUseCase.inspect(targetPath)) {
+                is AppResult.Success -> {
+                    _uiState.update {
+                        it.copy(
+                            folderManagement = it.folderManagement.copy(
+                                deletePrompt = FolderDeletePromptState.Ready(result.data)
+                            )
+                        )
+                    }
+                }
+                is AppResult.Failure -> {
+                    _uiState.update {
+                        it.copy(
+                            errorMessage = result.error.message,
+                            folderManagement = it.folderManagement.copy(
+                                deletePrompt = FolderDeletePromptState.Idle,
+                                errorMessage = result.error.message
+                            )
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    fun onDismissDeleteFolderPrompt() {
+        _uiState.update {
+            it.copy(
+                folderManagement = it.folderManagement.copy(
+                    deletePrompt = FolderDeletePromptState.Idle
+                )
+            )
+        }
+    }
+
+    fun onConfirmDeleteFolder(relativePath: String, moveContentsToParent: Boolean) {
+        val targetPath = LibraryFolderBuilder.normalizePath(relativePath)
+        if (targetPath.isEmpty()) return
+
+        viewModelScope.launch {
+            _uiState.update { current ->
+                val ready = current.folderManagement.deletePrompt as? FolderDeletePromptState.Ready
+                current.copy(
+                    errorMessage = null,
+                    folderManagement = current.folderManagement.copy(
+                        isDeletingFolder = true,
+                        deletePrompt = ready?.copy(isDeleting = true) ?: current.folderManagement.deletePrompt,
+                        errorMessage = null
+                    )
+                )
+            }
+            when (val result = deleteFolderUseCase(targetPath, moveContentsToParent)) {
+                is AppResult.Success -> {
+                    val parentPath = FolderPathUtils.parentPathOf(targetPath)
+                    extraCreatedFolders.update { set ->
+                        set.mapNotNull { folder ->
+                            when {
+                                !FolderPathUtils.isSameOrDescendant(folder, targetPath) -> folder
+                                moveContentsToParent -> FolderPathUtils.rewritePathPrefix(folder, targetPath, parentPath)
+                                    ?.takeIf { it.isNotEmpty() }
+                                else -> null
+                            }
+                        }.toSet()
+                    }
+                    safSubfolders.update { list ->
+                        list.mapNotNull { folder ->
+                            when {
+                                !FolderPathUtils.isSameOrDescendant(folder, targetPath) -> folder
+                                moveContentsToParent -> FolderPathUtils.rewritePathPrefix(folder, targetPath, parentPath)
+                                    ?.takeIf { it.isNotEmpty() }
+                                else -> null
+                            }
+                        }.distinct()
+                    }
+                    _uiState.value.primaryRootUri?.takeIf { it.isNotBlank() }?.let(::refreshSafSubfolders)
+
+                    val currentDetail = selectedDetail.value
+                    val updatedDetail = if (
+                        currentDetail is LibraryDetailSelection.FolderDetail &&
+                        FolderPathUtils.isSameOrDescendant(currentDetail.relativePath, targetPath)
+                    ) {
+                        LibraryDetailSelection.FolderDetail(parentPath)
+                    } else {
+                        currentDetail
+                    }
+                    if (updatedDetail != currentDetail) {
+                        selectedDetail.value = updatedDetail
+                    }
+
+                    val message = if (moveContentsToParent) {
+                        val destLabel = if (parentPath.isEmpty()) {
+                            LibraryFolderBuilder.GENERAL_FOLDER_DISPLAY_NAME
+                        } else {
+                            parentPath
+                        }
+                        "Pasta excluída e conteúdo movido para \"$destLabel\"."
+                    } else {
+                        "Pasta excluída."
+                    }
+                    _uiState.update {
+                        it.copy(
+                            selectedDetail = updatedDetail,
+                            folderManagement = it.folderManagement.copy(
+                                isDeletingFolder = false,
+                                deletePrompt = FolderDeletePromptState.Idle,
+                                errorMessage = null
+                            ),
+                            snackbarMessage = message
+                        )
+                    }
+                }
+                is AppResult.Failure -> {
+                    _uiState.update {
+                        it.copy(
+                            errorMessage = result.error.message,
+                            folderManagement = it.folderManagement.copy(
+                                isDeletingFolder = false,
+                                deletePrompt = FolderDeletePromptState.Idle,
+                                errorMessage = result.error.message
+                            )
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    fun onClearFolderError() {
+        _uiState.update {
+            it.copy(
+                errorMessage = null,
+                folderManagement = it.folderManagement.copy(errorMessage = null)
+            )
         }
     }
 

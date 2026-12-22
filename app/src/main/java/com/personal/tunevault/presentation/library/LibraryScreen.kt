@@ -25,10 +25,13 @@ import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.PlaylistAdd
 import androidx.compose.material.icons.automirrored.outlined.PlaylistAdd
 import androidx.compose.material.icons.outlined.CreateNewFolder
+import androidx.compose.material.icons.outlined.DeleteOutline
+import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.FolderOpen
 import androidx.compose.material.icons.outlined.LibraryMusic
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Search
@@ -37,12 +40,15 @@ import androidx.compose.material.icons.rounded.SwapVert
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -75,6 +81,11 @@ import com.personal.tunevault.core.designsystem.rememberAdaptivePaneTier
 import com.personal.tunevault.domain.model.MediaItem
 import com.personal.tunevault.domain.model.Playlist
 import com.personal.tunevault.domain.model.PlaylistWithItems
+import com.personal.tunevault.presentation.common.CreateSubfolderInParentDialog
+import com.personal.tunevault.presentation.common.DeleteFolderDialog
+import com.personal.tunevault.presentation.common.FolderBreadcrumbBar
+import com.personal.tunevault.presentation.common.FolderDeletePromptState
+import com.personal.tunevault.presentation.common.RenameFolderDialog
 
 @Composable
 fun LibraryRoute(
@@ -101,6 +112,10 @@ fun LibraryRoute(
         onEnqueueNext = viewModel::onEnqueueNext,
         onEnqueueAtEnd = viewModel::onEnqueueAtEnd,
         onCreateSubfolder = viewModel::onCreateSubfolder,
+        onRenameFolder = viewModel::onRenameFolder,
+        onRequestDeleteFolder = viewModel::onRequestDeleteFolder,
+        onConfirmDeleteFolder = viewModel::onConfirmDeleteFolder,
+        onDismissDeleteFolderPrompt = viewModel::onDismissDeleteFolderPrompt,
         onCreatePlaylist = viewModel::onCreatePlaylist,
         onUpdatePlaylist = viewModel::onUpdatePlaylist,
         onDeletePlaylist = viewModel::onDeletePlaylist,
@@ -135,6 +150,10 @@ fun LibraryScreen(
     onEnqueueNext: (MediaItem) -> Unit,
     onEnqueueAtEnd: (MediaItem) -> Unit,
     onCreateSubfolder: (String) -> Unit,
+    onRenameFolder: (oldRelativePath: String, newFolderName: String) -> Unit = { _, _ -> },
+    onRequestDeleteFolder: (relativePath: String) -> Unit = {},
+    onConfirmDeleteFolder: (relativePath: String, moveContentsToParent: Boolean) -> Unit = { _, _ -> },
+    onDismissDeleteFolderPrompt: () -> Unit = {},
     onCreatePlaylist: (name: String, description: String?, initialMediaId: Long?) -> Unit,
     onUpdatePlaylist: (playlistId: Long, name: String, description: String?) -> Unit,
     onDeletePlaylist: (playlistId: Long) -> Unit,
@@ -154,6 +173,7 @@ fun LibraryScreen(
 
     var showCreateSubfolderDialog by remember { mutableStateOf(false) }
     var subfolderParentHint by remember { mutableStateOf("") }
+    var folderPathToRename by remember { mutableStateOf<String?>(null) }
     var showCreatePlaylistDialog by remember { mutableStateOf(false) }
     var pendingInitialMediaForNewPlaylist by remember { mutableStateOf<MediaItem?>(null) }
     var playlistToEdit by remember { mutableStateOf<Playlist?>(null) }
@@ -288,13 +308,23 @@ fun LibraryScreen(
                     LibraryTab.FOLDERS -> {
                         val selectedFolderPath = (uiState.selectedDetail as? LibraryDetailSelection.FolderDetail)
                             ?.relativePath
+                        val canManageFolders = !uiState.primaryRootUri.isNullOrBlank() &&
+                            !uiState.folderManagement.isBusy
                         if (twoPane) {
                             Row(modifier = Modifier.fillMaxSize()) {
                                 FolderListPane(
                                     folders = uiState.folders,
                                     selectedFolderPath = selectedFolderPath,
+                                    canManageFolders = canManageFolders,
+                                    isBusy = uiState.folderManagement.isBusy,
                                     onSelectFolder = onSelectFolder,
                                     onPlayFolderDirect = { path -> onPlayFolder(path, false, null, false) },
+                                    onCreateSubfolderHere = { parentPath ->
+                                        subfolderParentHint = parentPath
+                                        showCreateSubfolderDialog = true
+                                    },
+                                    onRenameFolder = { path -> folderPathToRename = path },
+                                    onDeleteFolder = onRequestDeleteFolder,
                                     onNewSubfolderClick = {
                                         subfolderParentHint = selectedFolderPath.orEmpty()
                                         showCreateSubfolderDialog = true
@@ -311,7 +341,15 @@ fun LibraryScreen(
                                     currentMediaId = uiState.currentlyPlayingMediaId,
                                     isPlaying = uiState.isCurrentlyPlaying,
                                     showBackButton = false,
+                                    canManageFolders = canManageFolders,
                                     onBack = onClearDetailSelection,
+                                    onNavigateToFolder = onSelectFolder,
+                                    onCreateSubfolderHere = { parentPath ->
+                                        subfolderParentHint = parentPath
+                                        showCreateSubfolderDialog = true
+                                    },
+                                    onRenameFolder = { path -> folderPathToRename = path },
+                                    onDeleteFolder = onRequestDeleteFolder,
                                     onToggleIncludeSubfolders = onToggleIncludeSubfolders,
                                     onPlayFolder = {
                                         onPlayFolder(selectedFolderPath.orEmpty(), uiState.includeSubfolders, null, false)
@@ -340,7 +378,15 @@ fun LibraryScreen(
                                 currentMediaId = uiState.currentlyPlayingMediaId,
                                 isPlaying = uiState.isCurrentlyPlaying,
                                 showBackButton = true,
+                                canManageFolders = canManageFolders,
                                 onBack = onClearDetailSelection,
+                                onNavigateToFolder = onSelectFolder,
+                                onCreateSubfolderHere = { parentPath ->
+                                    subfolderParentHint = parentPath
+                                    showCreateSubfolderDialog = true
+                                },
+                                onRenameFolder = { path -> folderPathToRename = path },
+                                onDeleteFolder = onRequestDeleteFolder,
                                 onToggleIncludeSubfolders = onToggleIncludeSubfolders,
                                 onPlayFolder = {
                                     onPlayFolder(selectedFolderPath, uiState.includeSubfolders, null, false)
@@ -362,8 +408,16 @@ fun LibraryScreen(
                             FolderListPane(
                                 folders = uiState.folders,
                                 selectedFolderPath = null,
+                                canManageFolders = canManageFolders,
+                                isBusy = uiState.folderManagement.isBusy,
                                 onSelectFolder = onSelectFolder,
                                 onPlayFolderDirect = { path -> onPlayFolder(path, false, null, false) },
+                                onCreateSubfolderHere = { parentPath ->
+                                    subfolderParentHint = parentPath
+                                    showCreateSubfolderDialog = true
+                                },
+                                onRenameFolder = { path -> folderPathToRename = path },
+                                onDeleteFolder = onRequestDeleteFolder,
                                 onNewSubfolderClick = {
                                     subfolderParentHint = ""
                                     showCreateSubfolderDialog = true
@@ -458,12 +512,38 @@ fun LibraryScreen(
     }
 
     if (showCreateSubfolderDialog) {
-        CreateSubfolderDialog(
-            parentHint = subfolderParentHint,
+        CreateSubfolderInParentDialog(
+            parentPath = subfolderParentHint,
             onDismiss = { showCreateSubfolderDialog = false },
-            onConfirm = { name ->
+            onConfirm = { fullPath ->
                 showCreateSubfolderDialog = false
-                onCreateSubfolder(name)
+                onCreateSubfolder(fullPath)
+            }
+        )
+    }
+
+    folderPathToRename?.let { targetPath ->
+        RenameFolderDialog(
+            currentRelativePath = targetPath,
+            onDismiss = { folderPathToRename = null },
+            onConfirm = { newName ->
+                folderPathToRename = null
+                onRenameFolder(targetPath, newName)
+            }
+        )
+    }
+
+    if (uiState.folderManagement.deletePrompt != FolderDeletePromptState.Idle) {
+        val deletingPath = when (val prompt = uiState.folderManagement.deletePrompt) {
+            is FolderDeletePromptState.Inspecting -> prompt.relativePath
+            is FolderDeletePromptState.Ready -> prompt.inspection.relativePath
+            FolderDeletePromptState.Idle -> ""
+        }
+        DeleteFolderDialog(
+            promptState = uiState.folderManagement.deletePrompt,
+            onDismiss = onDismissDeleteFolderPrompt,
+            onConfirmDelete = { moveToParent ->
+                onConfirmDeleteFolder(deletingPath, moveToParent)
             }
         )
     }
@@ -716,12 +796,20 @@ private fun AllMediaContent(
 private fun FolderListPane(
     folders: List<LibraryFolderSummary>,
     selectedFolderPath: String?,
+    canManageFolders: Boolean,
+    isBusy: Boolean,
     onSelectFolder: (String) -> Unit,
     onPlayFolderDirect: (String) -> Unit,
+    onCreateSubfolderHere: (String) -> Unit,
+    onRenameFolder: (String) -> Unit,
+    onDeleteFolder: (String) -> Unit,
     onNewSubfolderClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     Column(modifier = modifier) {
+        if (isBusy) {
+            LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+        }
         LazyColumn(
             modifier = Modifier
                 .weight(1f)
@@ -732,8 +820,12 @@ private fun FolderListPane(
                 FolderRow(
                     folder = folder,
                     isSelected = selectedFolderPath == folder.relativePath,
+                    canManage = canManageFolders,
                     onClick = { onSelectFolder(folder.relativePath) },
-                    onPlayDirect = { onPlayFolderDirect(folder.relativePath) }
+                    onPlayDirect = { onPlayFolderDirect(folder.relativePath) },
+                    onCreateSubfolderHere = { onCreateSubfolderHere(folder.relativePath) },
+                    onRename = { onRenameFolder(folder.relativePath) },
+                    onDelete = { onDeleteFolder(folder.relativePath) }
                 )
                 HorizontalDivider(
                     color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.3f)
@@ -742,6 +834,7 @@ private fun FolderListPane(
             item(key = "add_subfolder_action") {
                 OutlinedButton(
                     onClick = onNewSubfolderClick,
+                    enabled = canManageFolders,
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(TuneVaultSpacing.Large)
@@ -763,7 +856,12 @@ private fun FolderDetailPane(
     currentMediaId: Long?,
     isPlaying: Boolean,
     showBackButton: Boolean,
+    canManageFolders: Boolean,
     onBack: () -> Unit,
+    onNavigateToFolder: (String) -> Unit,
+    onCreateSubfolderHere: (String) -> Unit,
+    onRenameFolder: (String) -> Unit,
+    onDeleteFolder: (String) -> Unit,
     onToggleIncludeSubfolders: () -> Unit,
     onPlayFolder: () -> Unit,
     onShuffleFolder: () -> Unit,
@@ -776,8 +874,18 @@ private fun FolderDetailPane(
     modifier: Modifier = Modifier
 ) {
     val displayTitle = relativePath.ifBlank { LibraryFolderBuilder.GENERAL_FOLDER_DISPLAY_NAME }
+    var menuExpanded by remember { mutableStateOf(false) }
 
     Column(modifier = modifier) {
+        FolderBreadcrumbBar(
+            currentPath = relativePath,
+            onNavigateTo = onNavigateToFolder,
+            modifier = Modifier.padding(
+                start = TuneVaultSpacing.Medium,
+                end = TuneVaultSpacing.Medium,
+                top = TuneVaultSpacing.Small
+            )
+        )
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -808,6 +916,60 @@ private fun FolderDetailPane(
                 onClick = onToggleIncludeSubfolders,
                 label = { Text("Subpastas") }
             )
+            Box {
+                IconButton(
+                    onClick = { menuExpanded = true },
+                    enabled = canManageFolders
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.MoreVert,
+                        contentDescription = "Opções da pasta"
+                    )
+                }
+                DropdownMenu(
+                    expanded = menuExpanded,
+                    onDismissRequest = { menuExpanded = false }
+                ) {
+                    DropdownMenuItem(
+                        text = { Text("Criar subpasta aqui") },
+                        leadingIcon = { Icon(Icons.Outlined.CreateNewFolder, contentDescription = null) },
+                        onClick = {
+                            menuExpanded = false
+                            onCreateSubfolderHere(relativePath)
+                        }
+                    )
+                    if (relativePath.isNotEmpty()) {
+                        DropdownMenuItem(
+                            text = { Text("Renomear") },
+                            leadingIcon = { Icon(Icons.Outlined.Edit, contentDescription = null) },
+                            onClick = {
+                                menuExpanded = false
+                                onRenameFolder(relativePath)
+                            }
+                        )
+                        HorizontalDivider()
+                        DropdownMenuItem(
+                            text = {
+                                Text(
+                                    text = "Excluir",
+                                    color = MaterialTheme.colorScheme.error
+                                )
+                            },
+                            leadingIcon = {
+                                Icon(
+                                    Icons.Outlined.DeleteOutline,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.error
+                                )
+                            },
+                            onClick = {
+                                menuExpanded = false
+                                onDeleteFolder(relativePath)
+                            }
+                        )
+                    }
+                }
+            }
         }
 
         Row(

@@ -9,6 +9,7 @@ import com.personal.tunevault.domain.model.MediaType
 import com.personal.tunevault.domain.model.MonitoredRoot
 import com.personal.tunevault.domain.model.PlayScope
 import com.personal.tunevault.domain.model.SafFileEntry
+import com.personal.tunevault.domain.model.SubfolderInspection
 import com.personal.tunevault.domain.model.UserPreferences
 import com.personal.tunevault.domain.model.VideoQuality
 import com.personal.tunevault.domain.repository.MediaRepository
@@ -136,6 +137,15 @@ private class FakeStorageGateway(
     override suspend fun createSubfolder(treeUri: String, relativePath: String): AppResult<String, DomainError> =
         AppResult.Success(relativePath)
 
+    override suspend fun inspectSubfolder(treeUri: String, relativePath: String): AppResult<SubfolderInspection, DomainError> =
+        AppResult.Success(SubfolderInspection(relativePath, 0, 0, 0, 0))
+
+    override suspend fun renameSubfolder(treeUri: String, oldRelativePath: String, newFolderName: String): AppResult<String, DomainError> =
+        AppResult.Success(newFolderName)
+
+    override suspend fun deleteSubfolder(treeUri: String, relativePath: String, moveContentsToParent: Boolean): AppResult<Unit, DomainError> =
+        AppResult.Success(Unit)
+
     override suspend fun listSupportedFiles(treeUri: String): AppResult<List<SafFileEntry>, DomainError> =
         AppResult.Success(emptyList())
 
@@ -206,6 +216,8 @@ internal class InMemoryRootsMediaRepository : MediaRepository {
         isMissing: Boolean
     ) = Unit
 
+    override suspend fun updateRelativePathPrefix(oldPrefix: String, newPrefix: String): Int = 0
+
     override suspend fun markMissing(mediaIds: List<Long>, isMissing: Boolean) = Unit
 
     override suspend fun updateLastPlayedPosition(mediaId: Long, positionMs: Long) = Unit
@@ -213,6 +225,8 @@ internal class InMemoryRootsMediaRepository : MediaRepository {
     override suspend fun updateRawDescription(mediaId: Long, rawDescription: String?) = Unit
 
     override suspend fun deleteMediaById(mediaId: Long) = Unit
+
+    override suspend fun deleteMediaByFolderPrefix(relativePathPrefix: String): Int = 0
 
     override suspend fun deleteMissingMedia(): Int = 0
 
