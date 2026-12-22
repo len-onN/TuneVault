@@ -142,11 +142,16 @@ data class TimeSegment(
     val title: String,
     val startMs: Long,
     val endMs: Long?, // Pode ser null durante parsing antes de conhecer a duração final
-    val source: SegmentSource
+    val source: SegmentSource,
+    val referenceDurationMs: Long? = null, // Duração oficial de catálogo (ex.: MusicBrainz)
+    val isDurationEstimated: Boolean = false // True quando inferida por diferença do áudio local
 ) {
     init {
         require(startMs >= 0) { "startMs cannot be negative: $startMs" }
         require(endMs == null || endMs > startMs) { "endMs ($endMs) must be greater than startMs ($startMs)" }
+        require(referenceDurationMs == null || referenceDurationMs > 0L) {
+            "referenceDurationMs must be positive when provided: $referenceDurationMs"
+        }
     }
 }
 
@@ -156,10 +161,15 @@ data class SliceSegment(
     val trackNumber: Int,
     val title: String,
     val startMs: Long,
-    val endMs: Long
+    val endMs: Long,
+    val referenceDurationMs: Long? = null,
+    val isDurationEstimated: Boolean = false
 ) {
     init {
         require(startMs >= 0 && endMs > startMs) { "Invalid slice range: [$startMs, $endMs]" }
+        require(referenceDurationMs == null || referenceDurationMs > 0L) {
+            "referenceDurationMs must be positive when provided: $referenceDurationMs"
+        }
     }
     val durationMs: Long get() = endMs - startMs
 }
@@ -168,12 +178,41 @@ data class SlicingTimeline(
     val totalDurationMs: Long,
     val segments: List<SliceSegment>
 ) {
+    val hasReferenceDurations: Boolean
+        get() = segments.isNotEmpty() && segments.any { it.referenceDurationMs != null }
+
     /** Ajusta uma faixa e, se cascade=true, propaga o mesmo deltaMs para todas as faixas seguintes (k..N). */
     fun adjustStart(index: Int, deltaMs: Long, cascade: Boolean): SlicingTimeline { /* ... */ }
     fun adjustEnd(index: Int, deltaMs: Long, cascade: Boolean): SlicingTimeline { /* ... */ }
 
+    /** Reancora o início da faixa [index] no cursor do player (com cascata opcional). */
+    fun anchorStartAt(index: Int, playheadMs: Long, cascade: Boolean = true): SlicingTimeline { /* ... */ }
+
+    /** Recalcula faixas a partir de [referenceDurationMs] aplicando offset inicial + pausa uniforme entre faixas. */
+    fun recalculateFromReferenceDurations(
+        introOffsetMs: Long = 0L,
+        interTrackGapMs: Long = 0L
+    ): SlicingTimeline { /* ... */ }
+
+    /** Escala proporcionalmente as durações para caber na janela útil do áudio local [introOffsetMs..total-outroMarginMs]. */
+    fun scaleToAudioDuration(
+        introOffsetMs: Long = segments.firstOrNull()?.startMs ?: 0L,
+        outroMarginMs: Long = 0L
+    ): SlicingTimeline { /* ... */ }
+
     /** Encaixa fronteiras próximas (dentro de toleranceMs) aos intervalos reais de silêncio detectados. */
     fun snapToSilences(silences: List<LongRange>, toleranceMs: Long = 5_000L): SlicingTimeline { /* ... */ }
+
+    /**
+     * Alinhamento sequencial guiado por durações (RN-C05 / ADR-04): propaga a âncora real faixa a faixa
+     * (`expectedEnd[i] = actualStart[i] + referenceDuration[i]`), eliminando drift acumulado e preservando
+     * transições gapless quando não há silêncio próximo à fronteira prevista.
+     */
+    fun snapToSilencesGuidedByDurations(
+        silences: List<LongRange>,
+        toleranceMs: Long = 12_000L,
+        leadingToleranceMs: Long = 10_000L
+    ): SlicingTimeline { /* ... */ }
 }
 ```
 
@@ -309,6 +348,6 @@ erDiagram
 
 Cada sessão agêntica deve validar seu código com testes rápidos na JVM (`./gradlew testDebugUnitTest`), focando onde o retorno sobre investimento é alto:
 1. **`TimestampParserTest`:** Dezenas de variações reais de descrições e comentários do YouTube (`00:00`, `1:02:34`, `[03:12]`, timestamps no fim da linha, linhas de texto comuns misturadas).
-2. **`SlicingTimelineTest`:** Offset em cascata positivo/negativo, trava em `0ms` e `totalDurationMs`, hiatos de silêncio desvinculados, *Auto-Snap* em silêncios simulados e pilha de *Undo*.
+2. **`SlicingTimelineTest`:** Offset em cascata positivo/negativo, trava em `0ms` e `totalDurationMs` (sem inflar além do EOF), hiatos de silêncio desvinculados, calibração por `referenceDurationMs` (`introOffset` + `interTrackGap` + escala proporcional), *Auto-Snap* direto e sequencial guiado por durações (com faixas *gapless* misturadas a pausas longas) e pilha de *Undo*.
 3. **`LibraryAutoHealScannerTest`:** Simulação de arquivos movidos de `Pasta Geral` para `Subpasta A/B` e renomeados, comprovando que o `mediaId` original e as `PlaylistEntries`/`MediaChapters` permanecem 100% intactos.
 4. **`FfmpegCommandBuilderTest` & `SilenceDetectorParserTest`:** Validação determinística das listas de argumentos e parsing de logs do `silencedetect`.

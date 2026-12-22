@@ -22,6 +22,7 @@
 - [x] **Sessão 11** — UI Estúdio de Fatiamento Adaptativo (Phone & Tablet Two-Pane) + Validação Geral & APK Final `[Orchestrator (Carbon) / Neon (High)]` *(com `/compact` opcional)*
 - [x] **Sessão 12** — Resiliência MusicBrainz (HTTP 503): Retry/Backoff, Busca em 2 Etapas, `User-Agent` Ktor, Diagnóstico e Cache `[Gemini Helium (High)]`
 - [x] **Sessão 13** — Gerência Hierárquica de Pastas (Navegador Banda → Álbum, Renomear e Excluir Subpastas SAF) `[Gemini Neon (High)]`
+- [ ] **Sessão 14** — Calibração e Alinhamento de Minutagens MusicBrainz (Sequência + Duração, Multi-Disco, Proteção EOF e Snap Sequencial) `[Gemini Neon (High)]`
 
 ### 1.2. Handoff Notes Recentes (Memória Entre Chats)
 - **Sessão 13 concluída na branch `feat/hierarchical-folder-management` (criada a partir de `feat/musicbrainz-resilience`):** Camada `domain/` mantida 100% Kotlin puro (**0** imports proibidos) com novo `FolderPathUtils`, `SubfolderInspection`, extensão de `StorageGateway` (`inspectSubfolder`, `renameSubfolder`, `deleteSubfolder`), métodos de prefixo em `MediaRepository`/`SlicingDraftRepository`/`DownloadTaskRepository` e use cases `RenameFolderUseCase` + `DeleteFolderUseCase` (protegendo raiz e tarefas/fatiamentos ativos, validando nome/conflito, atualizando prefixos no Room e reconciliando via `ReconcileLibraryUseCase`).
@@ -276,4 +277,35 @@
   3. **`presentation/common/` (`FolderBrowserDialog` / `FolderBrowserSheet` reutilizável):** Navegador hierárquico com *breadcrumbs* (`Pasta Geral › Banda › Álbum`), navegação por clique na pasta, `[+ Nova Pasta aqui]` criando no nível atual (aceitando também `Banda/Álbum`), chip opcional **`✨ Sugerir: Artista / Álbum`**, botão `[✓ Selecionar esta pasta]` e menu `⋮` por pasta (`+ Criar subpasta aqui`, `✏️ Renomear`, `🗑️ Excluir` com fluxo distinto para pasta vazia vs. não vazia com opção de mover conteúdo para a pasta pai ou excluir tudo).
   4. **Integração nos 3 pontos de uso:** Substituir o seletor plano em `DownloadConfigSheetContent` (Download + overlay Firefox `ShareReceiverActivity`), substituir os chips horizontais em `SliceExportDialog` (Estúdio de Fatiamento) e adicionar o menu `⋮` completo (`+ Criar subpasta aqui`, `✏️ Renomear`, `🗑️ Excluir`) na aba **Pastas** da `LibraryScreen`.
   5. **Testes Unitários:** Criar testes para `RenameFolderUseCase`, `DeleteFolderUseCase` (pasta vazia, mover para pai, excluir tudo, bloqueio de raiz/conflito/tarefa ativa) e cobertura nos ViewModels afetados.
+- **Critério de Verificação:** `.\gradlew.bat testDebugUnitTest lintDebug assembleDebug` verde e zero imports `android.*` em `domain/`.
+
+---
+
+#### Sessão 14 — Calibração e Alinhamento de Minutagens MusicBrainz (Sequência + Duração, Multi-Disco, Proteção EOF e Snap Sequencial)
+- **Modelo Recomendado:** `Gemini Neon (High)` | **Usar `/compact`?** Não *(opcional antes da bateria final se o chat ficar longo)*.
+- **Contexto de Entrada (Ler Apenas):**
+  - `AGENTS.md`
+  - `docs/04-agentic-task-plan.md` (Status/Handoff Notes e ficha da **Sessão 14**)
+  - `docs/01-product-and-ux.md` (`RN-B03`, `RN-C04` e `RN-C05`)
+  - `docs/02-architecture-and-oop.md` (Seção `4` — `TimeSegment`, `SliceSegment` e `SlicingTimeline`, e Seção `6`)
+  - `docs/03-technical-adrs.md` (`ADR-03` item `3` e `ADR-04` item `2`)
+  - `TimeModels.kt`, `SlicingTimeline.kt`, `GatewayModels.kt`, `ReleaseCatalogGateway.kt`, `MusicBrainzDtos.kt`, `MusicBrainzTracklistProvider.kt`, `SliceSegmentsSerializer.kt`, `SlicingStudioUiState.kt`, `SlicingStudioViewModel.kt`, `StudioComponents.kt` e `SlicingStudioScreen.kt`
+- **Escopo de Escrita / Entregas:**
+  1. **`domain/` (100% Kotlin puro — zero imports `android.*`):**
+     - Estender `TimeSegment` e `SliceSegment` com `referenceDurationMs: Long? = null` e `isDurationEstimated: Boolean = false` (100% retrocompatíveis com defaults), além de enriquecer `TracklistCandidate` (duração oficial total `officialTotalDurationMs`, contagem/lista de faixas estimadas, rótulo de disco) e criar o modelo de inspeção `ReleaseTracklistInspection` (opções por disco vs. todos os discos + índice recomendado pelo menor `|Δ duração|`) no `ReleaseCatalogGateway`.
+     - Implementar em `SlicingTimeline`:
+       - Fábrica segura para faixas baseadas em duração (`fromTimeSegments` / `fromDurationSegments`) que **jamais** infla `totalDurationMs` acima da duração real do áudio local (`realAudioDurationMs`), encaixando proporcionalmente dentro de `[0, realAudioDurationMs]` quando `sum(durations) > realAudioDurationMs` sem descartar faixas e preservando `referenceDurationMs`;
+       - `anchorStartAt(index, playheadMs, cascade)` para reancorar uma faixa diretamente na posição atual do player de pré-escuta;
+       - `recalculateFromReferenceDurations(introOffsetMs, interTrackGapMs)` e `scaleToAudioDuration(introOffsetMs, outroMarginMs)`;
+       - `snapToSilencesGuidedByDurations(silences, toleranceMs = 12_000L, leadingToleranceMs = 10_000L)` propagando a âncora real faixa a faixa (`expectedEnd[i] = actualStart[i] + referenceDuration[i]`) para eliminar *drift* acumulado e preservar transições *gapless* quando não houver silêncio na fronteira prevista.
+  2. **`data/remote/musicbrainz/`, `data/tracklist/` e `data/local/db/mapper/`:**
+     - Atualizar `MusicBrainzDtos.kt` (`recording.video: Boolean? = null`) e `MusicBrainzTracklistProvider.kt` para: (a) filtrar mídias de vídeo/dados (`DVD`, `Blu-ray`, `CD-ROM`, `VCD`, `recording.video == true`); (b) expor opções por disco (`Disco 1`, `Disco 2`, ..., `Todos os discos`) quando houver `>= 2` mídias de áudio, sem requisições HTTP extras; (c) inferir a duração quando faltar `length` em **exatamente 1 faixa** e `targetAudioDurationMs` for suficiente, marcando `isDurationEstimated = true`.
+     - Atualizar `SliceSegmentsSerializer.kt` para persistir `referenceDurationMs` e `isDurationEstimated` com defaults retrocompatíveis (sem exigir migração de schema do `Room`).
+  3. **`presentation/studio/` (ViewModel + UI Adaptativa Phone/Tablet):**
+     - Corrigir `SlicingStudioViewModel.applyCandidate` e o listener de `previewController.state` para nunca inflar `timeline.totalDurationMs` além da duração real do áudio local; ativar `cascadeEnabled = true` automaticamente ao importar do MusicBrainz e rotear `onAlignToSilences()` para `snapToSilencesGuidedByDurations` quando `timeline.hasReferenceDurations` for verdadeiro.
+     - Atualizar `MusicBrainzImporterDialog` para exibir seletor rápido de disco quando a edição escolhida possuir múltiplos discos de áudio (destacando `★ Melhor encaixe` com a duração do áudio local).
+     - Adicionar no Editor do Estúdio o **Card/Banner de Calibração MusicBrainz** (`Áudio real vs Soma oficial`, badge `Δ`, alerta se exceder/divergir ou tiver faixa estimada `~`, controles rápidos de `Offset inicial + Pausa entre faixas` e `Ajustar proporcionalmente ao áudio`) e ação rápida **`📍 Início aqui`** em `SliceSegmentCard` para ancorar no cursor atual da pré-escuta.
+  4. **Testes Unitários:**
+     - Expandir `SlicingTimelineTest` (proteção contra estouro de EOF, `recalculateFromReferenceDurations`, `scaleToAudioDuration`, `anchorStartAt` e `snapToSilencesGuidedByDurations` vencendo drift acumulado de `> 15s` ao longo do álbum sem quebrar transições *gapless*);
+     - Expandir `TracklistProvidersTest` (filtro de DVD/vídeo, seleção multi-disco com recomendação por duração, inferência de 1 faixa sem `length` vs. rejeição de 2+ ausentes) e `SlicingStudioViewModelTest` (auto-cascata, proteção de `totalDurationMs`, seleção de disco, calibração e undo).
 - **Critério de Verificação:** `.\gradlew.bat testDebugUnitTest lintDebug assembleDebug` verde e zero imports `android.*` em `domain/`.

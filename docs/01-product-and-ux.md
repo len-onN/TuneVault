@@ -47,10 +47,15 @@ Para álbuns completos, shows (_setlists_) e coletâneas em um único vídeo, o 
 - **RN-B02 (Fonte 2 — Top Comentários e Comentário Fixado):**
   - Sob comando do usuário (_"Buscar nos Comentários"_), o app consulta apenas o comentário fixado + os ~25–30 comentários mais relevantes do vídeo (evitando download lento de milhares de comentários).
   - Filtra apenas comentários que contenham **2 ou mais timestamps válidos em ordem crescente**, exibindo quem comentou e quantas faixas foram detectadas para importação em 1 toque.
-- **RN-B03 (Fonte 3 — Base Oficial MusicBrainz + Cover Art Archive):**
-  - Pesquisa por `Artista` e `Álbum` (pré-preenchidos a partir do título do vídeo e editáveis), listando rapidamente as edições oficiais (_Releases_: ano, país, mídia CD/Digital/Vinil, quantidade de faixas e capa quadrada do Cover Art Archive) em **apenas 1 requisição** de busca (sem pré-carregar todas as tracklists antes da escolha).
-  - Ao tocar na edição correspondente ao upload, o app carrega sob demanda as faixas e durações oficiais daquele Release, converte as durações em milissegundos em timestamps acumulados (`início` e `fim`) e oferece aplicar a **capa quadrada oficial do álbum** para substituir a miniatura 16:9 do YouTube nos arquivos de áudio finais.
-  - Trata automaticamente respostas `HTTP 503` (rate-limit ou sobrecarga) com retry/backoff transparente e exibe mensagem clara de diagnóstico caso o servidor esteja sob limite global ou de IP compartilhado (CGNAT).
+- **RN-B03 (Fonte 3 — Base Oficial MusicBrainz + Cover Art Archive — Geração por Sequência + Duração):**
+  - **Premissa de Domínio:** A base do MusicBrainz fornece **sequência de faixas (`position`) + duração individual (`length` em ms)**, e **não** timestamps prontos do áudio corrido do YouTube (que frequentemente inclui vinheta inicial, pausas extras entre faixas, silêncio de virada de vinil ou pequenas diferenças de velocidade).
+  - **Etapa 1 (Busca Leve em 1 Requisição):** Pesquisa por `Artista` e `Álbum` (pré-preenchidos a partir do título do vídeo e editáveis), listando as edições oficiais (_Releases_: ano, país, mídia CD/Digital/Vinil, quantidade de faixas e capa quadrada do Cover Art Archive) sem pré-carregar todas as tracklists antes da escolha.
+  - **Etapa 2 (Inspeção por Disco, Tolerância a 1 Duração Ausente e Diagnóstico `Δ Duração`):**
+    - Filtra automaticamente mídias e faixas não-áudio de edições combo (ex.: `DVD`, `DVD-Video`, `Blu-ray`, `CD-ROM`, `VCD`, `data-track` ou `recording.video == true`).
+    - Em edições **Multi-Disco de áudio** (ex.: `2xCD Deluxe`, `2xVinyl`), apresenta opções de escopo no diálogo (**`Disco 1`**, **`Disco 2`**, ..., **`Todos os discos`**) exibindo a duração total de cada opção frente ao áudio local e destacando automaticamente (`★ Melhor encaixe`) a opção com menor divergência `|somaMB - audioDurationMs|`.
+    - **Inferência de 1 faixa sem duração:** Se faltar `length` em **apenas 1 faixa** (especialmente a última) e a duração real do áudio local for conhecida e suficiente (`audioDurationMs > somaConhecidas + duraçãoMínima`), o app infere a duração restante por diferença, marca a faixa como **estimada (`~`)** e permite a importação com aviso claro, rejeitando apenas edições com 2+ faixas sem duração (ou sem áudio local de referência).
+    - Exibe o comparativo `Áudio local vs Soma MusicBrainz (Δ)` e oferece aplicar a **capa quadrada oficial do álbum** em substituição à miniatura 16:9 do YouTube.
+  - Trata automaticamente respostas `HTTP 503`/`429` com retry/backoff transparente e diagnóstico claro (`global` vs `per-ip`/CGNAT).
 - **RN-B04 (Fonte 4 — Colagem Livre / Edição Manual):**
   - Permite colar texto copiado de qualquer fonte externa (Wikipedia, Discogs, Setlist.fm) aplicando o mesmo _Timestamp Parser_, além de adicionar, remover, unir ou dividir faixas manualmente.
 
@@ -67,11 +72,21 @@ Ambiente para validar e ajustar cirurgicamente as minutagens contra o áudio rea
 - **RN-C03 (Início e Fim Desvinculados — Remoção de Silêncios/Vinhetas):**
   - Cada faixa `i` possui `startMs` e `endMs` próprios (`0 <= startMs < endMs <= totalDurationMs`).
   - É permitido haver um **hiato (_gap_)** entre `endMs` da Faixa `i` e `startMs` da Faixa `i+1` — esse intervalo intermediário (silêncio longo, chiado, aplausos ou fala) é simplesmente descartado na exportação.
-- **RN-C04 (Offset em Cascata / Propagação de Deslocamento):**
+- **RN-C04 (Offset em Cascata, Ancoragem no Cursor e Calibração de Sequência + Duração):**
   - Botões de ajuste rápido (`-1.0s`, `-0.1s`, `+0.1s`, `+1.0s` + edição direta) contam com a chave **"Propagar para faixas seguintes"**.
   - Quando ativa ao ajustar a Faixa `k` em `Δt` (ex: `+3.5s` porque o vídeo tem uma vinheta inicial), todas as faixas da `k` até a última (`N`) são deslocadas em `Δt`, preservando intactas as faixas `1 .. k-1` já auditadas.
-- **RN-C05 (Encaixe Assistido em Silêncios — _Auto-Snap to Silence_):**
-  - Ação opcional _"Alinhar aos silêncios"_: executa detecção local de silêncio via `FFmpeg` (`silencedetect`) e ajusta marcadores de fim/início quando encontra um vale de silêncio dentro de uma janela de tolerância (ex: `±5s` da marcação atual), definindo o fim da faixa anterior no início do silêncio e o início da próxima no fim do silêncio. Possui botão **"Desfazer"** imediato.
+  - **Auto-ativação e Proteção de EOF para Fontes de Duração (`MUSICBRAINZ`):**
+    - Ao importar uma tracklist gerada por durações (`MUSICBRAINZ`), a chave **"Propagar em Cascata"** é ativada automaticamente (`true`) para que o ajuste do início da Faixa 1 desloque o álbum inteiro em vez de encurtar a faixa.
+    - A duração total da timeline **nunca** é esticada artificialmente além da duração real do arquivo de áudio local (`audioDurationMs`): caso a soma oficial exceda o áudio real, as faixas são encaixadas proporcionalmente dentro de `[0, audioDurationMs]` (preservando `referenceDurationMs` oficial de cada faixa) com alerta explícito de excesso (`⚠️ Soma oficial excede o áudio em +Xs`).
+  - **Ancoragem Rápida no Cursor (`📍 Início aqui`):** Cada faixa oferece ação de 1 toque para definir seu `startMs` exatamente na posição atual do player de pré-escuta (`playheadMs`), respeitando a propagação em cascata para reancorar rapidamente o restante do álbum durante a audição.
+  - **Barra/Painel de Calibração MusicBrainz no Estúdio:** Quando a origem ativa possuir durações de referência (`MUSICBRAINZ`), exibe resumo `Áudio: MM:SS vs Oficial: MM:SS (Δ)` e ações rápidas de recalibração em lote (reversíveis via `Desfazer`):
+    1. **Offset Inicial + Pausa Padrão entre Faixas (`introOffset` + `interTrackGap`):** recalcula as minutagens somando as durações oficiais com o atraso inicial e o intervalo fixo entre músicas;
+    2. **Ajuste Proporcional ao Áudio (_Scale/Fit to Audio_):** redistribui proporcionalmente as durações oficiais sobre a janela útil do áudio (ideal para rips de vinil/fita/PAL com `1%–4%` de variação de velocidade).
+- **RN-C05 (Encaixe Assistido em Silêncios — _Auto-Snap_ Direto e Sequencial Guiado por Durações):**
+  - Ação opcional _"Alinhar aos silêncios"_: executa detecção local de silêncio via `FFmpeg` (`silencedetect`), preserva decaimento natural (`+150ms`) e ataque (`-100ms`), e possui botão **"Desfazer"** imediato.
+  - Opera automaticamente no modo ideal conforme a natureza da tracklist:
+    - **Modo Direto (timestamps absolutos — YT Capítulos/Descrição/Comentários/Manual):** ajusta cada fronteira independentemente dentro de `±5s`.
+    - **Modo Sequencial Guiado por Durações (*Duration-Guided Anchored Snap* — `MUSICBRAINZ`):** ancora o início real da Faixa 1, prevê o fim de cada Faixa `i` como `inícioReal[i] + duraçãoOficial[i]`, encaixa no vale de silêncio local (janela ampliada, ex.: `±12s`) e usa o início real resultante da Faixa `i+1` como nova âncora para a faixa seguinte — eliminando o erro acumulado (*cumulative drift*) ao longo do álbum e mantendo transições contínuas (*gapless*) intactas quando não há silêncio entre duas músicas.
 - **RN-C06 (Exportação sem Perda e Metadados):**
   - Ao confirmar **"Fatiar e Salvar"**, o motor corta todas as faixas em lote (priorizando `-c copy` sem perda de qualidade e alta velocidade; aplicando re-encode apenas se o usuário pedir conversão de formato), grava tags completas (`Title`, `Artist`, `Album`, `TrackNumber`, `CoverArt`), indexa no banco na subpasta/playlist escolhidas e oferece excluir o arquivo bruto original.
 

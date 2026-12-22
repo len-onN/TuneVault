@@ -295,6 +295,32 @@ Vamos executar a **Sessão 13 (Gerência Hierárquica de Pastas: Navegador Banda
 
 ---
 
+## Sessão 14 — Calibração e Alinhamento de Minutagens MusicBrainz (Sequência + Duração, Multi-Disco, Proteção EOF e Snap Sequencial)
+- **Modelo para selecionar:** `Gemini Neon (High)`
+- **Usar `/compact`?** Não *(opcional antes da bateria final de testes/build)*
+
+```text
+Vamos executar a **Sessão 14 (Calibração e Alinhamento de Minutagens MusicBrainz: Sequência + Duração, Multi-Disco, Proteção EOF e Snap Sequencial)**.
+
+1. Leia primeiro (e apenas):
+   - `AGENTS.md`
+   - `docs/04-agentic-task-plan.md` (Status/Handoff Notes e ficha da **Sessão 14**)
+   - `docs/01-product-and-ux.md` (`RN-B03`, `RN-C04` e `RN-C05`)
+   - `docs/02-architecture-and-oop.md` (Seção 4 — `TimeSegment`, `SliceSegment` e `SlicingTimeline`, e Seção 6)
+   - `docs/03-technical-adrs.md` (`ADR-03` item 3 e `ADR-04` item 2)
+   - `TimeModels.kt`, `SlicingTimeline.kt`, `GatewayModels.kt`, `ReleaseCatalogGateway.kt`, `MusicBrainzDtos.kt`, `MusicBrainzTracklistProvider.kt`, `SliceSegmentsSerializer.kt`, `SlicingStudioUiState.kt`, `SlicingStudioViewModel.kt`, `StudioComponents.kt` e `SlicingStudioScreen.kt`
+
+2. Implemente integralmente as entregas da ficha da Sessão 14, mantendo `domain/` 100% Kotlin puro (zero imports `android.*`):
+   - Preservar `referenceDurationMs` e `isDurationEstimated` em `TimeSegment`/`SliceSegment` (e `SliceSegmentsSerializer` retrocompatível, sem migração Room), nunca inflar `SlicingTimeline.totalDurationMs` acima da duração real do áudio local (`realAudioDurationMs`), e adicionar em `SlicingTimeline` os métodos imutáveis `anchorStartAt`, `recalculateFromReferenceDurations`, `scaleToAudioDuration` e `snapToSilencesGuidedByDurations` (propagação sequencial de âncora faixa a faixa eliminando drift acumulado e preservando transições gapless);
+   - Filtrar mídias/faixas de vídeo ou dados (`DVD`, `Blu-ray`, `CD-ROM`, `recording.video == true`) no `MusicBrainzTracklistProvider`, suportar escolha de escopo em edições multi-disco (`Disco 1`, `Disco 2`, ..., `Todos os discos`, pré-destacando o melhor encaixe com a duração do áudio local sem requests HTTP extras) e inferir 1 faixa com `length == null` quando a duração do áudio local for conhecida;
+   - No Estúdio (`SlicingStudioViewModel` + UI Phone/Tablet): ativar `Propagar em Cascata` automaticamente ao importar do MusicBrainz, exibir seletor de disco no `MusicBrainzImporterDialog` quando aplicável, adicionar o Banner/Card de Calibração MusicBrainz (`Áudio vs Oficial`, `Δ`, offset inicial + pausa entre faixas, ajuste proporcional) e botão rápido `📍 Início aqui` por faixa no cursor da pré-escuta, roteando `Alinhar aos Silêncios` para o modo sequencial guiado por durações quando `hasReferenceDurations` estiver ativo;
+   - Expandir os testes unitários em `SlicingTimelineTest`, `TracklistProvidersTest`, `DbMappersAndSerializerTest` (se aplicável) e `SlicingStudioViewModelTest`.
+
+3. Valide com `.\gradlew.bat testDebugUnitTest lintDebug assembleDebug` até passar sem erros. Ao concluir, marque `[x]` na Sessão 14 em `docs/04-agentic-task-plan.md` e atualize `Handoff Notes Recentes`.
+```
+
+---
+
 ## Prompts Utilitários Extras
 
 ### A) Prompt de Retomada (Caso uma sessão seja interrompida no meio)
