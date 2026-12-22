@@ -14,6 +14,8 @@ import com.personal.tunevault.domain.service.AlbumSliceScheduler
 import com.personal.tunevault.domain.service.AudioSlicerGateway
 import com.personal.tunevault.domain.service.StorageGateway
 import com.personal.tunevault.domain.service.VideoExtractorGateway
+import com.personal.tunevault.domain.usecase.download.DrainDownloadQueueUseCase
+import com.personal.tunevault.domain.usecase.download.InspectYoutubePlaylistUseCase
 import com.personal.tunevault.domain.usecase.download.InspectYoutubeUrlUseCase
 import com.personal.tunevault.domain.usecase.download.RunDownloadTaskUseCase
 import com.personal.tunevault.domain.usecase.download.UpdateExtractorUseCase
@@ -71,6 +73,15 @@ object MediaWorkflowUseCasesModule {
     ): InspectYoutubeUrlUseCase = InspectYoutubeUrlUseCase(videoExtractorGateway)
 
     @Provides
+    fun provideInspectYoutubePlaylistUseCase(
+        videoExtractorGateway: VideoExtractorGateway,
+        mediaRepository: MediaRepository
+    ): InspectYoutubePlaylistUseCase = InspectYoutubePlaylistUseCase(
+        videoExtractorGateway = videoExtractorGateway,
+        mediaRepository = mediaRepository
+    )
+
+    @Provides
     fun provideUpdateExtractorUseCase(
         videoExtractorGateway: VideoExtractorGateway,
         preferencesRepository: PreferencesRepository
@@ -88,7 +99,8 @@ object MediaWorkflowUseCasesModule {
         chapterRepository: ChapterRepository,
         playlistRepository: PlaylistRepository,
         slicingDraftRepository: SlicingDraftRepository,
-        preferencesRepository: PreferencesRepository
+        preferencesRepository: PreferencesRepository,
+        audioSlicerGateway: AudioSlicerGateway
     ): RunDownloadTaskUseCase = RunDownloadTaskUseCase(
         videoExtractorGateway = videoExtractorGateway,
         storageGateway = storageGateway,
@@ -97,7 +109,17 @@ object MediaWorkflowUseCasesModule {
         chapterRepository = chapterRepository,
         playlistRepository = playlistRepository,
         slicingDraftRepository = slicingDraftRepository,
-        preferencesRepository = preferencesRepository
+        preferencesRepository = preferencesRepository,
+        audioSlicerGateway = audioSlicerGateway
+    )
+
+    @Provides
+    fun provideDrainDownloadQueueUseCase(
+        downloadTaskRepository: DownloadTaskRepository,
+        runDownloadTaskUseCase: RunDownloadTaskUseCase
+    ): DrainDownloadQueueUseCase = DrainDownloadQueueUseCase(
+        downloadTaskRepository = downloadTaskRepository,
+        runDownloadTaskUseCase = runDownloadTaskUseCase
     )
 
     @Provides

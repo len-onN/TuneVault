@@ -4,6 +4,7 @@ import com.personal.tunevault.domain.model.AudioFormat
 import com.personal.tunevault.domain.model.DownloadMode
 import com.personal.tunevault.domain.model.DownloadRequest
 import com.personal.tunevault.domain.model.VideoQuality
+import com.personal.tunevault.domain.service.VideoExtractorGateway
 import com.personal.tunevault.domain.util.YoutubeUrlSanitizer
 import com.yausername.youtubedl_android.YoutubeDLRequest
 import java.util.Locale
@@ -31,6 +32,27 @@ class YtDlpRequestBuilder @Inject constructor() {
             if (flatPlaylist) {
                 addOption("--flat-playlist")
             }
+            applyPlayerClientsOverride(youtubePlayerClientsOverride)
+        }
+    }
+
+    fun buildPlaylistInfoRequest(
+        canonicalPlaylistUrl: String,
+        maxEntries: Int = VideoExtractorGateway.DEFAULT_MAX_PLAYLIST_ENTRIES,
+        youtubePlayerClientsOverride: String? = null
+    ): YoutubeDLRequest {
+        val trimmed = canonicalPlaylistUrl.trim()
+        require(trimmed.isNotEmpty()) { "URL da playlist não pode estar vazia." }
+        val normalizedUrl = YoutubeUrlSanitizer.normalizePlaylistUrl(trimmed) ?: trimmed
+        val safeMax = maxEntries.coerceIn(1, MAX_ALLOWED_PLAYLIST_ENTRIES)
+        return YoutubeDLRequest(normalizedUrl).apply {
+            addOption("--dump-single-json")
+            addOption("--flat-playlist")
+            addOption("--yes-playlist")
+            addOption("--skip-download")
+            addOption("--no-warnings")
+            // Request one extra entry to accurately detect truncation beyond maxEntries.
+            addOption("--playlist-end", (safeMax + 1).toString())
             applyPlayerClientsOverride(youtubePlayerClientsOverride)
         }
     }
@@ -178,6 +200,7 @@ class YtDlpRequestBuilder @Inject constructor() {
     companion object {
         const val DEFAULT_MAX_COMMENTS = 30
         const val MAX_ALLOWED_COMMENTS = 100
+        const val MAX_ALLOWED_PLAYLIST_ENTRIES = 500
         const val OUTPUT_TEMPLATE = "%(title).120B [%(id)s].%(ext)s"
 
         internal fun formatSeconds(millis: Long): String {

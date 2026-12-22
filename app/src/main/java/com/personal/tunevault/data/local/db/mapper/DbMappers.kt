@@ -133,7 +133,14 @@ fun DownloadTaskEntity.toDomain(): DownloadTask = DownloadTask(
     rawTempFilePath = rawTempFilePath,
     errorMessage = errorMessage,
     requestedQuality = requestedQuality,
-    createdAtEpochMs = createdAtEpochMs
+    createdAtEpochMs = createdAtEpochMs,
+    batchId = batchId,
+    batchTitle = batchTitle,
+    sourcePlaylistUrl = sourcePlaylistUrl,
+    albumOverride = albumOverride,
+    artistOverride = artistOverride,
+    trackNumber = trackNumber,
+    trackTotal = trackTotal
 )
 
 fun DownloadTask.toEntity(): DownloadTaskEntity = DownloadTaskEntity(
@@ -150,7 +157,14 @@ fun DownloadTask.toEntity(): DownloadTaskEntity = DownloadTaskEntity(
     rawTempFilePath = rawTempFilePath,
     errorMessage = errorMessage,
     requestedQuality = requestedQuality,
-    createdAtEpochMs = createdAtEpochMs
+    createdAtEpochMs = createdAtEpochMs,
+    batchId = batchId,
+    batchTitle = batchTitle,
+    sourcePlaylistUrl = sourcePlaylistUrl,
+    albumOverride = albumOverride,
+    artistOverride = artistOverride,
+    trackNumber = trackNumber,
+    trackTotal = trackTotal
 )
 
 fun SlicingDraftEntity.toDomain(serializer: SliceSegmentsSerializer): SlicingDraft = SlicingDraft(

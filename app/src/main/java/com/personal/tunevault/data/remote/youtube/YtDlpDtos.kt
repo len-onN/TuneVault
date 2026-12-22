@@ -1,8 +1,11 @@
 package com.personal.tunevault.data.remote.youtube
 
+import com.personal.tunevault.domain.model.PlaylistEntryInfo
+import com.personal.tunevault.domain.model.PlaylistInfo
 import com.personal.tunevault.domain.model.VideoChapterInfo
 import com.personal.tunevault.domain.model.VideoComment
 import com.personal.tunevault.domain.model.VideoInfo
+import com.personal.tunevault.domain.service.VideoExtractorGateway
 import kotlin.math.roundToLong
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
@@ -46,6 +49,40 @@ data class YtDlpCommentDto(
     val text: String? = null,
     @SerialName("like_count") val likeCount: Int? = null,
     @SerialName("is_pinned") val isPinned: Boolean? = null
+)
+
+@Serializable
+data class YtDlpThumbnailDto(
+    val url: String? = null,
+    val width: Int? = null,
+    val height: Int? = null
+)
+
+@Serializable
+data class YtDlpPlaylistEntryDto(
+    val id: String? = null,
+    val url: String? = null,
+    val title: String? = null,
+    val uploader: String? = null,
+    val channel: String? = null,
+    val duration: Double? = null,
+    val availability: String? = null,
+    val thumbnails: List<YtDlpThumbnailDto>? = null,
+    val thumbnail: String? = null
+)
+
+@Serializable
+data class YtDlpPlaylistInfoDto(
+    val id: String? = null,
+    @SerialName("webpage_url") val webpageUrl: String? = null,
+    @SerialName("original_url") val originalUrl: String? = null,
+    val title: String? = null,
+    val uploader: String? = null,
+    val channel: String? = null,
+    val thumbnail: String? = null,
+    val thumbnails: List<YtDlpThumbnailDto>? = null,
+    @SerialName("playlist_count") val playlistCount: Int? = null,
+    val entries: List<YtDlpPlaylistEntryDto?>? = null
 )
 
 /**
@@ -146,5 +183,110 @@ object YtDlpJsonParser {
                     isPinned = comment.isPinned ?: false
                 )
             }
+    }
+
+    private val VIDEO_ID_REGEX = Regex("""^[A-Za-z0-9_-]{11}$""")
+    private val UNAVAILABLE_TITLE_MARKERS = setOf(
+        "[private video]",
+        "[deleted video]",
+        "[unavailable video]"
+    )
+    private val UNAVAILABLE_AVAILABILITIES = setOf(
+        "private",
+        "needs_auth",
+        "unavailable"
+    )
+
+    fun parsePlaylistInfo(
+        rawJson: String,
+        fallbackCanonicalUrl: String,
+        fallbackPlaylistId: String,
+        maxEntries: Int = VideoExtractorGateway.DEFAULT_MAX_PLAYLIST_ENTRIES,
+        json: Json
+    ): PlaylistInfo {
+        val payload = extractJsonObject(rawJson)
+        val dto = json.decodeFromString<YtDlpPlaylistInfoDto>(payload)
+        val safeMax = maxEntries.coerceAtLeast(1)
+
+        val playlistId = dto.id?.trim()?.takeIf { it.isNotEmpty() } ?: fallbackPlaylistId
+        val canonicalUrl = fallbackCanonicalUrl.ifBlank {
+            dto.webpageUrl?.trim()?.takeIf { it.isNotEmpty() }
+                ?: dto.originalUrl?.trim()?.takeIf { it.isNotEmpty() }
+                ?: "https://www.youtube.com/playlist?list=$playlistId"
+        }
+        val title = dto.title?.trim()?.takeIf { it.isNotEmpty() } ?: "Playlist $playlistId"
+        val uploader = dto.uploader?.trim()?.takeIf { it.isNotEmpty() }
+            ?: dto.channel?.trim()?.takeIf { it.isNotEmpty() }
+
+        val rawEntries = dto.entries.orEmpty()
+        val isTruncated = rawEntries.size > safeMax || (dto.playlistCount ?: 0) > safeMax
+        var unavailableCount = 0
+        val parsedEntries = mutableListOf<PlaylistEntryInfo>()
+
+        for (entry in rawEntries.take(safeMax)) {
+            if (entry == null) {
+                unavailableCount++
+                continue
+            }
+            val entryId = entry.id?.trim().orEmpty()
+            val entryTitle = entry.title?.trim().orEmpty()
+            val lowerTitle = entryTitle.lowercase()
+            val lowerAvailability = entry.availability?.trim()?.lowercase().orEmpty()
+
+            val isUnavailable = !VIDEO_ID_REGEX.matches(entryId) ||
+                lowerTitle in UNAVAILABLE_TITLE_MARKERS ||
+                lowerAvailability in UNAVAILABLE_AVAILABILITIES
+
+            if (isUnavailable) {
+                unavailableCount++
+                continue
+            }
+
+            val entryThumb = pickBestThumbnail(entry.thumbnail, entry.thumbnails)
+                ?: "https://i.ytimg.com/vi/$entryId/hqdefault.jpg"
+            val entryUploader = entry.uploader?.trim()?.takeIf { it.isNotEmpty() }
+                ?: entry.channel?.trim()?.takeIf { it.isNotEmpty() }
+                ?: uploader
+            val durationMs = ((entry.duration ?: 0.0) * 1_000.0).roundToLong().coerceAtLeast(0L)
+
+            parsedEntries += PlaylistEntryInfo(
+                index = parsedEntries.size + 1,
+                youtubeId = entryId,
+                canonicalUrl = "https://www.youtube.com/watch?v=$entryId",
+                title = entryTitle.ifEmpty { "Vídeo $entryId" },
+                uploader = entryUploader,
+                durationMs = durationMs,
+                thumbnailUrl = entryThumb,
+                isAvailable = true
+            )
+        }
+
+        val resolvedThumbnail = pickBestThumbnail(dto.thumbnail, dto.thumbnails)
+            ?: parsedEntries.firstOrNull()?.thumbnailUrl
+
+        return PlaylistInfo(
+            playlistId = playlistId,
+            canonicalUrl = canonicalUrl,
+            title = title,
+            uploader = uploader,
+            thumbnailUrl = resolvedThumbnail,
+            entries = parsedEntries,
+            isTruncated = isTruncated,
+            unavailableCount = unavailableCount
+        )
+    }
+
+    private fun pickBestThumbnail(
+        directUrl: String?,
+        candidates: List<YtDlpThumbnailDto>?
+    ): String? {
+        val direct = directUrl?.trim()?.takeIf { it.isNotEmpty() }
+        if (direct != null) return direct
+        return candidates
+            .orEmpty()
+            .filter { !it.url.isNullOrBlank() }
+            .maxByOrNull { (it.width ?: 0) * (it.height ?: 0) }
+            ?.url
+            ?.trim()
     }
 }

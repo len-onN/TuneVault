@@ -98,6 +98,35 @@ data class VideoInfo(
     val chapters: List<VideoChapterInfo> = emptyList()
 )
 
+data class PlaylistEntryInfo(
+    val index: Int,
+    val youtubeId: String,
+    val canonicalUrl: String,
+    val title: String,
+    val uploader: String? = null,
+    val durationMs: Long = 0L,
+    val thumbnailUrl: String? = null,
+    val isAvailable: Boolean = true,
+    val alreadyInLibrary: Boolean = false
+)
+
+data class PlaylistInfo(
+    val playlistId: String,
+    val canonicalUrl: String,
+    val title: String,
+    val uploader: String? = null,
+    val thumbnailUrl: String? = null,
+    val entries: List<PlaylistEntryInfo>,
+    val isTruncated: Boolean = false,
+    val unavailableCount: Int = 0
+) {
+    val availableEntries: List<PlaylistEntryInfo>
+        get() = entries.filter { it.isAvailable }
+
+    val totalDurationMs: Long
+        get() = availableEntries.sumOf { it.durationMs.coerceAtLeast(0L) }
+}
+
 data class VideoComment(
     val id: String,
     val author: String,

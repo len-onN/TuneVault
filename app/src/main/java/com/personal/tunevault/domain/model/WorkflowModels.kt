@@ -14,7 +14,14 @@ data class DownloadTask(
     val rawTempFilePath: String? = null,
     val errorMessage: String? = null,
     val requestedQuality: String? = null,
-    val createdAtEpochMs: Long = 0L
+    val createdAtEpochMs: Long = 0L,
+    val batchId: String? = null,
+    val batchTitle: String? = null,
+    val sourcePlaylistUrl: String? = null,
+    val albumOverride: String? = null,
+    val artistOverride: String? = null,
+    val trackNumber: Int? = null,
+    val trackTotal: Int? = null
 ) {
     init {
         require(id.isNotBlank()) { "DownloadTask id cannot be blank" }
@@ -27,12 +34,24 @@ data class DownloadTask(
         require(trimEndMs == null || trimEndMs > (trimStartMs ?: 0L)) {
             "trimEndMs ($trimEndMs) must be greater than trimStartMs (${trimStartMs ?: 0L})"
         }
+        require(trackNumber == null || trackNumber >= 1) {
+            "trackNumber must be >= 1: $trackNumber"
+        }
+        require(trackTotal == null || trackTotal >= 1) {
+            "trackTotal must be >= 1: $trackTotal"
+        }
+        require(trackNumber == null || trackTotal == null || trackNumber <= trackTotal) {
+            "trackNumber ($trackNumber) cannot exceed trackTotal ($trackTotal)"
+        }
     }
 
     val isTerminal: Boolean
         get() = status == DownloadStatus.COMPLETED ||
             status == DownloadStatus.FAILED ||
             status == DownloadStatus.CANCELLED
+
+    val isPartOfBatch: Boolean
+        get() = !batchId.isNullOrBlank()
 }
 
 data class SlicingDraft(

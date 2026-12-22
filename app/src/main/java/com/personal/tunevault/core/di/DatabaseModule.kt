@@ -48,7 +48,9 @@ object DatabaseModule {
         context,
         TuneVaultDatabase::class.java,
         TuneVaultDatabase.DATABASE_NAME
-    ).build()
+    )
+        .addMigrations(TuneVaultDatabase.MIGRATION_1_2)
+        .build()
 
     @Provides
     fun provideMonitoredRootDao(database: TuneVaultDatabase): MonitoredRootDao =

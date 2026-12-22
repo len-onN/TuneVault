@@ -11,6 +11,8 @@ import com.personal.tunevault.domain.repository.PlaylistRepository
 import com.personal.tunevault.domain.repository.PreferencesRepository
 import com.personal.tunevault.domain.service.StorageGateway
 import com.personal.tunevault.domain.usecase.download.EnqueueDownloadUseCase
+import com.personal.tunevault.domain.usecase.download.EnqueuePlaylistBatchUseCase
+import com.personal.tunevault.domain.usecase.download.InspectYoutubePlaylistUseCase
 import com.personal.tunevault.domain.usecase.download.InspectYoutubeUrlUseCase
 import com.personal.tunevault.domain.usecase.storage.DeleteFolderUseCase
 import com.personal.tunevault.domain.usecase.storage.RenameFolderUseCase
@@ -34,7 +36,9 @@ sealed interface ShareReceiverEvent {
 @HiltViewModel
 class ShareReceiverViewModel @Inject constructor(
     inspectYoutubeUrlUseCase: InspectYoutubeUrlUseCase,
+    inspectYoutubePlaylistUseCase: InspectYoutubePlaylistUseCase,
     enqueueDownloadUseCase: EnqueueDownloadUseCase,
+    enqueuePlaylistBatchUseCase: EnqueuePlaylistBatchUseCase,
     storageGateway: StorageGateway,
     mediaRepository: MediaRepository,
     playlistRepository: PlaylistRepository,
@@ -46,7 +50,9 @@ class ShareReceiverViewModel @Inject constructor(
     private val configController = DownloadConfigController(
         scope = viewModelScope,
         inspectYoutubeUrlUseCase = inspectYoutubeUrlUseCase,
+        inspectYoutubePlaylistUseCase = inspectYoutubePlaylistUseCase,
         enqueueDownloadUseCase = enqueueDownloadUseCase,
+        enqueuePlaylistBatchUseCase = enqueuePlaylistBatchUseCase,
         storageGateway = storageGateway,
         mediaRepository = mediaRepository,
         playlistRepository = playlistRepository,
@@ -101,6 +107,28 @@ class ShareReceiverViewModel @Inject constructor(
         }
     }
 
+    fun onInspectionScopeSelected(scope: TargetInspectionScope) =
+        configController.selectInspectionScope(scope)
+
+    fun onTogglePlaylistEntry(youtubeId: String) =
+        configController.togglePlaylistEntry(youtubeId)
+
+    fun onSelectAllPlaylistEntries() = configController.selectAllPlaylistEntries()
+
+    fun onSelectOnlyNewPlaylistEntries() = configController.selectOnlyNewPlaylistEntries()
+
+    fun onClearPlaylistSelection() = configController.clearPlaylistSelection()
+
+    fun onPlaylistAlbumTitleChanged(value: String) = configController.setPlaylistAlbumTitle(value)
+
+    fun onPlaylistArtistChanged(value: String) = configController.setPlaylistArtist(value)
+
+    fun onCreateLocalPlaylistForBatchChanged(enabled: Boolean) =
+        configController.setCreateLocalPlaylistForBatch(enabled)
+
+    fun onApplyBatchNumberingChanged(enabled: Boolean) =
+        configController.setApplyBatchNumberingAndMetadata(enabled)
+
     fun onModeSelected(mode: DownloadMode) = configController.selectMode(mode)
 
     fun onVideoQualitySelected(quality: VideoQuality) = configController.selectVideoQuality(quality)
@@ -141,10 +169,20 @@ class ShareReceiverViewModel @Inject constructor(
         viewModelScope.launch {
             when (val result = configController.enqueue()) {
                 is AppResult.Success -> {
-                    val label = when (result.data.mode) {
-                        DownloadMode.VIDEO -> "Vídeo enviado para a fila de downloads"
-                        DownloadMode.SINGLE_AUDIO -> "Música enviada para a fila de downloads"
-                        DownloadMode.ALBUM_TO_SLICE -> "Álbum enviado para a fila (Estúdio)"
+                    val label = when (val action = result.data) {
+                        is EnqueueActionResult.Single -> when (action.task.mode) {
+                            DownloadMode.VIDEO -> "Vídeo enviado para a fila de downloads"
+                            DownloadMode.SINGLE_AUDIO -> "Música enviada para a fila de downloads"
+                            DownloadMode.ALBUM_TO_SLICE -> "Álbum enviado para a fila (Estúdio)"
+                        }
+                        is EnqueueActionResult.Batch -> {
+                            val count = action.result.tasks.size
+                            if (count == 1) {
+                                "1 faixa da playlist enviada para a fila"
+                            } else {
+                                "$count faixas da playlist enviadas para a fila"
+                            }
+                        }
                     }
                     _events.emit(ShareReceiverEvent.QueuedAndClose(label))
                 }

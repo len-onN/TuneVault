@@ -31,6 +31,12 @@ class DownloadTaskRepositoryImpl @Inject constructor(
     override suspend fun getAllTasksSnapshot(): List<DownloadTask> =
         downloadTaskDao.getAllTasks().map(DownloadTaskEntity::toDomain)
 
+    override suspend fun getNextQueuedTask(): DownloadTask? =
+        downloadTaskDao.getNextQueuedTask(DownloadStatus.QUEUED.name)?.toDomain()
+
+    override suspend fun getTasksByBatchId(batchId: String): List<DownloadTask> =
+        downloadTaskDao.getTasksByBatchId(batchId).map(DownloadTaskEntity::toDomain)
+
     override suspend fun updateTargetPathPrefix(oldPrefix: String, newPrefix: String): Int {
         val normalizedOld = normalizeRelativePath(oldPrefix)
         if (normalizedOld.isEmpty()) return 0
@@ -56,6 +62,11 @@ class DownloadTaskRepositoryImpl @Inject constructor(
         downloadTaskDao.upsertTask(task.toEntity())
     }
 
+    override suspend fun upsertTasks(tasks: List<DownloadTask>) {
+        if (tasks.isEmpty()) return
+        downloadTaskDao.upsertTasks(tasks.map(DownloadTask::toEntity))
+    }
+
     override suspend fun updateProgress(
         taskId: String,
         status: DownloadStatus,
@@ -76,6 +87,35 @@ class DownloadTaskRepositoryImpl @Inject constructor(
             status = DownloadStatus.COMPLETED.name,
             rawTempFilePath = rawTempFilePath
         )
+    }
+
+    override suspend fun cancelBatch(batchId: String): List<String> {
+        val activeIds = downloadTaskDao.getTasksByBatchId(batchId)
+            .map(DownloadTaskEntity::toDomain)
+            .filterNot { it.isTerminal }
+            .map { it.id }
+        if (activeIds.isEmpty()) return emptyList()
+        downloadTaskDao.cancelActiveTasksInBatch(
+            batchId = batchId,
+            cancelledStatus = DownloadStatus.CANCELLED.name,
+            terminalStatuses = listOf(
+                DownloadStatus.COMPLETED.name,
+                DownloadStatus.FAILED.name,
+                DownloadStatus.CANCELLED.name
+            )
+        )
+        return activeIds
+    }
+
+    override suspend fun retryFailedTasksInBatch(batchId: String): Int =
+        downloadTaskDao.retryFailedTasksInBatch(
+            batchId = batchId,
+            failedStatus = DownloadStatus.FAILED.name,
+            queuedStatus = DownloadStatus.QUEUED.name
+        )
+
+    override suspend fun deleteBatch(batchId: String) {
+        downloadTaskDao.deleteByBatchId(batchId)
     }
 
     override suspend fun deleteTask(taskId: String) {

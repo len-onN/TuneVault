@@ -16,6 +16,8 @@ import com.personal.tunevault.domain.repository.SlicingDraftRepository
 import com.personal.tunevault.domain.service.DownloadScheduler
 import com.personal.tunevault.domain.service.StorageGateway
 import com.personal.tunevault.domain.usecase.download.EnqueueDownloadUseCase
+import com.personal.tunevault.domain.usecase.download.EnqueuePlaylistBatchUseCase
+import com.personal.tunevault.domain.usecase.download.InspectYoutubePlaylistUseCase
 import com.personal.tunevault.domain.usecase.download.InspectYoutubeUrlUseCase
 import com.personal.tunevault.domain.usecase.storage.DeleteFolderUseCase
 import com.personal.tunevault.domain.usecase.storage.RenameFolderUseCase
@@ -40,7 +42,9 @@ sealed interface DownloadScreenEvent {
 @HiltViewModel
 class DownloadViewModel @Inject constructor(
     inspectYoutubeUrlUseCase: InspectYoutubeUrlUseCase,
+    inspectYoutubePlaylistUseCase: InspectYoutubePlaylistUseCase,
     enqueueDownloadUseCase: EnqueueDownloadUseCase,
+    enqueuePlaylistBatchUseCase: EnqueuePlaylistBatchUseCase,
     storageGateway: StorageGateway,
     mediaRepository: MediaRepository,
     playlistRepository: PlaylistRepository,
@@ -55,7 +59,9 @@ class DownloadViewModel @Inject constructor(
     private val configController = DownloadConfigController(
         scope = viewModelScope,
         inspectYoutubeUrlUseCase = inspectYoutubeUrlUseCase,
+        inspectYoutubePlaylistUseCase = inspectYoutubePlaylistUseCase,
         enqueueDownloadUseCase = enqueueDownloadUseCase,
+        enqueuePlaylistBatchUseCase = enqueuePlaylistBatchUseCase,
         storageGateway = storageGateway,
         mediaRepository = mediaRepository,
         playlistRepository = playlistRepository,
@@ -128,6 +134,28 @@ class DownloadViewModel @Inject constructor(
         _uiState.update { it.copy(showConfigSheet = false) }
     }
 
+    fun onInspectionScopeSelected(scope: TargetInspectionScope) =
+        configController.selectInspectionScope(scope)
+
+    fun onTogglePlaylistEntry(youtubeId: String) =
+        configController.togglePlaylistEntry(youtubeId)
+
+    fun onSelectAllPlaylistEntries() = configController.selectAllPlaylistEntries()
+
+    fun onSelectOnlyNewPlaylistEntries() = configController.selectOnlyNewPlaylistEntries()
+
+    fun onClearPlaylistSelection() = configController.clearPlaylistSelection()
+
+    fun onPlaylistAlbumTitleChanged(value: String) = configController.setPlaylistAlbumTitle(value)
+
+    fun onPlaylistArtistChanged(value: String) = configController.setPlaylistArtist(value)
+
+    fun onCreateLocalPlaylistForBatchChanged(enabled: Boolean) =
+        configController.setCreateLocalPlaylistForBatch(enabled)
+
+    fun onApplyBatchNumberingChanged(enabled: Boolean) =
+        configController.setApplyBatchNumberingAndMetadata(enabled)
+
     fun onModeSelected(mode: DownloadMode) = configController.selectMode(mode)
 
     fun onVideoQualitySelected(quality: VideoQuality) = configController.selectVideoQuality(quality)
@@ -168,19 +196,29 @@ class DownloadViewModel @Inject constructor(
         viewModelScope.launch {
             when (val result = configController.enqueue()) {
                 is AppResult.Success -> {
-                    val task = result.data
+                    val message = when (val action = result.data) {
+                        is EnqueueActionResult.Single -> when (action.task.mode) {
+                            DownloadMode.ALBUM_TO_SLICE ->
+                                "Álbum adicionado à fila. Ao concluir, abra no Estúdio."
+                            DownloadMode.VIDEO -> "Vídeo adicionado à fila de downloads."
+                            DownloadMode.SINGLE_AUDIO -> "Música adicionada à fila de downloads."
+                        }
+                        is EnqueueActionResult.Batch -> {
+                            val count = action.result.tasks.size
+                            if (count == 1) {
+                                "1 faixa da playlist adicionada à fila."
+                            } else {
+                                "$count faixas de \"${action.result.batchTitle}\" adicionadas à fila."
+                            }
+                        }
+                    }
                     configController.resetAfterEnqueue()
                     _uiState.update {
                         it.copy(
                             urlInput = "",
                             urlInputError = null,
                             showConfigSheet = false,
-                            snackbarMessage = when (task.mode) {
-                                DownloadMode.ALBUM_TO_SLICE ->
-                                    "Álbum adicionado à fila. Ao concluir, abra no Estúdio."
-                                DownloadMode.VIDEO -> "Vídeo adicionado à fila de downloads."
-                                DownloadMode.SINGLE_AUDIO -> "Música adicionada à fila de downloads."
-                            }
+                            snackbarMessage = message
                         )
                     }
                 }
@@ -206,6 +244,20 @@ class DownloadViewModel @Inject constructor(
         }
     }
 
+    fun onCancelBatch(batchId: String) {
+        viewModelScope.launch {
+            val cancelledIds = downloadTaskRepository.cancelBatch(batchId)
+            cancelledIds.forEach { taskId ->
+                downloadScheduler.cancel(taskId)
+            }
+            if (cancelledIds.isNotEmpty()) {
+                _uiState.update {
+                    it.copy(snackbarMessage = "${cancelledIds.size} faixa(s) do lote cancelada(s).")
+                }
+            }
+        }
+    }
+
     fun onRetryTask(task: DownloadTask) {
         viewModelScope.launch {
             downloadTaskRepository.updateProgress(
@@ -214,9 +266,21 @@ class DownloadViewModel @Inject constructor(
                 progressPercent = 0,
                 errorMessage = null
             )
-            // Replace policy is required so WorkManager re-runs a previously failed/cancelled unique work.
-            downloadScheduler.enqueue(task.id, replaceExisting = true)
+            // Keep running serial queue alive instead of replacing unrelated active work.
+            downloadScheduler.enqueue(task.id, replaceExisting = false)
             _uiState.update { it.copy(snackbarMessage = "Download recolocado na fila.") }
+        }
+    }
+
+    fun onRetryFailedInBatch(batchId: String) {
+        viewModelScope.launch {
+            val retriedCount = downloadTaskRepository.retryFailedTasksInBatch(batchId)
+            if (retriedCount > 0) {
+                downloadScheduler.enqueueQueueDrain(replaceExisting = false)
+                _uiState.update {
+                    it.copy(snackbarMessage = "$retriedCount faixa(s) com falha recolocada(s) na fila.")
+                }
+            }
         }
     }
 
@@ -226,6 +290,14 @@ class DownloadViewModel @Inject constructor(
                 downloadScheduler.cancel(task.id)
             }
             downloadTaskRepository.deleteTask(task.id)
+        }
+    }
+
+    fun onRemoveBatch(batchId: String) {
+        viewModelScope.launch {
+            val activeIds = downloadTaskRepository.cancelBatch(batchId)
+            activeIds.forEach { downloadScheduler.cancel(it) }
+            downloadTaskRepository.deleteBatch(batchId)
         }
     }
 

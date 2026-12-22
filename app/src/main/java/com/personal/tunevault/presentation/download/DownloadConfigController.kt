@@ -5,7 +5,7 @@ import com.personal.tunevault.core.common.DomainError
 import com.personal.tunevault.core.common.TimeFormatters
 import com.personal.tunevault.domain.model.AudioFormat
 import com.personal.tunevault.domain.model.DownloadMode
-import com.personal.tunevault.domain.model.DownloadTask
+import com.personal.tunevault.domain.model.PlaylistInfo
 import com.personal.tunevault.domain.model.VideoQuality
 import com.personal.tunevault.domain.repository.MediaRepository
 import com.personal.tunevault.domain.repository.PlaylistRepository
@@ -13,10 +13,14 @@ import com.personal.tunevault.domain.repository.PreferencesRepository
 import com.personal.tunevault.domain.service.StorageGateway
 import com.personal.tunevault.domain.usecase.download.EnqueueDownloadParams
 import com.personal.tunevault.domain.usecase.download.EnqueueDownloadUseCase
+import com.personal.tunevault.domain.usecase.download.EnqueuePlaylistBatchParams
+import com.personal.tunevault.domain.usecase.download.EnqueuePlaylistBatchUseCase
+import com.personal.tunevault.domain.usecase.download.InspectYoutubePlaylistUseCase
 import com.personal.tunevault.domain.usecase.download.InspectYoutubeUrlUseCase
 import com.personal.tunevault.domain.usecase.storage.DeleteFolderUseCase
 import com.personal.tunevault.domain.usecase.storage.RenameFolderUseCase
 import com.personal.tunevault.domain.util.FolderPathUtils
+import com.personal.tunevault.domain.util.SanitizedYoutubeTarget
 import com.personal.tunevault.domain.util.YoutubeUrlSanitizer
 import com.personal.tunevault.presentation.common.FolderDeletePromptState
 import kotlinx.coroutines.CoroutineScope
@@ -31,15 +35,18 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
 /**
- * Reusable state holder managing download metadata inspection, mode/quality selection,
- * quick-trim validation, SAF subfolder creation, playlist creation, and task enqueuing.
+ * Reusable state holder managing download metadata inspection (single video & flat-playlist),
+ * mode/quality selection, checklist curation, quick-trim validation, SAF subfolder management,
+ * playlist creation, and single/batch enqueuing.
  *
  * Composed into both [DownloadViewModel] and [ShareReceiverViewModel] to avoid any `BaseViewModel`.
  */
 class DownloadConfigController(
     private val scope: CoroutineScope,
     private val inspectYoutubeUrlUseCase: InspectYoutubeUrlUseCase,
+    private val inspectYoutubePlaylistUseCase: InspectYoutubePlaylistUseCase,
     private val enqueueDownloadUseCase: EnqueueDownloadUseCase,
+    private val enqueuePlaylistBatchUseCase: EnqueuePlaylistBatchUseCase,
     private val storageGateway: StorageGateway,
     private val mediaRepository: MediaRepository,
     private val playlistRepository: PlaylistRepository,
@@ -54,6 +61,7 @@ class DownloadConfigController(
     private val safSubfolders = MutableStateFlow<List<String>>(emptyList())
 
     private var inspectJob: Job? = null
+    private var inspectPlaylistJob: Job? = null
     private var lastLoadedRootUri: String? = null
     private var userChangedVideoQuality = false
     private var userChangedAudioFormat = false
@@ -105,40 +113,168 @@ class DownloadConfigController(
     }
 
     fun prepareAndInspect(rawInput: String): AppResult<String, DomainError.InvalidInput> {
-        val sanitized = when (val result = YoutubeUrlSanitizer.sanitizeOrError(rawInput)) {
+        val target = when (val result = YoutubeUrlSanitizer.sanitizeTargetOrError(rawInput)) {
             is AppResult.Success -> result.data
             is AppResult.Failure -> return result
         }
 
         inspectJob?.cancel()
-        val sameVideo = _state.value.youtubeId == sanitized.videoId && _state.value.videoInfo != null
+        inspectPlaylistJob?.cancel()
 
-        _state.update { current ->
-            current.copy(
-                rawInput = rawInput,
-                canonicalUrl = sanitized.canonicalUrl,
-                youtubeId = sanitized.videoId,
-                videoInfo = if (sameVideo) current.videoInfo else null,
-                inspectError = null,
-                enqueueError = null,
-                trimError = if (sameVideo) current.trimError else null,
-                trimStartText = if (sameVideo) current.trimStartText else "",
-                trimEndText = if (sameVideo) current.trimEndText else "",
-                trimEnabled = if (sameVideo) current.trimEnabled else false
-            )
-        }
+        return when (target) {
+            is SanitizedYoutubeTarget.SingleVideo -> {
+                val sameVideo = _state.value.youtubeId == target.videoId && _state.value.videoInfo != null
+                _state.update { current ->
+                    current.copy(
+                        rawInput = rawInput,
+                        detectedTarget = target,
+                        inspectionScope = TargetInspectionScope.SINGLE_VIDEO,
+                        canonicalUrl = target.canonicalUrl,
+                        youtubeId = target.videoId,
+                        videoInfo = if (sameVideo) current.videoInfo else null,
+                        inspectError = null,
+                        playlistUrl = "",
+                        playlistId = "",
+                        isInspectingPlaylist = false,
+                        playlistInfo = null,
+                        playlistInspectError = null,
+                        selectedPlaylistEntryIds = emptySet(),
+                        playlistAlbumTitleInput = "",
+                        playlistArtistInput = "",
+                        enqueueError = null,
+                        trimError = if (sameVideo) current.trimError else null,
+                        trimStartText = if (sameVideo) current.trimStartText else "",
+                        trimEndText = if (sameVideo) current.trimEndText else "",
+                        trimEnabled = if (sameVideo) current.trimEnabled else false
+                    )
+                }
+                if (!sameVideo) {
+                    runInspection(target.canonicalUrl)
+                }
+                AppResult.Success(target.canonicalUrl)
+            }
 
-        if (!sameVideo) {
-            runInspection(sanitized.canonicalUrl)
+            is SanitizedYoutubeTarget.PlaylistOnly -> {
+                val samePlaylist = _state.value.playlistId == target.playlistId && _state.value.playlistInfo != null
+                _state.update { current ->
+                    current.copy(
+                        rawInput = rawInput,
+                        detectedTarget = target,
+                        inspectionScope = TargetInspectionScope.PLAYLIST,
+                        canonicalUrl = "",
+                        youtubeId = "",
+                        isInspecting = false,
+                        videoInfo = null,
+                        inspectError = null,
+                        playlistUrl = target.canonicalPlaylistUrl,
+                        playlistId = target.playlistId,
+                        playlistInfo = if (samePlaylist) current.playlistInfo else null,
+                        playlistInspectError = null,
+                        selectedPlaylistEntryIds = if (samePlaylist) current.selectedPlaylistEntryIds else emptySet(),
+                        playlistAlbumTitleInput = if (samePlaylist) current.playlistAlbumTitleInput else "",
+                        playlistArtistInput = if (samePlaylist) current.playlistArtistInput else "",
+                        selectedMode = if (current.selectedMode == DownloadMode.ALBUM_TO_SLICE) {
+                            DownloadMode.SINGLE_AUDIO
+                        } else {
+                            current.selectedMode
+                        },
+                        trimEnabled = false,
+                        trimStartText = "",
+                        trimEndText = "",
+                        trimError = null,
+                        enqueueError = null
+                    )
+                }
+                if (!samePlaylist) {
+                    runPlaylistInspection(target.canonicalPlaylistUrl)
+                }
+                AppResult.Success(target.canonicalPlaylistUrl)
+            }
+
+            is SanitizedYoutubeTarget.VideoInPlaylist -> {
+                val sameVideo = _state.value.youtubeId == target.videoId && _state.value.videoInfo != null
+                val samePlaylist = _state.value.playlistId == target.playlistId && _state.value.playlistInfo != null
+                _state.update { current ->
+                    current.copy(
+                        rawInput = rawInput,
+                        detectedTarget = target,
+                        inspectionScope = TargetInspectionScope.SINGLE_VIDEO,
+                        canonicalUrl = target.canonicalVideoUrl,
+                        youtubeId = target.videoId,
+                        videoInfo = if (sameVideo) current.videoInfo else null,
+                        inspectError = null,
+                        playlistUrl = target.canonicalPlaylistUrl,
+                        playlistId = target.playlistId,
+                        playlistInfo = if (samePlaylist) current.playlistInfo else null,
+                        playlistInspectError = null,
+                        selectedPlaylistEntryIds = if (samePlaylist) current.selectedPlaylistEntryIds else emptySet(),
+                        playlistAlbumTitleInput = if (samePlaylist) current.playlistAlbumTitleInput else "",
+                        playlistArtistInput = if (samePlaylist) current.playlistArtistInput else "",
+                        enqueueError = null,
+                        trimError = if (sameVideo) current.trimError else null,
+                        trimStartText = if (sameVideo) current.trimStartText else "",
+                        trimEndText = if (sameVideo) current.trimEndText else "",
+                        trimEnabled = if (sameVideo) current.trimEnabled else false
+                    )
+                }
+                if (!sameVideo) {
+                    runInspection(target.canonicalVideoUrl)
+                }
+                AppResult.Success(target.canonicalVideoUrl)
+            }
         }
-        return AppResult.Success(sanitized.canonicalUrl)
+    }
+
+    fun selectInspectionScope(scopeOption: TargetInspectionScope) {
+        val current = _state.value
+        if (current.inspectionScope == scopeOption) return
+
+        when (scopeOption) {
+            TargetInspectionScope.SINGLE_VIDEO -> {
+                if (current.canonicalUrl.isBlank()) return
+                _state.update {
+                    it.copy(
+                        inspectionScope = TargetInspectionScope.SINGLE_VIDEO,
+                        enqueueError = null
+                    )
+                }
+                if (current.videoInfo == null && !current.isInspecting) {
+                    runInspection(current.canonicalUrl)
+                }
+            }
+            TargetInspectionScope.PLAYLIST -> {
+                if (current.playlistUrl.isBlank()) return
+                _state.update { state ->
+                    state.copy(
+                        inspectionScope = TargetInspectionScope.PLAYLIST,
+                        selectedMode = if (state.selectedMode == DownloadMode.ALBUM_TO_SLICE) {
+                            DownloadMode.SINGLE_AUDIO
+                        } else {
+                            state.selectedMode
+                        },
+                        trimEnabled = false,
+                        trimError = null,
+                        enqueueError = null
+                    )
+                }
+                if (current.playlistInfo == null && !current.isInspectingPlaylist) {
+                    runPlaylistInspection(current.playlistUrl)
+                }
+            }
+        }
     }
 
     fun retryInspection() {
-        val url = _state.value.canonicalUrl
-        if (url.isBlank()) return
-        inspectJob?.cancel()
-        runInspection(url)
+        val snapshot = _state.value
+        if (snapshot.isPlaylistMode) {
+            if (snapshot.playlistUrl.isBlank()) return
+            inspectPlaylistJob?.cancel()
+            runPlaylistInspection(snapshot.playlistUrl)
+        } else {
+            if (snapshot.canonicalUrl.isBlank()) return
+            inspectJob?.cancel()
+            runInspection(snapshot.canonicalUrl)
+        }
     }
 
     private fun runInspection(canonicalUrl: String) {
@@ -185,14 +321,112 @@ class DownloadConfigController(
         }
     }
 
-    fun selectMode(mode: DownloadMode) {
+    private fun runPlaylistInspection(canonicalPlaylistUrl: String) {
+        inspectPlaylistJob = scope.launch {
+            _state.update { it.copy(isInspectingPlaylist = true, playlistInspectError = null) }
+            when (val result = inspectYoutubePlaylistUseCase(canonicalPlaylistUrl)) {
+                is AppResult.Success -> {
+                    val info = result.data
+                    _state.update { current ->
+                        if (current.playlistUrl != canonicalPlaylistUrl) return@update current
+                        val initialSelection = info.availableEntries
+                            .filterNot { it.alreadyInLibrary }
+                            .map { it.youtubeId }
+                            .toSet()
+                        current.copy(
+                            isInspectingPlaylist = false,
+                            playlistInfo = info,
+                            playlistInspectError = null,
+                            selectedPlaylistEntryIds = initialSelection,
+                            playlistAlbumTitleInput = cleanAlbumTitle(info.title),
+                            playlistArtistInput = cleanArtistName(info.uploader).orEmpty()
+                        )
+                    }
+                }
+                is AppResult.Failure -> {
+                    _state.update { current ->
+                        if (current.playlistUrl != canonicalPlaylistUrl) return@update current
+                        current.copy(
+                            isInspectingPlaylist = false,
+                            playlistInspectError = result.error.message
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    fun togglePlaylistEntry(youtubeId: String) {
+        val info = _state.value.playlistInfo ?: return
+        val entry = info.entries.firstOrNull { it.youtubeId == youtubeId } ?: return
+        if (!entry.isAvailable) return
+
+        _state.update { current ->
+            val updated = if (youtubeId in current.selectedPlaylistEntryIds) {
+                current.selectedPlaylistEntryIds - youtubeId
+            } else {
+                current.selectedPlaylistEntryIds + youtubeId
+            }
+            current.copy(selectedPlaylistEntryIds = updated, enqueueError = null)
+        }
+    }
+
+    fun selectAllPlaylistEntries() {
+        val info = _state.value.playlistInfo ?: return
         _state.update { current ->
             current.copy(
-                selectedMode = mode,
+                selectedPlaylistEntryIds = info.availableEntries.map { it.youtubeId }.toSet(),
+                enqueueError = null
+            )
+        }
+    }
+
+    fun selectOnlyNewPlaylistEntries() {
+        val info = _state.value.playlistInfo ?: return
+        _state.update { current ->
+            current.copy(
+                selectedPlaylistEntryIds = info.availableEntries
+                    .filterNot { it.alreadyInLibrary }
+                    .map { it.youtubeId }
+                    .toSet(),
+                enqueueError = null
+            )
+        }
+    }
+
+    fun clearPlaylistSelection() {
+        _state.update { it.copy(selectedPlaylistEntryIds = emptySet(), enqueueError = null) }
+    }
+
+    fun setPlaylistAlbumTitle(value: String) {
+        _state.update { it.copy(playlistAlbumTitleInput = value, enqueueError = null) }
+    }
+
+    fun setPlaylistArtist(value: String) {
+        _state.update { it.copy(playlistArtistInput = value, enqueueError = null) }
+    }
+
+    fun setCreateLocalPlaylistForBatch(enabled: Boolean) {
+        _state.update { it.copy(createLocalPlaylistForBatch = enabled, enqueueError = null) }
+    }
+
+    fun setApplyBatchNumberingAndMetadata(enabled: Boolean) {
+        _state.update { it.copy(applyBatchNumberingAndMetadata = enabled, enqueueError = null) }
+    }
+
+    fun selectMode(mode: DownloadMode) {
+        _state.update { current ->
+            val effectiveMode = if (current.isPlaylistMode && mode == DownloadMode.ALBUM_TO_SLICE) {
+                DownloadMode.SINGLE_AUDIO
+            } else {
+                mode
+            }
+            current.copy(
+                selectedMode = effectiveMode,
                 enqueueError = null,
                 trimError = computeTrimError(
                     enabled = current.trimEnabled,
-                    mode = mode,
+                    mode = effectiveMode,
                     startText = current.trimStartText,
                     endText = current.trimEndText,
                     durationMs = current.videoInfo?.durationMs?.takeIf { it > 0L }
@@ -579,20 +813,87 @@ class DownloadConfigController(
         _state.update { it.copy(enqueueError = null) }
     }
 
-    suspend fun enqueue(): AppResult<DownloadTask, DomainError> {
+    suspend fun enqueue(): AppResult<EnqueueActionResult, DomainError> {
         val snapshot = _state.value
+        return if (snapshot.isPlaylistMode) {
+            enqueueBatch(snapshot)
+        } else {
+            enqueueSingle(snapshot)
+        }
+    }
+
+    private suspend fun enqueueBatch(
+        snapshot: DownloadConfigState
+    ): AppResult<EnqueueActionResult, DomainError> {
+        val info: PlaylistInfo = snapshot.playlistInfo
+            ?: return failEnqueue(
+                DomainError.InvalidInput("Aguarde a análise da playlist antes de enfileirar.")
+            )
+
+        if (snapshot.needsStorageSetup) {
+            return failEnqueue(
+                DomainError.PermissionDenied(
+                    "Configure a pasta principal (SAF) no TuneVault antes de salvar downloads."
+                )
+            )
+        }
+
+        val effectiveMode = if (snapshot.selectedMode == DownloadMode.ALBUM_TO_SLICE) {
+            DownloadMode.SINGLE_AUDIO
+        } else {
+            snapshot.selectedMode
+        }
+
+        _state.update { it.copy(isEnqueuing = true, enqueueError = null) }
+        val result = enqueuePlaylistBatchUseCase(
+            EnqueuePlaylistBatchParams(
+                playlistInfo = info,
+                selectedYoutubeIds = snapshot.selectedPlaylistEntryIds,
+                mode = effectiveMode,
+                albumTitle = snapshot.playlistAlbumTitleInput.ifBlank { info.title },
+                artistName = snapshot.playlistArtistInput.ifBlank { info.uploader.orEmpty() }
+                    .takeIf { it.isNotBlank() },
+                targetRelativePath = snapshot.selectedRelativePath,
+                targetPlaylistId = snapshot.selectedPlaylistId,
+                createLocalPlaylistForBatch = snapshot.createLocalPlaylistForBatch,
+                applyTrackNumberingAndMetadata = snapshot.applyBatchNumberingAndMetadata,
+                videoQuality = snapshot.selectedVideoQuality,
+                audioFormat = snapshot.selectedAudioFormat
+            )
+        )
+
+        return when (result) {
+            is AppResult.Success -> {
+                _state.update { it.copy(isEnqueuing = false, enqueueError = null) }
+                AppResult.Success(EnqueueActionResult.Batch(result.data))
+            }
+            is AppResult.Failure -> {
+                _state.update {
+                    it.copy(
+                        isEnqueuing = false,
+                        enqueueError = result.error.message
+                    )
+                }
+                result
+            }
+        }
+    }
+
+    private suspend fun enqueueSingle(
+        snapshot: DownloadConfigState
+    ): AppResult<EnqueueActionResult, DomainError> {
         if (!snapshot.hasValidUrl) {
-            val error = DomainError.InvalidInput("Informe um link válido do YouTube antes de baixar.")
-            _state.update { it.copy(enqueueError = error.message) }
-            return AppResult.Failure(error)
+            return failEnqueue(
+                DomainError.InvalidInput("Informe um link válido do YouTube antes de baixar.")
+            )
         }
 
         if (snapshot.selectedMode != DownloadMode.ALBUM_TO_SLICE && snapshot.needsStorageSetup) {
-            val error = DomainError.PermissionDenied(
-                "Configure a pasta principal (SAF) no TuneVault antes de salvar downloads."
+            return failEnqueue(
+                DomainError.PermissionDenied(
+                    "Configure a pasta principal (SAF) no TuneVault antes de salvar downloads."
+                )
             )
-            _state.update { it.copy(enqueueError = error.message) }
-            return AppResult.Failure(error)
         }
 
         val durationMs = snapshot.videoInfo?.durationMs?.takeIf { it > 0L }
@@ -639,7 +940,7 @@ class DownloadConfigController(
         return when (result) {
             is AppResult.Success -> {
                 _state.update { it.copy(isEnqueuing = false, enqueueError = null) }
-                result
+                AppResult.Success(EnqueueActionResult.Single(result.data))
             }
             is AppResult.Failure -> {
                 _state.update {
@@ -653,8 +954,14 @@ class DownloadConfigController(
         }
     }
 
+    private fun failEnqueue(error: DomainError): AppResult.Failure<DomainError> {
+        _state.update { it.copy(enqueueError = error.message) }
+        return AppResult.Failure(error)
+    }
+
     fun resetAfterEnqueue() {
         inspectJob?.cancel()
+        inspectPlaylistJob?.cancel()
         _state.update { current ->
             current.copy(
                 rawInput = "",
@@ -663,6 +970,16 @@ class DownloadConfigController(
                 isInspecting = false,
                 videoInfo = null,
                 inspectError = null,
+                detectedTarget = null,
+                inspectionScope = TargetInspectionScope.SINGLE_VIDEO,
+                playlistUrl = "",
+                playlistId = "",
+                isInspectingPlaylist = false,
+                playlistInfo = null,
+                playlistInspectError = null,
+                selectedPlaylistEntryIds = emptySet(),
+                playlistAlbumTitleInput = "",
+                playlistArtistInput = "",
                 trimEnabled = false,
                 trimStartText = "",
                 trimEndText = "",
@@ -719,6 +1036,21 @@ class DownloadConfigController(
     )
 
     companion object {
+        internal fun cleanAlbumTitle(rawTitle: String): String =
+            rawTitle
+                .trim()
+                .removePrefix("Album - ")
+                .removePrefix("Album – ")
+                .trim()
+
+        internal fun cleanArtistName(rawUploader: String?): String? =
+            rawUploader
+                ?.trim()
+                ?.removeSuffix(" - Topic")
+                ?.removeSuffix(" – Topic")
+                ?.trim()
+                ?.takeIf { it.isNotEmpty() }
+
         internal fun normalizeFolderPath(rawPath: String): String =
             rawPath
                 .replace('\\', '/')

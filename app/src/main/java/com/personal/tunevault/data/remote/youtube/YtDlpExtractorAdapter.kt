@@ -14,10 +14,12 @@ import com.personal.tunevault.domain.model.DownloadRequest
 import com.personal.tunevault.domain.model.DownloadResult
 import com.personal.tunevault.domain.model.ExtractorUpdateStatus
 import com.personal.tunevault.domain.model.MediaType
+import com.personal.tunevault.domain.model.PlaylistInfo
 import com.personal.tunevault.domain.model.VideoComment
 import com.personal.tunevault.domain.model.VideoInfo
 import com.personal.tunevault.domain.repository.PreferencesRepository
 import com.personal.tunevault.domain.service.VideoExtractorGateway
+import com.personal.tunevault.domain.util.SanitizedYoutubeTarget
 import com.personal.tunevault.domain.util.YoutubeUrlSanitizer
 import com.yausername.youtubedl_android.YoutubeDL
 import com.yausername.youtubedl_android.YoutubeDLException
@@ -141,6 +143,122 @@ class YtDlpExtractorAdapter @Inject constructor(
                     AppResult.Failure(
                         DomainError.Extraction(
                             message = "Erro inesperado ao inspecionar vídeo: ${e.message}",
+                            cause = e
+                        )
+                    )
+                } finally {
+                    cancelledProcessIds.remove(processId)
+                }
+            }
+        }
+    }
+
+    override suspend fun fetchPlaylistInfo(
+        url: String,
+        maxEntries: Int
+    ): AppResult<PlaylistInfo, DomainError> {
+        val target = when (val result = YoutubeUrlSanitizer.sanitizeTargetOrError(url)) {
+            is AppResult.Success -> result.data
+            is AppResult.Failure -> return result
+        }
+
+        val (playlistId, canonicalPlaylistUrl) = when (target) {
+            is SanitizedYoutubeTarget.PlaylistOnly -> target.playlistId to target.canonicalPlaylistUrl
+            is SanitizedYoutubeTarget.VideoInPlaylist -> target.playlistId to target.canonicalPlaylistUrl
+            is SanitizedYoutubeTarget.SingleVideo -> return AppResult.Failure(
+                DomainError.InvalidInput("O link informado não contém uma playlist válida do YouTube.")
+            )
+        }
+
+        when (val initResult = nativeInitializer.ensureInitialized()) {
+            is AppResult.Failure -> return initResult
+            is AppResult.Success -> Unit
+        }
+
+        val firstAttempt = executePlaylistInfoAttempt(
+            canonicalPlaylistUrl = canonicalPlaylistUrl,
+            fallbackPlaylistId = playlistId,
+            maxEntries = maxEntries,
+            clientsOverride = null
+        )
+        if (firstAttempt is AppResult.Success) {
+            return if (firstAttempt.data.availableEntries.isEmpty()) {
+                AppResult.Failure(
+                    DomainError.NotFound("Nenhuma faixa disponível encontrada nesta playlist.")
+                )
+            } else {
+                firstAttempt
+            }
+        }
+
+        val firstFailure = (firstAttempt as AppResult.Failure).error
+        val firstCause = (firstFailure as? DomainError.Extraction)?.cause
+        if (firstCause == null || !isRecoverableYoutubeBlock(firstCause)) {
+            return firstAttempt
+        }
+
+        val updateResult = performExtractorUpdate(forceCheck = false)
+        val retryClients = if (updateResult is AppResult.Success && updateResult.data.updated) {
+            null
+        } else {
+            FALLBACK_CLIENTS_PRIMARY
+        }
+
+        val retryAttempt = executePlaylistInfoAttempt(
+            canonicalPlaylistUrl = canonicalPlaylistUrl,
+            fallbackPlaylistId = playlistId,
+            maxEntries = maxEntries,
+            clientsOverride = retryClients
+        )
+        if (retryAttempt is AppResult.Success && retryAttempt.data.availableEntries.isEmpty()) {
+            return AppResult.Failure(
+                DomainError.NotFound("Nenhuma faixa disponível encontrada nesta playlist.")
+            )
+        }
+        return retryAttempt
+    }
+
+    private suspend fun executePlaylistInfoAttempt(
+        canonicalPlaylistUrl: String,
+        fallbackPlaylistId: String,
+        maxEntries: Int,
+        clientsOverride: String?
+    ): AppResult<PlaylistInfo, DomainError> {
+        val processId = "playlist_${UUID.randomUUID()}"
+        val ytRequest = requestBuilder.buildPlaylistInfoRequest(
+            canonicalPlaylistUrl = canonicalPlaylistUrl,
+            maxEntries = maxEntries,
+            youtubePlayerClientsOverride = clientsOverride
+        )
+
+        return executionGate.withReadLock {
+            withContext(dispatchers.io) {
+                try {
+                    val response = engine.execute(ytRequest, processId)
+                    val info = YtDlpJsonParser.parsePlaylistInfo(
+                        rawJson = response.out,
+                        fallbackCanonicalUrl = canonicalPlaylistUrl,
+                        fallbackPlaylistId = fallbackPlaylistId,
+                        maxEntries = maxEntries,
+                        json = json
+                    )
+                    AppResult.Success(info)
+                } catch (e: CancellationException) {
+                    runCatching { engine.destroyProcessById(processId) }
+                    throw e
+                } catch (e: YoutubeDL.CanceledException) {
+                    AppResult.Failure(DomainError.Extraction("Consulta de playlist cancelada.", e))
+                } catch (e: YoutubeDLException) {
+                    AppResult.Failure(
+                        DomainError.Extraction(
+                            message = "Não foi possível inspecionar a playlist: ${e.message}",
+                            cause = e
+                        )
+                    )
+                } catch (e: Exception) {
+                    AppResult.Failure(
+                        DomainError.Extraction(
+                            message = "Erro inesperado ao inspecionar playlist: ${e.message}",
                             cause = e
                         )
                     )

@@ -161,4 +161,37 @@ class FfmpegCommandBuilderTest {
             builder.buildTargetSafFileName(5, 120, "Track /Five?", "MP3")
         )
     }
+
+    @Test
+    fun `buildMetadataRemuxArgs uses stream copy and writes full album tags for m4a and mp3`() {
+        val m4aArgs = builder.buildMetadataRemuxArgs(
+            inputFilePath = "/cache/dl/track.m4a",
+            tempOutputFilePath = "/cache/dl/track.tagged.m4a",
+            title = "Time",
+            artist = "Pink Floyd",
+            album = "Dark Side",
+            trackNumber = 4,
+            trackTotal = 10
+        )
+        assertTrue(m4aArgs.containsAll(listOf("-map", "0", "-c", "copy", "-movflags", "+faststart")))
+        assertTrue(m4aArgs.contains("title=Time"))
+        assertTrue(m4aArgs.contains("artist=Pink Floyd"))
+        assertTrue(m4aArgs.contains("album_artist=Pink Floyd"))
+        assertTrue(m4aArgs.contains("album=Dark Side"))
+        assertTrue(m4aArgs.contains("track=4/10"))
+        assertFalse(m4aArgs.contains("-id3v2_version"))
+
+        val mp3Args = builder.buildMetadataRemuxArgs(
+            inputFilePath = "/cache/dl/track.mp3",
+            tempOutputFilePath = "/cache/dl/track.tagged.mp3",
+            title = "Echoes",
+            artist = "Pink Floyd",
+            album = "Meddle",
+            trackNumber = 6,
+            trackTotal = null
+        )
+        assertTrue(mp3Args.containsAll(listOf("-c", "copy", "-id3v2_version", "3")))
+        assertTrue(mp3Args.contains("track=6"))
+        assertFalse(mp3Args.contains("-movflags"))
+    }
 }

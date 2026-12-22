@@ -215,6 +215,72 @@ class FfmpegCommandBuilder @Inject constructor() {
         }
     }
 
+    fun buildMetadataRemuxArgs(
+        inputFilePath: String,
+        tempOutputFilePath: String,
+        title: String,
+        artist: String? = null,
+        album: String? = null,
+        trackNumber: Int? = null,
+        trackTotal: Int? = null
+    ): List<String> {
+        require(inputFilePath.isNotBlank()) { "inputFilePath não pode estar vazio." }
+        require(tempOutputFilePath.isNotBlank()) { "tempOutputFilePath não pode estar vazio." }
+
+        val ext = tempOutputFilePath
+            .substringAfterLast('/', tempOutputFilePath)
+            .substringAfterLast('\\')
+            .substringAfterLast('.', missingDelimiterValue = "")
+            .lowercase()
+
+        return buildList {
+            add("-y")
+            add("-hide_banner")
+            add("-loglevel")
+            add("error")
+            add("-i")
+            add(inputFilePath)
+            add("-map")
+            add("0")
+            add("-c")
+            add("copy")
+
+            if (title.isNotBlank()) {
+                add("-metadata")
+                add("title=${title.trim()}")
+            }
+            if (!artist.isNullOrBlank()) {
+                val cleanArtist = artist.trim()
+                add("-metadata")
+                add("artist=$cleanArtist")
+                add("-metadata")
+                add("album_artist=$cleanArtist")
+            }
+            if (!album.isNullOrBlank()) {
+                add("-metadata")
+                add("album=${album.trim()}")
+            }
+            if (trackNumber != null && trackNumber >= 1) {
+                val trackValue = if (trackTotal != null && trackTotal >= trackNumber) {
+                    "$trackNumber/$trackTotal"
+                } else {
+                    trackNumber.toString()
+                }
+                add("-metadata")
+                add("track=$trackValue")
+            }
+            if (ext == "m4a" || ext == "mp4") {
+                add("-movflags")
+                add("+faststart")
+            }
+            if (ext == "mp3") {
+                add("-id3v2_version")
+                add("3")
+            }
+            add(tempOutputFilePath)
+        }
+    }
+
     fun buildTargetSafFileName(
         trackNumber: Int,
         totalTracks: Int,

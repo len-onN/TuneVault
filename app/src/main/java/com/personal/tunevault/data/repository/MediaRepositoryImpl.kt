@@ -98,6 +98,16 @@ class MediaRepositoryImpl @Inject constructor(
             .getAllMedia(mediaTypeFilter = null, includeMissing = includeMissing)
             .map(MediaItemWithChapterCount::toDomain)
 
+    override suspend fun getExistingYoutubeIds(youtubeIds: Collection<String>): Set<String> {
+        val unique = youtubeIds.mapNotNull { it.trim().takeIf(String::isNotEmpty) }.distinct()
+        if (unique.isEmpty()) return emptySet()
+        return buildSet {
+            unique.chunked(500).forEach { chunk ->
+                addAll(mediaItemDao.getExistingYoutubeIds(chunk))
+            }
+        }
+    }
+
     override suspend fun getMediaForScope(scope: PlayScope): List<MediaItem> {
         val rows = when (scope) {
             is PlayScope.All ->

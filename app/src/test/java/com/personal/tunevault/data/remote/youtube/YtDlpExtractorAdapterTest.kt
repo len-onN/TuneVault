@@ -235,6 +235,50 @@ class YtDlpExtractorAdapterTest {
         assertEquals("2026.03.01", prefsRepo.getPreferences().ytDlpVersion)
     }
 
+    @Test(timeout = 15_000L)
+    fun `fetchPlaylistInfo parses flat-playlist response and omits unavailable items`() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val prefsRepo = InMemoryPreferencesRepository()
+        val engine = FakeYtDlpEngine(
+            onlineUpdateCompleted = true,
+            installedVersion = "2026.03.21",
+            executeHandler = { request, _, _ ->
+                assertTrue(request.hasOption("--flat-playlist"))
+                assertTrue(request.hasOption("--yes-playlist"))
+                assertEquals("101", request.getOption("--playlist-end"))
+                YtDlpRawResponse(
+                    out = """
+                        {
+                          "id": "PL1234567890",
+                          "title": "Show Completo",
+                          "uploader": "Banda X",
+                          "entries": [
+                            { "id": "trk00000001", "title": "Faixa 1", "duration": 180.0 },
+                            { "id": "trk00000002", "title": "[Unavailable video]" },
+                            { "id": "trk00000003", "title": "Faixa 2", "duration": 210.0 }
+                          ]
+                        }
+                    """.trimIndent(),
+                    err = "",
+                    exitCode = 0
+                )
+            }
+        )
+        val adapter = createAdapter(engine, prefsRepo, dispatcher)
+
+        val result = adapter.fetchPlaylistInfo(
+            url = "https://www.youtube.com/playlist?list=PL1234567890",
+            maxEntries = 100
+        )
+
+        assertTrue(result is AppResult.Success)
+        val info = (result as AppResult.Success).data
+        assertEquals("Show Completo", info.title)
+        assertEquals(2, info.entries.size)
+        assertEquals(1, info.unavailableCount)
+        assertEquals(390_000L, info.totalDurationMs)
+    }
+
     private fun createAdapter(
         engine: FakeYtDlpEngine,
         prefsRepo: InMemoryPreferencesRepository,

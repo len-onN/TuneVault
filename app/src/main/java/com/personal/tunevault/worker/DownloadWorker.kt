@@ -18,9 +18,10 @@ import com.personal.tunevault.core.common.AppResult
 import com.personal.tunevault.domain.model.DownloadMode
 import com.personal.tunevault.domain.model.DownloadResult
 import com.personal.tunevault.domain.model.DownloadStatus
+import com.personal.tunevault.domain.model.DownloadTask
 import com.personal.tunevault.domain.repository.DownloadTaskRepository
 import com.personal.tunevault.domain.service.VideoExtractorGateway
-import com.personal.tunevault.domain.usecase.download.RunDownloadTaskUseCase
+import com.personal.tunevault.domain.usecase.download.DrainDownloadQueueUseCase
 import dagger.assisted.Assisted
 import dagger.assisted.AssistedInject
 import java.io.File
@@ -29,28 +30,30 @@ import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.withContext
 
 /**
- * Background `dataSync` foreground worker executing a single YouTube download task (RN-A04, RN-A05, ADR-05).
+ * Background `dataSync` foreground worker draining the persistent download queue strictly
+ * one track at a time with anti-throttle spacing, isolated per-track failures, and safe
+ * continuation across Android 15/16 `dataSync` foreground timeouts (RN-A04, ADR-05 item 4).
  */
 @HiltWorker
 class DownloadWorker @AssistedInject constructor(
     @Assisted appContext: Context,
     @Assisted workerParams: WorkerParameters,
-    private val runDownloadTaskUseCase: RunDownloadTaskUseCase,
+    private val drainDownloadQueueUseCase: DrainDownloadQueueUseCase,
     private val downloadTaskRepository: DownloadTaskRepository,
     private val videoExtractorGateway: VideoExtractorGateway
 ) : CoroutineWorker(appContext, workerParams) {
 
+    @Volatile
+    private var currentActiveTask: DownloadTask? = null
+
+    @Volatile
+    private var currentWorkDir: File? = null
+
+    @Volatile
+    private var completedInThisRun: Int = 0
+
     override suspend fun doWork(): Result {
-        val taskId = inputData.getString(KEY_TASK_ID)?.trim().orEmpty()
-        if (taskId.isEmpty()) {
-            return Result.failure(workDataOf(KEY_ERROR to "ID da tarefa de download ausente."))
-        }
-
-        val task = downloadTaskRepository.getTaskById(taskId)
-            ?: return Result.failure(workDataOf(KEY_ERROR to "Tarefa não encontrada: $taskId"))
-
-        val notificationId = WorkerNotificationHelper.DOWNLOAD_NOTIFICATION_BASE_ID +
-            ((taskId.hashCode() and 0x7FFFFFFF) % 500)
+        val notificationId = WorkerNotificationHelper.DOWNLOAD_NOTIFICATION_BASE_ID
 
         runCatching {
             setForeground(
@@ -58,135 +61,212 @@ class DownloadWorker @AssistedInject constructor(
                     context = applicationContext,
                     workerId = id,
                     notificationId = notificationId,
-                    title = task.title.ifBlank { "Baixando mídia" },
-                    contentText = "Preparando download…",
+                    title = "TuneVault Downloads",
+                    contentText = "Verificando fila de downloads…",
                     progressPercent = 0,
                     indeterminate = true
                 )
             )
         }
 
-        val isAlbumMode = task.mode == DownloadMode.ALBUM_TO_SLICE
-        val workDir = if (isAlbumMode) {
-            File(applicationContext.filesDir, "album_sources/$taskId")
-        } else {
-            File(applicationContext.cacheDir, "downloads/$taskId")
-        }
-        workDir.mkdirs()
-
         return try {
-            val outcome = runDownloadTaskUseCase(
-                taskId = taskId,
-                outputDirectoryPath = workDir.absolutePath,
-                onProgress = { status, percent, title ->
-                    val statusLabel = when (status) {
-                        DownloadStatus.PROCESSING -> "Salvando na biblioteca…"
-                        else -> "Baixando ($percent%)"
-                    }
+            val summary = drainDownloadQueueUseCase(
+                outputDirectoryProvider = { task ->
+                    val workDir = resolveWorkDir(task)
+                    workDir.mkdirs()
+                    currentWorkDir = workDir
+                    workDir.absolutePath
+                },
+                onTaskStarted = { task ->
+                    currentActiveTask = task
+                    val notifTitle = formatNotificationTitle(task)
                     runCatching {
                         setForeground(
                             WorkerNotificationHelper.buildDownloadForegroundInfo(
                                 context = applicationContext,
                                 workerId = id,
                                 notificationId = notificationId,
-                                title = title.ifBlank { "Baixando mídia" },
-                                contentText = statusLabel,
+                                title = notifTitle,
+                                contentText = formatNotificationSubtitle(task, DownloadStatus.DOWNLOADING, 0),
+                                progressPercent = 0,
+                                indeterminate = true
+                            )
+                        )
+                    }
+                },
+                onProgress = { task, status, percent, title ->
+                    val notifTitle = formatNotificationTitle(task, fallbackTitle = title)
+                    val contentText = formatNotificationSubtitle(task, status, percent)
+                    runCatching {
+                        setForeground(
+                            WorkerNotificationHelper.buildDownloadForegroundInfo(
+                                context = applicationContext,
+                                workerId = id,
+                                notificationId = notificationId,
+                                title = notifTitle,
+                                contentText = contentText,
                                 progressPercent = percent,
                                 indeterminate = status == DownloadStatus.PROCESSING
                             )
                         )
                     }
-                    setProgress(workDataOf(KEY_PROGRESS to percent))
+                    setProgress(
+                        workDataOf(
+                            KEY_TASK_ID to task.id,
+                            KEY_PROGRESS to percent
+                        )
+                    )
                 },
-                resolveThumbnailPath = { downloadResult ->
-                    persistThumbnailIfAvailable(workDir, downloadResult, taskId)
+                resolveThumbnailPath = { task, downloadResult ->
+                    val workDir = currentWorkDir ?: resolveWorkDir(task)
+                    persistThumbnailIfAvailable(workDir, downloadResult, task.id)
+                },
+                onTaskFinished = { task, outcome ->
+                    val isAlbumMode = task.mode == DownloadMode.ALBUM_TO_SLICE
+                    val workDir = currentWorkDir ?: resolveWorkDir(task)
+                    val wasCancelled = outcome is AppResult.Success && outcome.data.cancelled
+                    if (!isAlbumMode || wasCancelled) {
+                        runCatching { workDir.deleteRecursively() }
+                    }
+                    if (outcome is AppResult.Success && !outcome.data.cancelled) {
+                        completedInThisRun++
+                    }
+                    if (currentActiveTask?.id == task.id) {
+                        currentActiveTask = null
+                        currentWorkDir = null
+                    }
                 }
             )
 
-            when (outcome) {
-                is AppResult.Success -> {
-                    val data = outcome.data
-                    if (data.cancelled) {
-                        if (isAlbumMode) runCatching { workDir.deleteRecursively() }
-                    }
-                    Result.success(
-                        workDataOf(
-                            KEY_TASK_ID to taskId,
-                            KEY_MEDIA_ID to (data.mediaId ?: -1L),
-                            KEY_DRAFT_ID to (data.draftId ?: -1L),
-                            KEY_CANCELLED to data.cancelled
-                        )
-                    )
-                }
-                is AppResult.Failure -> {
-                    Result.failure(
-                        workDataOf(
-                            KEY_TASK_ID to taskId,
-                            KEY_ERROR to outcome.error.message
-                        )
-                    )
-                }
-            }
-        } catch (e: CancellationException) {
+            Result.success(
+                workDataOf(
+                    KEY_SUCCEEDED_COUNT to summary.succeededCount,
+                    KEY_FAILED_COUNT to summary.failedCount,
+                    KEY_CANCELLED_COUNT to summary.cancelledCount
+                )
+            )
+        } catch (_: CancellationException) {
             val timedOut = isForegroundTimeout()
-            withContext(NonCancellable) {
+            val active = currentActiveTask
+            val activeWorkDir = currentWorkDir
+
+            val shouldEnqueueFreshContinuation = withContext(NonCancellable) {
                 handleCancellationOrTimeout(
-                    taskId = taskId,
-                    workDir = workDir,
-                    isAlbumMode = isAlbumMode,
+                    activeTask = active,
+                    activeWorkDir = activeWorkDir,
                     timedOut = timedOut
                 )
             }
-            if (timedOut && runAttemptCount < MAX_TIMEOUT_RETRIES) {
-                Result.retry()
+
+            if (timedOut) {
+                when {
+                    completedInThisRun > 0 && shouldEnqueueFreshContinuation -> {
+                        enqueueQueueDrain(WorkManager.getInstance(applicationContext), replaceExisting = false)
+                        Result.success(workDataOf(KEY_TIMED_OUT to true))
+                    }
+                    runAttemptCount < MAX_TIMEOUT_RETRIES -> {
+                        Result.retry()
+                    }
+                    shouldEnqueueFreshContinuation -> {
+                        enqueueQueueDrain(WorkManager.getInstance(applicationContext), replaceExisting = false)
+                        Result.success(workDataOf(KEY_TIMED_OUT to true))
+                    }
+                    else -> {
+                        Result.failure(
+                            workDataOf(
+                                KEY_TIMED_OUT to true,
+                                KEY_ERROR to "Tempo limite do sistema atingido durante o download."
+                            )
+                        )
+                    }
+                }
             } else {
                 Result.failure(
                     workDataOf(
-                        KEY_TASK_ID to taskId,
-                        KEY_TIMED_OUT to timedOut,
-                        KEY_ERROR to if (timedOut) {
-                            "Tempo limite do sistema atingido durante o download."
-                        } else {
-                            "Download cancelado."
-                        }
+                        KEY_TIMED_OUT to false,
+                        KEY_ERROR to "Fila de downloads cancelada."
                     )
                 )
-            }
-        } finally {
-            if (!isAlbumMode) {
-                runCatching { workDir.deleteRecursively() }
             }
         }
     }
 
     internal suspend fun handleCancellationOrTimeout(
-        taskId: String,
-        workDir: File,
-        isAlbumMode: Boolean,
+        activeTask: DownloadTask?,
+        activeWorkDir: File?,
         timedOut: Boolean = isForegroundTimeout()
-    ) {
-        videoExtractorGateway.cancelProcess(taskId)
-        if (timedOut) {
-            downloadTaskRepository.updateProgress(
-                taskId = taskId,
-                status = if (runAttemptCount < MAX_TIMEOUT_RETRIES) {
-                    DownloadStatus.QUEUED
-                } else {
-                    DownloadStatus.FAILED
-                },
-                progressPercent = 0,
-                errorMessage = "Download pausado pelo limite de tempo do Android."
-            )
-        } else {
-            downloadTaskRepository.updateProgress(
-                taskId = taskId,
-                status = DownloadStatus.CANCELLED,
-                progressPercent = 0,
-                errorMessage = null
-            )
-            if (isAlbumMode) {
-                runCatching { workDir.deleteRecursively() }
+    ): Boolean {
+        if (activeTask != null) {
+            videoExtractorGateway.cancelProcess(activeTask.id)
+            val isAlbumMode = activeTask.mode == DownloadMode.ALBUM_TO_SLICE
+            if (timedOut) {
+                val shouldRequeueCurrent = completedInThisRun > 0 || runAttemptCount < MAX_TIMEOUT_RETRIES
+                downloadTaskRepository.updateProgress(
+                    taskId = activeTask.id,
+                    status = if (shouldRequeueCurrent) DownloadStatus.QUEUED else DownloadStatus.FAILED,
+                    progressPercent = 0,
+                    errorMessage = if (shouldRequeueCurrent) {
+                        "Download pausado pelo limite de tempo do Android."
+                    } else {
+                        "Tempo limite do sistema atingido repetidamente."
+                    }
+                )
+            } else {
+                val latest = downloadTaskRepository.getTaskById(activeTask.id)
+                if (latest != null && !latest.isTerminal) {
+                    downloadTaskRepository.updateProgress(
+                        taskId = activeTask.id,
+                        status = DownloadStatus.CANCELLED,
+                        progressPercent = latest.progressPercent,
+                        errorMessage = null
+                    )
+                }
+                if (isAlbumMode) {
+                    activeWorkDir?.let { runCatching { it.deleteRecursively() } }
+                }
             }
+            if (!isAlbumMode) {
+                activeWorkDir?.let { runCatching { it.deleteRecursively() } }
+            }
+        }
+        return timedOut && downloadTaskRepository.getNextQueuedTask() != null
+    }
+
+    private fun resolveWorkDir(task: DownloadTask): File =
+        if (task.mode == DownloadMode.ALBUM_TO_SLICE) {
+            File(applicationContext.filesDir, "album_sources/${task.id}")
+        } else {
+            File(applicationContext.cacheDir, "downloads/${task.id}")
+        }
+
+    private fun formatNotificationTitle(
+        task: DownloadTask,
+        fallbackTitle: String = task.title
+    ): String {
+        val batchTitle = task.batchTitle?.takeIf { it.isNotBlank() }
+        val trackNumber = task.trackNumber
+        val trackTotal = task.trackTotal
+        return when {
+            batchTitle != null && trackNumber != null && trackTotal != null ->
+                "$batchTitle ($trackNumber/$trackTotal)"
+            batchTitle != null -> batchTitle
+            else -> fallbackTitle.ifBlank { "Baixando mídia" }
+        }
+    }
+
+    private fun formatNotificationSubtitle(
+        task: DownloadTask,
+        status: DownloadStatus,
+        percent: Int
+    ): String {
+        val actionLabel = when (status) {
+            DownloadStatus.PROCESSING -> "Salvando na biblioteca…"
+            else -> "Baixando ($percent%)"
+        }
+        return if (task.isPartOfBatch && task.title.isNotBlank()) {
+            "${task.title} • $actionLabel"
+        } else {
+            actionLabel
         }
     }
 
@@ -207,7 +287,7 @@ class DownloadWorker @AssistedInject constructor(
         val thumbsDir = File(applicationContext.filesDir, "thumbnails")
         thumbsDir.mkdirs()
         val idToken = result.videoInfo?.youtubeId?.takeIf { it.isNotBlank() } ?: taskId
-        val target = File(thumbsDir, "${idToken}.${candidate.extension.lowercase()}")
+        val target = File(thumbsDir, "$idToken.${candidate.extension.lowercase()}")
         return runCatching {
             candidate.copyTo(target, overwrite = true)
             target.absolutePath
@@ -225,21 +305,22 @@ class DownloadWorker @AssistedInject constructor(
     companion object {
         const val KEY_TASK_ID = "task_id"
         const val KEY_PROGRESS = "progress"
-        const val KEY_MEDIA_ID = "media_id"
-        const val KEY_DRAFT_ID = "draft_id"
-        const val KEY_CANCELLED = "cancelled"
+        const val KEY_SUCCEEDED_COUNT = "succeeded_count"
+        const val KEY_FAILED_COUNT = "failed_count"
+        const val KEY_CANCELLED_COUNT = "cancelled_count"
         const val KEY_TIMED_OUT = "timed_out"
         const val KEY_ERROR = "error"
 
         const val TAG_DOWNLOAD = "tunevault_download"
+        const val UNIQUE_QUEUE_WORK_NAME = "tunevault_download_serial_queue"
+        const val INTER_TRACK_DELAY_MS = DrainDownloadQueueUseCase.DEFAULT_INTER_TASK_DELAY_MS
         private const val MAX_TIMEOUT_RETRIES = 2
         private val THUMBNAIL_EXTENSIONS = setOf("jpg", "jpeg", "png", "webp")
 
         fun uniqueWorkName(taskId: String): String = "download_$taskId"
 
-        fun createRequest(taskId: String): OneTimeWorkRequest =
+        fun createQueueDrainRequest(): OneTimeWorkRequest =
             OneTimeWorkRequestBuilder<DownloadWorker>()
-                .setInputData(workDataOf(KEY_TASK_ID to taskId))
                 .setConstraints(
                     Constraints.Builder()
                         .setRequiredNetworkType(NetworkType.CONNECTED)
@@ -249,21 +330,30 @@ class DownloadWorker @AssistedInject constructor(
                 .addTag(TAG_DOWNLOAD)
                 .build()
 
-        fun enqueue(
+        fun enqueueQueueDrain(
             workManager: WorkManager,
-            taskId: String,
             replaceExisting: Boolean = false
         ) {
             val policy = if (replaceExisting) {
                 ExistingWorkPolicy.REPLACE
             } else {
-                ExistingWorkPolicy.KEEP
+                // APPEND_OR_REPLACE guarantees a follow-up drain if the current worker finishes
+                // right as a new task is persisted in Room.
+                ExistingWorkPolicy.APPEND_OR_REPLACE
             }
             workManager.enqueueUniqueWork(
-                uniqueWorkName(taskId),
+                UNIQUE_QUEUE_WORK_NAME,
                 policy,
-                createRequest(taskId)
+                createQueueDrainRequest()
             )
+        }
+
+        fun enqueue(
+            workManager: WorkManager,
+            taskId: String,
+            replaceExisting: Boolean = false
+        ) {
+            enqueueQueueDrain(workManager = workManager, replaceExisting = replaceExisting)
         }
     }
 }

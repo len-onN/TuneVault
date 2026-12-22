@@ -35,6 +35,15 @@ interface MediaRepository {
 
     suspend fun getAllMediaSnapshot(includeMissing: Boolean = true): List<MediaItem>
 
+    suspend fun getExistingYoutubeIds(youtubeIds: Collection<String>): Set<String> {
+        if (youtubeIds.isEmpty()) return emptySet()
+        val wanted = youtubeIds.toSet()
+        return getAllMediaSnapshot(includeMissing = false)
+            .mapNotNull { it.sourceYoutubeId }
+            .filter { it in wanted }
+            .toSet()
+    }
+
     suspend fun getMediaForScope(scope: PlayScope): List<MediaItem>
 
     suspend fun upsertMedia(item: MediaItem): Long

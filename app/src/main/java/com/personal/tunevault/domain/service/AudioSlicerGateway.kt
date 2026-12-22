@@ -18,5 +18,14 @@ interface AudioSlicerGateway {
 
     fun sliceAlbum(request: SliceRequest): Flow<SliceProgress>
 
+    suspend fun applyAudioMetadataLossless(
+        inputFilePath: String,
+        title: String,
+        artist: String? = null,
+        album: String? = null,
+        trackNumber: Int? = null,
+        trackTotal: Int? = null
+    ): AppResult<String, DomainError> = AppResult.Success(inputFilePath)
+
     suspend fun cancelProcess(processId: String)
 }

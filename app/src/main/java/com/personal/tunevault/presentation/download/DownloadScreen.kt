@@ -2,6 +2,8 @@ package com.personal.tunevault.presentation.download
 
 import android.content.ClipboardManager
 import android.content.Context
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -30,7 +32,10 @@ import androidx.compose.material.icons.outlined.ContentPaste
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.DeleteSweep
 import androidx.compose.material.icons.outlined.Download
+import androidx.compose.material.icons.outlined.ExpandLess
+import androidx.compose.material.icons.outlined.ExpandMore
 import androidx.compose.material.icons.outlined.Folder
+import androidx.compose.material.icons.outlined.LibraryMusic
 import androidx.compose.material.icons.outlined.Link
 import androidx.compose.material.icons.outlined.MusicNote
 import androidx.compose.material.icons.outlined.Refresh
@@ -40,6 +45,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ElevatedCard
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
@@ -56,7 +62,10 @@ import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -107,6 +116,15 @@ fun DownloadRoute(
         onSubmitUrl = { viewModel.onSubmitUrl() },
         onPasteFromClipboard = { viewModel.onPasteText(readClipboard()) },
         onDismissConfigSheet = viewModel::onDismissConfigSheet,
+        onInspectionScopeSelected = viewModel::onInspectionScopeSelected,
+        onTogglePlaylistEntry = viewModel::onTogglePlaylistEntry,
+        onSelectAllPlaylistEntries = viewModel::onSelectAllPlaylistEntries,
+        onSelectOnlyNewPlaylistEntries = viewModel::onSelectOnlyNewPlaylistEntries,
+        onClearPlaylistSelection = viewModel::onClearPlaylistSelection,
+        onPlaylistAlbumTitleChanged = viewModel::onPlaylistAlbumTitleChanged,
+        onPlaylistArtistChanged = viewModel::onPlaylistArtistChanged,
+        onCreateLocalPlaylistForBatchChanged = viewModel::onCreateLocalPlaylistForBatchChanged,
+        onApplyBatchNumberingChanged = viewModel::onApplyBatchNumberingChanged,
         onModeSelected = viewModel::onModeSelected,
         onVideoQualitySelected = viewModel::onVideoQualitySelected,
         onAudioFormatSelected = viewModel::onAudioFormatSelected,
@@ -126,8 +144,11 @@ fun DownloadRoute(
         onRetryInspection = viewModel::onRetryInspection,
         onConfirmDownload = viewModel::onConfirmDownload,
         onCancelTask = viewModel::onCancelTask,
+        onCancelBatch = viewModel::onCancelBatch,
         onRetryTask = viewModel::onRetryTask,
+        onRetryFailedInBatch = viewModel::onRetryFailedInBatch,
         onRemoveTask = viewModel::onRemoveTask,
+        onRemoveBatch = viewModel::onRemoveBatch,
         onClearCompleted = viewModel::onClearCompleted,
         onOpenAlbumInStudio = viewModel::onOpenAlbumInStudio,
         onOpenSettings = onOpenSettings,
@@ -171,6 +192,18 @@ fun DownloadScreen(
     onDismissSnackbar: () -> Unit,
     onDismissError: () -> Unit,
     modifier: Modifier = Modifier,
+    onInspectionScopeSelected: (TargetInspectionScope) -> Unit = {},
+    onTogglePlaylistEntry: (String) -> Unit = {},
+    onSelectAllPlaylistEntries: () -> Unit = {},
+    onSelectOnlyNewPlaylistEntries: () -> Unit = {},
+    onClearPlaylistSelection: () -> Unit = {},
+    onPlaylistAlbumTitleChanged: (String) -> Unit = {},
+    onPlaylistArtistChanged: (String) -> Unit = {},
+    onCreateLocalPlaylistForBatchChanged: (Boolean) -> Unit = {},
+    onApplyBatchNumberingChanged: (Boolean) -> Unit = {},
+    onCancelBatch: (String) -> Unit = {},
+    onRetryFailedInBatch: (String) -> Unit = {},
+    onRemoveBatch: (String) -> Unit = {},
     supportsTwoPane: Boolean = rememberAdaptivePaneTier().supportsTwoPane
 ) {
     val snackbarHostState = remember { SnackbarHostState() }
@@ -219,6 +252,15 @@ fun DownloadScreen(
                             DownloadConfigSheetContent(
                                 state = uiState.configState,
                                 headerLabel = "Configurar Download",
+                                onInspectionScopeSelected = onInspectionScopeSelected,
+                                onTogglePlaylistEntry = onTogglePlaylistEntry,
+                                onSelectAllPlaylistEntries = onSelectAllPlaylistEntries,
+                                onSelectOnlyNewPlaylistEntries = onSelectOnlyNewPlaylistEntries,
+                                onClearPlaylistSelection = onClearPlaylistSelection,
+                                onPlaylistAlbumTitleChanged = onPlaylistAlbumTitleChanged,
+                                onPlaylistArtistChanged = onPlaylistArtistChanged,
+                                onCreateLocalPlaylistForBatchChanged = onCreateLocalPlaylistForBatchChanged,
+                                onApplyBatchNumberingChanged = onApplyBatchNumberingChanged,
                                 onModeSelected = onModeSelected,
                                 onVideoQualitySelected = onVideoQualitySelected,
                                 onAudioFormatSelected = onAudioFormatSelected,
@@ -250,8 +292,11 @@ fun DownloadScreen(
                 DownloadQueuePane(
                     uiState = uiState,
                     onCancelTask = onCancelTask,
+                    onCancelBatch = onCancelBatch,
                     onRetryTask = onRetryTask,
+                    onRetryFailedInBatch = onRetryFailedInBatch,
                     onRemoveTask = onRemoveTask,
+                    onRemoveBatch = onRemoveBatch,
                     onClearCompleted = onClearCompleted,
                     onOpenAlbumInStudio = onOpenAlbumInStudio,
                     modifier = Modifier
@@ -297,7 +342,7 @@ fun DownloadScreen(
                         onClearCompleted = onClearCompleted
                     )
                 }
-                if (uiState.tasks.isEmpty()) {
+                if (uiState.queueItems.isEmpty()) {
                     item(key = "empty_queue") {
                         EmptyQueueCard()
                     }
@@ -306,16 +351,31 @@ fun DownloadScreen(
                     }
                 } else {
                     items(
-                        items = uiState.tasks,
-                        key = { it.id }
-                    ) { task ->
-                        DownloadTaskCard(
-                            task = task,
-                            onCancel = { onCancelTask(task.id) },
-                            onRetry = { onRetryTask(task) },
-                            onRemove = { onRemoveTask(task) },
-                            onOpenInStudio = { onOpenAlbumInStudio(task) }
-                        )
+                        items = uiState.queueItems,
+                        key = { it.itemKey }
+                    ) { queueItem ->
+                        when (queueItem) {
+                            is DownloadQueueItem.SingleTask -> {
+                                DownloadTaskCard(
+                                    task = queueItem.task,
+                                    onCancel = { onCancelTask(queueItem.task.id) },
+                                    onRetry = { onRetryTask(queueItem.task) },
+                                    onRemove = { onRemoveTask(queueItem.task) },
+                                    onOpenInStudio = { onOpenAlbumInStudio(queueItem.task) }
+                                )
+                            }
+                            is DownloadQueueItem.BatchGroup -> {
+                                BatchDownloadCard(
+                                    batch = queueItem,
+                                    onCancelBatch = { onCancelBatch(queueItem.batchId) },
+                                    onRetryFailed = { onRetryFailedInBatch(queueItem.batchId) },
+                                    onRemoveBatch = { onRemoveBatch(queueItem.batchId) },
+                                    onCancelTask = onCancelTask,
+                                    onRetryTask = onRetryTask,
+                                    onRemoveTask = onRemoveTask
+                                )
+                            }
+                        }
                     }
                 }
             }
@@ -338,6 +398,15 @@ fun DownloadScreen(
             DownloadConfigSheetContent(
                 state = uiState.configState,
                 headerLabel = "Configurar Download",
+                onInspectionScopeSelected = onInspectionScopeSelected,
+                onTogglePlaylistEntry = onTogglePlaylistEntry,
+                onSelectAllPlaylistEntries = onSelectAllPlaylistEntries,
+                onSelectOnlyNewPlaylistEntries = onSelectOnlyNewPlaylistEntries,
+                onClearPlaylistSelection = onClearPlaylistSelection,
+                onPlaylistAlbumTitleChanged = onPlaylistAlbumTitleChanged,
+                onPlaylistArtistChanged = onPlaylistArtistChanged,
+                onCreateLocalPlaylistForBatchChanged = onCreateLocalPlaylistForBatchChanged,
+                onApplyBatchNumberingChanged = onApplyBatchNumberingChanged,
                 onModeSelected = onModeSelected,
                 onVideoQualitySelected = onVideoQualitySelected,
                 onAudioFormatSelected = onAudioFormatSelected,
@@ -393,7 +462,7 @@ private fun UrlCaptureCard(
 ) {
     TuneVaultSectionCard(
         title = "Capturar link",
-        subtitle = "Aceita youtube.com, m.youtube.com, music.youtube.com, youtu.be e Shorts.",
+        subtitle = "Aceita vídeos, Shorts e playlists/álbuns do YouTube e YouTube Music.",
         icon = Icons.Outlined.Link
     ) {
         OutlinedTextField(
@@ -458,8 +527,11 @@ private fun UrlCaptureCard(
 private fun DownloadQueuePane(
     uiState: DownloadScreenUiState,
     onCancelTask: (String) -> Unit,
+    onCancelBatch: (String) -> Unit,
     onRetryTask: (DownloadTask) -> Unit,
+    onRetryFailedInBatch: (String) -> Unit,
     onRemoveTask: (DownloadTask) -> Unit,
+    onRemoveBatch: (String) -> Unit,
     onClearCompleted: () -> Unit,
     onOpenAlbumInStudio: (DownloadTask) -> Unit,
     modifier: Modifier = Modifier
@@ -474,7 +546,7 @@ private fun DownloadQueuePane(
             hasCompleted = uiState.hasCompletedTasks,
             onClearCompleted = onClearCompleted
         )
-        if (uiState.tasks.isEmpty()) {
+        if (uiState.queueItems.isEmpty()) {
             EmptyQueueCard()
         } else {
             LazyColumn(
@@ -482,16 +554,267 @@ private fun DownloadQueuePane(
                 verticalArrangement = Arrangement.spacedBy(TuneVaultSpacing.Small)
             ) {
                 items(
-                    items = uiState.tasks,
-                    key = { it.id }
-                ) { task ->
-                    DownloadTaskCard(
-                        task = task,
-                        onCancel = { onCancelTask(task.id) },
-                        onRetry = { onRetryTask(task) },
-                        onRemove = { onRemoveTask(task) },
-                        onOpenInStudio = { onOpenAlbumInStudio(task) }
+                    items = uiState.queueItems,
+                    key = { it.itemKey }
+                ) { queueItem ->
+                    when (queueItem) {
+                        is DownloadQueueItem.SingleTask -> {
+                            DownloadTaskCard(
+                                task = queueItem.task,
+                                onCancel = { onCancelTask(queueItem.task.id) },
+                                onRetry = { onRetryTask(queueItem.task) },
+                                onRemove = { onRemoveTask(queueItem.task) },
+                                onOpenInStudio = { onOpenAlbumInStudio(queueItem.task) }
+                            )
+                        }
+                        is DownloadQueueItem.BatchGroup -> {
+                            BatchDownloadCard(
+                                batch = queueItem,
+                                onCancelBatch = { onCancelBatch(queueItem.batchId) },
+                                onRetryFailed = { onRetryFailedInBatch(queueItem.batchId) },
+                                onRemoveBatch = { onRemoveBatch(queueItem.batchId) },
+                                onCancelTask = onCancelTask,
+                                onRetryTask = onRetryTask,
+                                onRemoveTask = onRemoveTask
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun BatchDownloadCard(
+    batch: DownloadQueueItem.BatchGroup,
+    onCancelBatch: () -> Unit,
+    onRetryFailed: () -> Unit,
+    onRemoveBatch: () -> Unit,
+    onCancelTask: (String) -> Unit,
+    onRetryTask: (DownloadTask) -> Unit,
+    onRemoveTask: (DownloadTask) -> Unit
+) {
+    var expanded by rememberSaveable(batch.batchId) { mutableStateOf(false) }
+
+    ElevatedCard(
+        shape = RoundedCornerShape(16.dp),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(TuneVaultSpacing.Medium),
+            verticalArrangement = Arrangement.spacedBy(TuneVaultSpacing.Small)
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable { expanded = !expanded },
+                horizontalArrangement = Arrangement.spacedBy(TuneVaultSpacing.Medium),
+                verticalAlignment = Alignment.Top
+            ) {
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = MaterialTheme.colorScheme.primaryContainer,
+                    modifier = Modifier.size(40.dp)
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = Icons.Outlined.LibraryMusic,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
+                }
+
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Text(
+                        text = batch.batchTitle,
+                        style = MaterialTheme.typography.titleMedium,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
                     )
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        TuneVaultBadgePill(
+                            text = "${batch.completedCount}/${batch.totalCount} concluídas",
+                            emphasized = batch.activeCount > 0 || batch.completedCount == batch.totalCount
+                        )
+                        if (batch.failedCount > 0) {
+                            TuneVaultBadgePill(text = "${batch.failedCount} falha(s)")
+                        }
+                        val qualityBadge = batch.requestedQuality?.takeIf { it.isNotBlank() }
+                        if (qualityBadge != null) {
+                            TuneVaultBadgePill(text = formatQualityLabel(batch.mode, qualityBadge))
+                        }
+                    }
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(TuneVaultSpacing.Small),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.Folder,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(14.dp)
+                        )
+                        Text(
+                            text = batch.targetRelativePath.ifBlank { "Pasta Geral" },
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+
+                IconButton(onClick = { expanded = !expanded }) {
+                    Icon(
+                        imageVector = if (expanded) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore,
+                        contentDescription = if (expanded) "Recolher lote" else "Expandir lote"
+                    )
+                }
+            }
+
+            if (batch.activeCount > 0) {
+                LinearProgressIndicator(
+                    progress = { batch.overallProgressFraction },
+                    modifier = Modifier.fillMaxWidth()
+                )
+                val running = batch.currentRunningTask
+                if (running != null) {
+                    Text(
+                        text = "${statusLabel(running)}: ${running.title}",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.End,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                if (batch.activeCount > 0) {
+                    TextButton(onClick = onCancelBatch) {
+                        Icon(
+                            imageVector = Icons.Outlined.Close,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text("Cancelar lote")
+                    }
+                }
+                if (batch.failedCount > 0) {
+                    Spacer(modifier = Modifier.width(TuneVaultSpacing.ExtraSmall))
+                    FilledTonalButton(onClick = onRetryFailed) {
+                        Icon(
+                            imageVector = Icons.Outlined.Refresh,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text("Tentar falhas novamente")
+                    }
+                }
+                if (batch.isTerminal) {
+                    IconButton(onClick = onRemoveBatch) {
+                        Icon(
+                            imageVector = Icons.Outlined.DeleteOutline,
+                            contentDescription = "Remover lote",
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+            }
+
+            AnimatedVisibility(visible = expanded) {
+                Column(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalArrangement = Arrangement.spacedBy(TuneVaultSpacing.ExtraSmall)
+                ) {
+                    HorizontalDivider()
+                    batch.tasks.forEach { task ->
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(vertical = 2.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(TuneVaultSpacing.Small)
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                val prefix = task.trackNumber?.let { "${it.toString().padStart(2, '0')}. " }.orEmpty()
+                                Text(
+                                    text = "$prefix${task.title}",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    text = if (task.status == DownloadStatus.FAILED && !task.errorMessage.isNullOrBlank()) {
+                                        "${statusLabel(task)} • ${task.errorMessage}"
+                                    } else {
+                                        statusLabel(task)
+                                    },
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = if (task.status == DownloadStatus.FAILED) {
+                                        MaterialTheme.colorScheme.error
+                                    } else {
+                                        MaterialTheme.colorScheme.onSurfaceVariant
+                                    },
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            when (task.status) {
+                                DownloadStatus.QUEUED,
+                                DownloadStatus.FETCHING_INFO,
+                                DownloadStatus.DOWNLOADING,
+                                DownloadStatus.PROCESSING -> {
+                                    IconButton(onClick = { onCancelTask(task.id) }) {
+                                        Icon(
+                                            imageVector = Icons.Outlined.Close,
+                                            contentDescription = "Cancelar faixa",
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                    }
+                                }
+                                DownloadStatus.FAILED,
+                                DownloadStatus.CANCELLED -> {
+                                    IconButton(onClick = { onRetryTask(task) }) {
+                                        Icon(
+                                            imageVector = Icons.Outlined.Refresh,
+                                            contentDescription = "Tentar faixa novamente",
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                    }
+                                }
+                                DownloadStatus.COMPLETED -> {
+                                    IconButton(onClick = { onRemoveTask(task) }) {
+                                        Icon(
+                                            imageVector = Icons.Outlined.DeleteOutline,
+                                            contentDescription = "Remover faixa",
+                                            modifier = Modifier.size(18.dp),
+                                            tint = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
                 }
             }
         }

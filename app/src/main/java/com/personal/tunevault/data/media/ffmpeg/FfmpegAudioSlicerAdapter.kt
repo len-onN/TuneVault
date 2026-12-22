@@ -282,6 +282,74 @@ class FfmpegAudioSlicerAdapter @Inject constructor(
         }
     }.flowOn(dispatchers.io)
 
+    override suspend fun applyAudioMetadataLossless(
+        inputFilePath: String,
+        title: String,
+        artist: String?,
+        album: String?,
+        trackNumber: Int?,
+        trackTotal: Int?
+    ): AppResult<String, DomainError> = withContext(dispatchers.io) {
+        val inputFile = File(inputFilePath)
+        if (!inputFile.exists() || !inputFile.isFile) {
+            return@withContext AppResult.Failure(
+                DomainError.NotFound("Arquivo de áudio não encontrado para remux de tags: $inputFilePath")
+            )
+        }
+
+        val env = when (val initResult = nativeInitializer.ensureInitialized()) {
+            is AppResult.Success -> initResult.data
+            is AppResult.Failure -> return@withContext initResult
+        }
+
+        val ext = inputFile.extension.lowercase().ifBlank { "m4a" }
+        val stem = inputFile.nameWithoutExtension
+        val tempOutput = File(inputFile.parentFile ?: context.cacheDir, "$stem.tagged.$ext")
+        runCatching { if (tempOutput.exists()) tempOutput.delete() }
+
+        val args = commandBuilder.buildMetadataRemuxArgs(
+            inputFilePath = inputFile.absolutePath,
+            tempOutputFilePath = tempOutput.absolutePath,
+            title = title,
+            artist = artist,
+            album = album,
+            trackNumber = trackNumber,
+            trackTotal = trackTotal
+        )
+
+        val result = runFfmpegProcess(
+            processId = null,
+            env = env,
+            args = args
+        )
+
+        if (result.exitCode != 0 || !tempOutput.exists() || tempOutput.length() == 0L) {
+            runCatching { tempOutput.delete() }
+            return@withContext AppResult.Failure(
+                DomainError.MediaProcessing(
+                    message = "FFmpeg remux de metadados falhou: ${result.output.takeLast(MAX_ERROR_CHARS)}",
+                    exitCode = result.exitCode
+                )
+            )
+        }
+
+        val replaced = runCatching {
+            if (tempOutput.renameTo(inputFile)) {
+                true
+            } else {
+                tempOutput.copyTo(inputFile, overwrite = true)
+                tempOutput.delete()
+                true
+            }
+        }.getOrDefault(false)
+
+        if (replaced && inputFile.exists() && inputFile.length() > 0L) {
+            AppResult.Success(inputFile.absolutePath)
+        } else {
+            AppResult.Success(tempOutput.absolutePath)
+        }
+    }
+
     override suspend fun cancelProcess(processId: String) {
         if (processId.isBlank()) return
         cancelledProcessIds += processId

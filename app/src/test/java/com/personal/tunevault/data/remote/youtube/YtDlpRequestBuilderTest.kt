@@ -273,4 +273,69 @@ class YtDlpRequestBuilderTest {
         assertEquals(42, comments[0].likeCount)
         assertTrue(comments[0].isPinned)
     }
+
+    @Test
+    fun `buildPlaylistInfoRequest configures flat-playlist yes-playlist and playlist-end max plus 1`() {
+        val request = builder.buildPlaylistInfoRequest(
+            canonicalPlaylistUrl = "https://music.youtube.com/playlist?list=OLAK5uy_abc123456&si=track",
+            maxEntries = 100
+        )
+
+        assertTrue(request.hasOption("--dump-single-json"))
+        assertTrue(request.hasOption("--flat-playlist"))
+        assertTrue(request.hasOption("--yes-playlist"))
+        assertTrue(request.hasOption("--skip-download"))
+        assertTrue(request.hasOption("--no-warnings"))
+        assertEquals("101", request.getOption("--playlist-end"))
+        assertEquals(
+            "https://www.youtube.com/playlist?list=OLAK5uy_abc123456",
+            request.buildCommand().last()
+        )
+    }
+
+    @Test
+    fun `parsePlaylistInfo filters unavailable entries, tracks truncation and sums durations`() {
+        val json = SliceSegmentsSerializer.defaultJson
+        val rawOutput = """
+            {
+              "id": "OLAK5uy_abc123456",
+              "title": "Album - Dark Side",
+              "uploader": "Pink Floyd - Topic",
+              "playlist_count": 5,
+              "thumbnails": [
+                { "url": "https://img/small.jpg", "width": 120, "height": 90 },
+                { "url": "https://img/large.jpg", "width": 640, "height": 480 }
+              ],
+              "entries": [
+                { "id": "vid00000001", "title": "Speak to Me", "duration": 65.0 },
+                { "id": "vid00000002", "title": "[Private video]", "duration": 100.0 },
+                { "id": "vid00000003", "title": "[Deleted video]" },
+                { "id": "invalid_short", "title": "Broken entry" },
+                { "id": "vid00000004", "title": "Breathe", "duration": 169.5, "availability": "public" },
+                { "id": "vid00000005", "title": "Extra beyond max", "duration": 90.0 }
+              ]
+            }
+        """.trimIndent()
+
+        val parsed = YtDlpJsonParser.parsePlaylistInfo(
+            rawJson = rawOutput,
+            fallbackCanonicalUrl = "https://www.youtube.com/playlist?list=OLAK5uy_abc123456",
+            fallbackPlaylistId = "OLAK5uy_abc123456",
+            maxEntries = 5,
+            json = json
+        )
+
+        assertEquals("OLAK5uy_abc123456", parsed.playlistId)
+        assertEquals("Album - Dark Side", parsed.title)
+        assertEquals("Pink Floyd - Topic", parsed.uploader)
+        assertEquals("https://img/large.jpg", parsed.thumbnailUrl)
+        assertTrue(parsed.isTruncated)
+        assertEquals(3, parsed.unavailableCount)
+        assertEquals(2, parsed.entries.size)
+        assertEquals("vid00000001", parsed.entries[0].youtubeId)
+        assertEquals(1, parsed.entries[0].index)
+        assertEquals("vid00000004", parsed.entries[1].youtubeId)
+        assertEquals(2, parsed.entries[1].index)
+        assertEquals(234_500L, parsed.totalDurationMs)
+    }
 }

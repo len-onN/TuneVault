@@ -24,6 +24,7 @@ import com.personal.tunevault.domain.repository.MediaRepository
 import com.personal.tunevault.domain.repository.PlaylistRepository
 import com.personal.tunevault.domain.repository.PreferencesRepository
 import com.personal.tunevault.domain.repository.SlicingDraftRepository
+import com.personal.tunevault.domain.service.AudioSlicerGateway
 import com.personal.tunevault.domain.service.StorageGateway
 import com.personal.tunevault.domain.service.VideoExtractorGateway
 import com.personal.tunevault.domain.util.TimestampParser
@@ -40,7 +41,8 @@ data class DownloadExecutionOutcome(
 /**
  * Pure Kotlin orchestrator for a single background download task (RN-A02, RN-A03, RN-A05, ADR-03).
  *
- * - For `VIDEO` / `SINGLE_AUDIO`: copies downloaded file to public SAF storage, computes fast hash,
+ * - For `VIDEO` / `SINGLE_AUDIO`: applies optional batch filename standardization (`01 - Título.<ext>`)
+ *   and lossless FFmpeg metadata remux, copies downloaded file to public SAF storage, computes fast hash,
  *   persists `rawDescription` and native YouTube chapters automatically, and links to target playlist.
  * - For `ALBUM_TO_SLICE`: keeps the downloaded audio in [outputDirectoryPath] and creates/updates
  *   a [SlicingDraft] pre-populated from native chapters or description timestamps.
@@ -54,7 +56,8 @@ class RunDownloadTaskUseCase(
     private val playlistRepository: PlaylistRepository,
     private val slicingDraftRepository: SlicingDraftRepository,
     private val preferencesRepository: PreferencesRepository,
-    private val clock: () -> Long = { System.currentTimeMillis() }
+    private val clock: () -> Long = { System.currentTimeMillis() },
+    private val audioSlicerGateway: AudioSlicerGateway? = null
 ) {
     suspend operator fun invoke(
         taskId: String,
@@ -223,14 +226,63 @@ class RunDownloadTaskUseCase(
         targetTreeUri: String,
         thumbnailPath: String?
     ): AppResult<DownloadExecutionOutcome, DomainError> {
+        val currentTask = downloadTaskRepository.getTaskById(task.id)
+        if (currentTask?.status == DownloadStatus.CANCELLED) {
+            return AppResult.Success(
+                DownloadExecutionOutcome(
+                    taskId = task.id,
+                    mode = task.mode,
+                    cancelled = true
+                )
+            )
+        }
+
         val info = result.videoInfo
-        val mimeType = mimeTypeForFileName(result.fileName, result.mediaType)
+        val baseTitle = info?.title?.takeIf { it.isNotBlank() }
+            ?: task.title.ifBlank { result.fileName.substringBeforeLast('.') }
+        val overrideArtist = task.artistOverride?.trim()?.takeIf { it.isNotEmpty() }
+        val overrideAlbum = task.albumOverride?.trim()?.takeIf { it.isNotEmpty() }
+        val hasMetadataOverride = overrideArtist != null || overrideAlbum != null || task.trackNumber != null
+
+        val effectiveLocalFilePath = if (
+            result.mediaType == MediaType.AUDIO &&
+            audioSlicerGateway != null &&
+            hasMetadataOverride
+        ) {
+            val remuxResult = audioSlicerGateway.applyAudioMetadataLossless(
+                inputFilePath = result.outputFilePath,
+                title = baseTitle,
+                artist = overrideArtist ?: info?.uploader?.takeIf { it.isNotBlank() },
+                album = overrideAlbum,
+                trackNumber = task.trackNumber,
+                trackTotal = task.trackTotal
+            )
+            when (remuxResult) {
+                is AppResult.Success -> remuxResult.data
+                is AppResult.Failure -> result.outputFilePath
+            }
+        } else {
+            result.outputFilePath
+        }
+
+        val targetFileName = if (task.trackNumber != null) {
+            buildNumberedFileName(
+                trackNumber = task.trackNumber,
+                trackTotal = task.trackTotal,
+                title = baseTitle,
+                sourceFileName = result.fileName
+            )
+        } else {
+            result.fileName
+        }
+
+        val mimeType = mimeTypeForFileName(targetFileName, result.mediaType)
         val safEntry = when (
             val copyResult = storageGateway.copyLocalFileToSaf(
-                localFilePath = result.outputFilePath,
+                localFilePath = effectiveLocalFilePath,
                 treeUri = targetTreeUri,
                 relativePath = task.targetRelativePath,
-                targetFileName = result.fileName,
+                targetFileName = targetFileName,
                 mimeType = mimeType
             )
         ) {
@@ -259,7 +311,12 @@ class RunDownloadTaskUseCase(
             ?: YoutubeUrlSanitizer.extractVideoId(task.youtubeUrl)
         val resolvedTitle = info?.title?.takeIf { it.isNotBlank() }
             ?: localMeta?.title?.takeIf { it.isNotBlank() }
-            ?: task.title.ifBlank { result.fileName.substringBeforeLast('.') }
+            ?: task.title.ifBlank { targetFileName.substringBeforeLast('.') }
+        val resolvedArtist = overrideArtist
+            ?: info?.uploader?.takeIf { it.isNotBlank() }
+            ?: localMeta?.artist
+        val resolvedAlbum = overrideAlbum ?: localMeta?.album
+        val resolvedTrackNumber = task.trackNumber ?: localMeta?.trackNumber
         val resolvedDurationMs = result.durationMs
             .takeIf { it > 0L }
             ?: localMeta?.durationMs?.takeIf { it > 0L }
@@ -271,9 +328,9 @@ class RunDownloadTaskUseCase(
             relativePath = safEntry.relativePath,
             fileName = safEntry.fileName,
             title = resolvedTitle,
-            artist = info?.uploader?.takeIf { it.isNotBlank() } ?: localMeta?.artist,
-            album = localMeta?.album,
-            trackNumber = localMeta?.trackNumber,
+            artist = resolvedArtist,
+            album = resolvedAlbum,
+            trackNumber = resolvedTrackNumber,
             mediaType = result.mediaType,
             durationMs = resolvedDurationMs,
             fileSizeBytes = safEntry.fileSizeBytes,
@@ -315,6 +372,34 @@ class RunDownloadTaskUseCase(
                 mediaId = mediaId
             )
         )
+    }
+
+    private fun buildNumberedFileName(
+        trackNumber: Int,
+        trackTotal: Int?,
+        title: String,
+        sourceFileName: String
+    ): String {
+        val ext = sourceFileName
+            .substringAfterLast('.', missingDelimiterValue = "m4a")
+            .lowercase()
+            .ifBlank { "m4a" }
+        val width = maxOf(2, (trackTotal ?: trackNumber).toString().length)
+        val padded = trackNumber.toString().padStart(width, '0')
+        val cleanTitle = title
+            .replace(ILLEGAL_FILENAME_CHARS, "_")
+            .replace(MULTI_SPACE_REGEX, " ")
+            .trim()
+            .trimEnd('.', ' ')
+            .ifEmpty { "Faixa $padded" }
+        val stem = "$padded - $cleanTitle".take(MAX_FILE_STEM_LENGTH).trimEnd('.', ' ')
+        return "$stem.$ext"
+    }
+
+    private companion object {
+        const val MAX_FILE_STEM_LENGTH = 120
+        val ILLEGAL_FILENAME_CHARS = Regex("""[\\/:*?"<>|\u0000-\u001F]""")
+        val MULTI_SPACE_REGEX = Regex("""\s+""")
     }
 
     private suspend fun resolvePrimaryTreeUri(preferredUri: String?): String? {

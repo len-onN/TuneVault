@@ -13,7 +13,9 @@ import com.personal.tunevault.domain.service.EnqueueAlbumSliceParams
 import com.personal.tunevault.domain.service.LibraryScannerGateway
 import com.personal.tunevault.domain.usecase.ReconcileLibraryUseCase
 import com.personal.tunevault.domain.usecase.download.EnqueueDownloadUseCase
+import com.personal.tunevault.domain.usecase.download.EnqueuePlaylistBatchUseCase
 import com.personal.tunevault.domain.usecase.download.InMemoryDownloadTaskRepository
+import com.personal.tunevault.domain.usecase.download.InspectYoutubePlaylistUseCase
 import com.personal.tunevault.domain.usecase.download.InspectYoutubeUrlUseCase
 import com.personal.tunevault.domain.usecase.download.RecordingDownloadScheduler
 import com.personal.tunevault.domain.usecase.storage.DeleteFolderUseCase
@@ -55,12 +57,16 @@ class ShareReceiverViewModelTest {
         val idleSliceScheduler = IdleAlbumSliceScheduler
         val reconcile = ReconcileLibraryUseCase(NoOpScanner)
 
+        val playlists = FakePlaylistRepository()
+        val extractor = FakeDownloadExtractorGateway()
         val viewModel = ShareReceiverViewModel(
-            inspectYoutubeUrlUseCase = InspectYoutubeUrlUseCase(FakeDownloadExtractorGateway()),
+            inspectYoutubeUrlUseCase = InspectYoutubeUrlUseCase(extractor),
+            inspectYoutubePlaylistUseCase = InspectYoutubePlaylistUseCase(extractor, mediaRepo),
             enqueueDownloadUseCase = EnqueueDownloadUseCase(taskRepo, scheduler, idGenerator = { "ff-1" }),
+            enqueuePlaylistBatchUseCase = EnqueuePlaylistBatchUseCase(taskRepo, playlists, scheduler),
             storageGateway = storage,
             mediaRepository = mediaRepo,
-            playlistRepository = FakePlaylistRepository(),
+            playlistRepository = playlists,
             preferencesRepository = prefsRepo,
             renameFolderUseCase = RenameFolderUseCase(
                 prefsRepo, storage, mediaRepo, drafts, taskRepo, idleSliceScheduler, reconcile
@@ -108,15 +114,17 @@ class ShareReceiverViewModelTest {
         val idleSliceScheduler = IdleAlbumSliceScheduler
         val reconcile = ReconcileLibraryUseCase(NoOpScanner)
 
+        val playlists = FakePlaylistRepository()
+        val scheduler = RecordingDownloadScheduler()
+        val extractor = FakeDownloadExtractorGateway()
         val viewModel = ShareReceiverViewModel(
-            inspectYoutubeUrlUseCase = InspectYoutubeUrlUseCase(FakeDownloadExtractorGateway()),
-            enqueueDownloadUseCase = EnqueueDownloadUseCase(
-                taskRepo,
-                RecordingDownloadScheduler()
-            ),
+            inspectYoutubeUrlUseCase = InspectYoutubeUrlUseCase(extractor),
+            inspectYoutubePlaylistUseCase = InspectYoutubePlaylistUseCase(extractor, mediaRepo),
+            enqueueDownloadUseCase = EnqueueDownloadUseCase(taskRepo, scheduler),
+            enqueuePlaylistBatchUseCase = EnqueuePlaylistBatchUseCase(taskRepo, playlists, scheduler),
             storageGateway = storage,
             mediaRepository = mediaRepo,
-            playlistRepository = FakePlaylistRepository(),
+            playlistRepository = playlists,
             preferencesRepository = prefsRepo,
             renameFolderUseCase = RenameFolderUseCase(
                 prefsRepo, storage, mediaRepo, drafts, taskRepo, idleSliceScheduler, reconcile

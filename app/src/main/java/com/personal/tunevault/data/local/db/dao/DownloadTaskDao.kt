@@ -23,6 +23,29 @@ interface DownloadTaskDao {
 
     @Query(
         """
+        SELECT * FROM download_tasks
+        WHERE status = :queuedStatus
+        ORDER BY createdAtEpochMs ASC,
+                 COALESCE(trackNumber, 2147483647) ASC,
+                 id ASC
+        LIMIT 1
+        """
+    )
+    suspend fun getNextQueuedTask(queuedStatus: String): DownloadTaskEntity?
+
+    @Query(
+        """
+        SELECT * FROM download_tasks
+        WHERE batchId = :batchId
+        ORDER BY COALESCE(trackNumber, 2147483647) ASC,
+                 createdAtEpochMs ASC,
+                 id ASC
+        """
+    )
+    suspend fun getTasksByBatchId(batchId: String): List<DownloadTaskEntity>
+
+    @Query(
+        """
         UPDATE download_tasks
         SET targetRelativePath = CASE
             WHEN targetRelativePath = :oldPrefix THEN :newPrefix
@@ -56,6 +79,9 @@ interface DownloadTaskDao {
     @Upsert
     suspend fun upsertTask(entity: DownloadTaskEntity)
 
+    @Upsert
+    suspend fun upsertTasks(entities: List<DownloadTaskEntity>)
+
     @Query(
         """
         UPDATE download_tasks
@@ -87,6 +113,40 @@ interface DownloadTaskDao {
         status: String,
         rawTempFilePath: String?
     )
+
+    @Query(
+        """
+        UPDATE download_tasks
+        SET status = :cancelledStatus,
+            errorMessage = NULL
+        WHERE batchId = :batchId
+          AND status NOT IN (:terminalStatuses)
+        """
+    )
+    suspend fun cancelActiveTasksInBatch(
+        batchId: String,
+        cancelledStatus: String,
+        terminalStatuses: List<String>
+    ): Int
+
+    @Query(
+        """
+        UPDATE download_tasks
+        SET status = :queuedStatus,
+            progressPercent = 0,
+            errorMessage = NULL
+        WHERE batchId = :batchId
+          AND status = :failedStatus
+        """
+    )
+    suspend fun retryFailedTasksInBatch(
+        batchId: String,
+        failedStatus: String,
+        queuedStatus: String
+    ): Int
+
+    @Query("DELETE FROM download_tasks WHERE batchId = :batchId")
+    suspend fun deleteByBatchId(batchId: String)
 
     @Query("DELETE FROM download_tasks WHERE id = :taskId")
     suspend fun deleteTask(taskId: String)

@@ -192,6 +192,96 @@ class DownloadAndSliceUseCasesTest {
     }
 
     @Test
+    fun `RunDownloadTaskUseCase applies batch numbering, album metadata overrides and lossless remux`() = runTest {
+        val taskRepo = FakeDownloadTaskRepository()
+        val mediaRepo = FakeMediaRepository()
+        val prefsRepo = FakePreferencesRepository(
+            UserPreferences(primaryRootUri = "content://tree/root")
+        )
+        val remuxCalls = mutableListOf<String>()
+        val remuxGateway = object : AudioSlicerGateway {
+            override suspend fun detectSilences(
+                inputFilePath: String,
+                noiseDb: Int,
+                minDurationSec: Double
+            ): AppResult<List<LongRange>, DomainError> = AppResult.Success(emptyList())
+
+            override fun sliceAlbum(request: SliceRequest): Flow<SliceProgress> = emptyFlow()
+
+            override suspend fun applyAudioMetadataLossless(
+                inputFilePath: String,
+                title: String,
+                artist: String?,
+                album: String?,
+                trackNumber: Int?,
+                trackTotal: Int?
+            ): AppResult<String, DomainError> {
+                remuxCalls += "$title|$artist|$album|$trackNumber/$trackTotal"
+                return AppResult.Success("$inputFilePath.tagged")
+            }
+
+            override suspend fun cancelProcess(processId: String) = Unit
+        }
+
+        val extractor = FakeExtractorGateway(
+            downloadResult = DownloadResult(
+                outputFilePath = "/cache/dl/breathe.m4a",
+                fileName = "Breathe [xyz98765432].m4a",
+                mediaType = MediaType.AUDIO,
+                durationMs = 170_000L,
+                fileSizeBytes = 2_000_000L,
+                videoInfo = VideoInfo(
+                    youtubeId = "xyz98765432",
+                    canonicalUrl = "https://www.youtube.com/watch?v=xyz98765432",
+                    title = "Breathe (In the Air)",
+                    uploader = "Pink Floyd - Topic",
+                    durationMs = 170_000L
+                )
+            )
+        )
+
+        taskRepo.upsertTask(
+            DownloadTask(
+                id = "b_t2",
+                youtubeUrl = "https://www.youtube.com/watch?v=xyz98765432",
+                title = "Breathe (In the Air)",
+                mode = DownloadMode.SINGLE_AUDIO,
+                targetRelativePath = "Pink Floyd/Dark Side",
+                batchId = "batch_1",
+                batchTitle = "Dark Side of the Moon",
+                albumOverride = "Dark Side of the Moon",
+                artistOverride = "Pink Floyd",
+                trackNumber = 2,
+                trackTotal = 10
+            )
+        )
+
+        val useCase = RunDownloadTaskUseCase(
+            videoExtractorGateway = extractor,
+            storageGateway = FakeStorageGateway(),
+            downloadTaskRepository = taskRepo,
+            mediaRepository = mediaRepo,
+            chapterRepository = FakeChapterRepository(),
+            playlistRepository = FakePlaylistRepository(),
+            slicingDraftRepository = FakeSlicingDraftRepository(),
+            preferencesRepository = prefsRepo,
+            clock = { 3_000L },
+            audioSlicerGateway = remuxGateway
+        )
+
+        val result = useCase(taskId = "b_t2", outputDirectoryPath = "/cache/dl")
+        assertTrue(result is AppResult.Success)
+        val mediaId = requireNotNull((result as AppResult.Success).data.mediaId)
+        val saved = requireNotNull(mediaRepo.getMediaById(mediaId))
+
+        assertEquals("02 - Breathe (In the Air).m4a", saved.fileName)
+        assertEquals("Pink Floyd", saved.artist)
+        assertEquals("Dark Side of the Moon", saved.album)
+        assertEquals(2, saved.trackNumber)
+        assertEquals(listOf("Breathe (In the Air)|Pink Floyd|Dark Side of the Moon|2/10"), remuxCalls)
+    }
+
+    @Test
     fun `SliceAlbumUseCase indexes sliced tracks, creates playlist and removes completed draft`() = runTest {
         val mediaRepo = FakeMediaRepository()
         val playlistRepo = FakePlaylistRepository()

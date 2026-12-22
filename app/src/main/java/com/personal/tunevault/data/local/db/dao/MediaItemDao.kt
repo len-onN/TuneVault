@@ -167,6 +167,17 @@ interface MediaItemDao {
 
     @Query(
         """
+        SELECT DISTINCT sourceYoutubeId
+        FROM media_items
+        WHERE isMissing = 0
+          AND sourceYoutubeId IS NOT NULL
+          AND sourceYoutubeId IN (:youtubeIds)
+        """
+    )
+    suspend fun getExistingYoutubeIds(youtubeIds: List<String>): List<String>
+
+    @Query(
+        """
         SELECT m.*,
                (SELECT COUNT(*) FROM media_chapters c WHERE c.mediaId = m.id) AS chapterCount
         FROM media_items m

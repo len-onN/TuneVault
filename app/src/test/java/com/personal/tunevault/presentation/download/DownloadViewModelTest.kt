@@ -15,6 +15,8 @@ import com.personal.tunevault.domain.model.MediaType
 import com.personal.tunevault.domain.model.MonitoredRoot
 import com.personal.tunevault.domain.model.PlayScope
 import com.personal.tunevault.domain.model.Playlist
+import com.personal.tunevault.domain.model.PlaylistEntryInfo
+import com.personal.tunevault.domain.model.PlaylistInfo
 import com.personal.tunevault.domain.model.PlaylistWithItems
 import com.personal.tunevault.domain.model.SafFileEntry
 import com.personal.tunevault.domain.model.SlicingDraft
@@ -29,13 +31,16 @@ import com.personal.tunevault.domain.repository.PlaylistRepository
 import com.personal.tunevault.domain.repository.SlicingDraftRepository
 import com.personal.tunevault.domain.service.AlbumSliceScheduler
 import com.personal.tunevault.domain.service.AlbumSliceWorkState
+import com.personal.tunevault.domain.service.DownloadScheduler
 import com.personal.tunevault.domain.service.EnqueueAlbumSliceParams
 import com.personal.tunevault.domain.service.LibraryScannerGateway
 import com.personal.tunevault.domain.service.StorageGateway
 import com.personal.tunevault.domain.service.VideoExtractorGateway
 import com.personal.tunevault.domain.usecase.ReconcileLibraryUseCase
 import com.personal.tunevault.domain.usecase.download.EnqueueDownloadUseCase
+import com.personal.tunevault.domain.usecase.download.EnqueuePlaylistBatchUseCase
 import com.personal.tunevault.domain.usecase.download.InMemoryDownloadTaskRepository
+import com.personal.tunevault.domain.usecase.download.InspectYoutubePlaylistUseCase
 import com.personal.tunevault.domain.usecase.download.InspectYoutubeUrlUseCase
 import com.personal.tunevault.domain.usecase.download.RecordingDownloadScheduler
 import com.personal.tunevault.domain.usecase.storage.DeleteFolderUseCase
@@ -107,7 +112,9 @@ class DownloadViewModelTest {
 
         val viewModel = DownloadViewModel(
             inspectYoutubeUrlUseCase = InspectYoutubeUrlUseCase(extractor),
+            inspectYoutubePlaylistUseCase = InspectYoutubePlaylistUseCase(extractor, mediaRepo),
             enqueueDownloadUseCase = EnqueueDownloadUseCase(taskRepo, scheduler, idGenerator = { "job-1" }),
+            enqueuePlaylistBatchUseCase = EnqueuePlaylistBatchUseCase(taskRepo, playlists, scheduler),
             storageGateway = storage,
             mediaRepository = mediaRepo,
             playlistRepository = playlists,
@@ -215,12 +222,16 @@ class DownloadViewModelTest {
             override suspend fun scanAndReconcile() = AppResult.Success(ReconciliationReport(0, 0, 0, 0, 0))
         })
 
+        val playlists = FakePlaylistRepository()
+        val extractor = FakeDownloadExtractorGateway()
         val viewModel = DownloadViewModel(
-            inspectYoutubeUrlUseCase = InspectYoutubeUrlUseCase(FakeDownloadExtractorGateway()),
+            inspectYoutubeUrlUseCase = InspectYoutubeUrlUseCase(extractor),
+            inspectYoutubePlaylistUseCase = InspectYoutubePlaylistUseCase(extractor, mediaRepo),
             enqueueDownloadUseCase = EnqueueDownloadUseCase(taskRepo, scheduler),
+            enqueuePlaylistBatchUseCase = EnqueuePlaylistBatchUseCase(taskRepo, playlists, scheduler),
             storageGateway = storage,
             mediaRepository = mediaRepo,
-            playlistRepository = FakePlaylistRepository(),
+            playlistRepository = playlists,
             preferencesRepository = prefsRepo,
             renameFolderUseCase = RenameFolderUseCase(
                 prefsRepo, storage, mediaRepo, drafts, taskRepo, idleSliceScheduler, reconcile
@@ -238,7 +249,7 @@ class DownloadViewModelTest {
         viewModel.onCancelTask("r1")
         advanceUntilIdle()
 
-        assertEquals(listOf("f1" to true), scheduler.enqueued)
+        assertEquals(listOf("f1" to false), scheduler.enqueued)
         assertEquals(listOf("r1"), scheduler.cancelled)
         assertEquals(DownloadStatus.QUEUED, taskRepo.getTaskById("f1")?.status)
         assertEquals(DownloadStatus.CANCELLED, taskRepo.getTaskById("r1")?.status)
@@ -273,22 +284,24 @@ class DownloadViewModelTest {
             override suspend fun scanAndReconcile() = AppResult.Success(ReconciliationReport(0, 0, 0, 0, 0))
         })
 
+        val playlists = FakePlaylistRepository()
+        val extractor = FakeDownloadExtractorGateway(
+            videoInfo = VideoInfo(
+                youtubeId = "xyz123abc45",
+                canonicalUrl = "https://www.youtube.com/watch?v=xyz123abc45",
+                title = "Pink Floyd - Wish You Were Here (Full Album)",
+                uploader = "Classic Rock Channel",
+                durationMs = 2_600_000L
+            )
+        )
         val viewModel = DownloadViewModel(
-            inspectYoutubeUrlUseCase = InspectYoutubeUrlUseCase(
-                FakeDownloadExtractorGateway(
-                    videoInfo = VideoInfo(
-                        youtubeId = "xyz123abc45",
-                        canonicalUrl = "https://www.youtube.com/watch?v=xyz123abc45",
-                        title = "Pink Floyd - Wish You Were Here (Full Album)",
-                        uploader = "Classic Rock Channel",
-                        durationMs = 2_600_000L
-                    )
-                )
-            ),
+            inspectYoutubeUrlUseCase = InspectYoutubeUrlUseCase(extractor),
+            inspectYoutubePlaylistUseCase = InspectYoutubePlaylistUseCase(extractor, mediaRepo),
             enqueueDownloadUseCase = EnqueueDownloadUseCase(taskRepo, scheduler),
+            enqueuePlaylistBatchUseCase = EnqueuePlaylistBatchUseCase(taskRepo, playlists, scheduler),
             storageGateway = storage,
             mediaRepository = mediaRepo,
-            playlistRepository = FakePlaylistRepository(),
+            playlistRepository = playlists,
             preferencesRepository = prefsRepo,
             renameFolderUseCase = RenameFolderUseCase(
                 prefsRepo, storage, mediaRepo, drafts, taskRepo, idleSliceScheduler, reconcile
@@ -326,6 +339,114 @@ class DownloadViewModelTest {
         assertEquals("Floyd", viewModel.uiState.value.configState.selectedRelativePath)
         assertFalse("Floyd/Wish You Were Here" in viewModel.uiState.value.configState.availableFolders)
     }
+
+    @Test
+    fun `playlist flow deduplicates tracks, creates batch group, cancels and retries failures`() = runTest {
+        val prefsRepo = InMemoryPreferencesRepository(
+            UserPreferences(onboardingCompleted = true, primaryRootUri = "content://tree/TuneVault")
+        )
+        val taskRepo = InMemoryDownloadTaskRepository()
+        val scheduler = RecordingDownloadScheduler()
+        val storage = FakeDownloadStorageGateway()
+        val playlists = FakePlaylistRepository()
+        val drafts = FakeSlicingDraftRepository()
+        val existingTrack = MediaItem(
+            id = 5L,
+            documentUri = "content://doc/t1",
+            relativePath = "Pink Floyd/Animals",
+            fileName = "01 - Pigs on the Wing 1.m4a",
+            title = "Pigs on the Wing 1",
+            mediaType = MediaType.AUDIO,
+            durationMs = 85_000L,
+            fileSizeBytes = 1_000_000L,
+            partialHashHex = "h1",
+            sourceYoutubeId = "trk00000001"
+        )
+        val mediaRepo = FakeDownloadMediaRepository(existingItems = listOf(existingTrack))
+        val playlistInfo = PlaylistInfo(
+            playlistId = "OLAK5uy_animals",
+            canonicalUrl = "https://www.youtube.com/playlist?list=OLAK5uy_animals",
+            title = "Album - Animals",
+            uploader = "Pink Floyd - Topic",
+            entries = listOf(
+                PlaylistEntryInfo(1, "trk00000001", "https://www.youtube.com/watch?v=trk00000001", "Pigs on the Wing 1", durationMs = 85_000L),
+                PlaylistEntryInfo(2, "trk00000002", "https://www.youtube.com/watch?v=trk00000002", "Dogs", durationMs = 1_024_000L),
+                PlaylistEntryInfo(3, "trk00000003", "https://www.youtube.com/watch?v=trk00000003", "Sheep", durationMs = 620_000L)
+            )
+        )
+        val extractor = FakeDownloadExtractorGateway(playlistInfo = playlistInfo)
+        val idleSliceScheduler = object : AlbumSliceScheduler {
+            override fun enqueue(params: EnqueueAlbumSliceParams, replaceExisting: Boolean) = Unit
+            override fun cancel(draftId: Long) = Unit
+            override fun observeWorkState(draftId: Long): Flow<AlbumSliceWorkState> = flowOf(AlbumSliceWorkState.Idle)
+        }
+        val reconcile = ReconcileLibraryUseCase(object : LibraryScannerGateway {
+            override suspend fun scanAndReconcile() = AppResult.Success(ReconciliationReport(0, 0, 0, 0, 0))
+        })
+
+        var seq = 0
+        val viewModel = DownloadViewModel(
+            inspectYoutubeUrlUseCase = InspectYoutubeUrlUseCase(extractor),
+            inspectYoutubePlaylistUseCase = InspectYoutubePlaylistUseCase(extractor, mediaRepo),
+            enqueueDownloadUseCase = EnqueueDownloadUseCase(taskRepo, scheduler),
+            enqueuePlaylistBatchUseCase = EnqueuePlaylistBatchUseCase(
+                taskRepo,
+                playlists,
+                scheduler,
+                idGenerator = { "seq_${++seq}" }
+            ),
+            storageGateway = storage,
+            mediaRepository = mediaRepo,
+            playlistRepository = playlists,
+            preferencesRepository = prefsRepo,
+            renameFolderUseCase = RenameFolderUseCase(
+                prefsRepo, storage, mediaRepo, drafts, taskRepo, idleSliceScheduler, reconcile
+            ),
+            deleteFolderUseCase = DeleteFolderUseCase(
+                prefsRepo, storage, mediaRepo, drafts, taskRepo, idleSliceScheduler, reconcile
+            ),
+            downloadTaskRepository = taskRepo,
+            downloadScheduler = scheduler,
+            slicingDraftRepository = drafts
+        )
+        advanceUntilIdle()
+
+        viewModel.onSubmitUrl("https://music.youtube.com/watch?v=trk00000002&list=OLAK5uy_animals")
+        advanceUntilIdle()
+        assertTrue(viewModel.uiState.value.configState.isVideoInPlaylist)
+        assertFalse(viewModel.uiState.value.configState.isPlaylistMode)
+
+        viewModel.onInspectionScopeSelected(TargetInspectionScope.PLAYLIST)
+        advanceUntilIdle()
+        val cfg = viewModel.uiState.value.configState
+        assertTrue(cfg.isPlaylistMode)
+        assertEquals("Animals", cfg.playlistAlbumTitleInput)
+        assertEquals("Pink Floyd", cfg.playlistArtistInput)
+        assertEquals("Pink Floyd/Animals", cfg.suggestedFolderPath)
+        // Track 1 already exists in library so only tracks 2 & 3 are pre-selected.
+        assertEquals(setOf("trk00000002", "trk00000003"), cfg.selectedPlaylistEntryIds)
+
+        viewModel.onConfirmDownload()
+        advanceUntilIdle()
+
+        val batchGroups = viewModel.uiState.value.queueItems.filterIsInstance<DownloadQueueItem.BatchGroup>()
+        assertEquals(1, batchGroups.size)
+        val batch = batchGroups.single()
+        assertEquals(2, batch.totalCount)
+        assertEquals(listOf(DownloadScheduler.QUEUE_DRAIN_TOKEN to false), scheduler.enqueued)
+
+        val failedId = batch.tasks[0].id
+        taskRepo.updateProgress(failedId, DownloadStatus.FAILED, 0, "Erro 403")
+        advanceUntilIdle()
+
+        viewModel.onRetryFailedInBatch(batch.batchId)
+        advanceUntilIdle()
+        assertEquals(DownloadStatus.QUEUED, taskRepo.getTaskById(failedId)?.status)
+
+        viewModel.onCancelBatch(batch.batchId)
+        advanceUntilIdle()
+        assertTrue(taskRepo.getTasksByBatchId(batch.batchId).all { it.status == DownloadStatus.CANCELLED })
+    }
 }
 
 internal class FakeDownloadExtractorGateway(
@@ -336,6 +457,7 @@ internal class FakeDownloadExtractorGateway(
         uploader = "Uploader",
         durationMs = 180_000L
     ),
+    private val playlistInfo: PlaylistInfo? = null,
     private val failInspect: Boolean = false
 ) : VideoExtractorGateway {
     override suspend fun ensureInitialized(): AppResult<Unit, DomainError> = AppResult.Success(Unit)
@@ -345,6 +467,16 @@ internal class FakeDownloadExtractorGateway(
             AppResult.Failure(DomainError.Extraction("Sem conexão"))
         } else {
             AppResult.Success(videoInfo.copy(canonicalUrl = url))
+        }
+
+    override suspend fun fetchPlaylistInfo(
+        url: String,
+        maxEntries: Int
+    ): AppResult<PlaylistInfo, DomainError> =
+        if (failInspect || playlistInfo == null) {
+            AppResult.Failure(DomainError.Extraction("Playlist indisponível"))
+        } else {
+            AppResult.Success(playlistInfo.copy(canonicalUrl = url))
         }
 
     override suspend fun fetchTopComments(url: String, maxComments: Int): AppResult<List<VideoComment>, DomainError> =
@@ -426,7 +558,8 @@ internal class FakeDownloadStorageGateway(
 }
 
 internal class FakeDownloadMediaRepository(
-    folders: List<String> = emptyList()
+    folders: List<String> = emptyList(),
+    private val existingItems: List<MediaItem> = emptyList()
 ) : MediaRepository {
     private val folderFlow = MutableStateFlow(folders)
 
@@ -438,7 +571,7 @@ internal class FakeDownloadMediaRepository(
     override fun observeMonitoredRoots(): Flow<List<MonitoredRoot>> = emptyFlow()
     override suspend fun getMediaById(mediaId: Long): MediaItem? = null
     override suspend fun getMediaByDocumentUri(documentUri: String): MediaItem? = null
-    override suspend fun getAllMediaSnapshot(includeMissing: Boolean): List<MediaItem> = emptyList()
+    override suspend fun getAllMediaSnapshot(includeMissing: Boolean): List<MediaItem> = existingItems
     override suspend fun getMediaForScope(scope: PlayScope): List<MediaItem> = emptyList()
     override suspend fun upsertMedia(item: MediaItem): Long = 1L
     override suspend fun upsertAllMedia(items: List<MediaItem>): List<Long> = emptyList()
