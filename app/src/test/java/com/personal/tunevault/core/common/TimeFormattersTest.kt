@@ -35,10 +35,25 @@ class TimeFormattersTest {
     }
 
     @Test
+    fun `parseToMillis supports comma decimal separator and surrounding whitespace`() {
+        assertEquals(83_500L, TimeFormatters.parseToMillis("01:23,5"))
+        assertEquals(180_200L, TimeFormatters.parseToMillis("00:03:00,2"))
+        assertEquals(3_661_050L, TimeFormatters.parseToMillis("01:01:01,05"))
+        assertEquals(3_661_234L, TimeFormatters.parseToMillis("01:01:01,234"))
+        assertEquals(83_500L, TimeFormatters.parseToMillis("  01:23,5  "))
+        assertEquals(225_000L, TimeFormatters.parseToMillis("\t03:45\n"))
+    }
+
+    @Test
     fun `parseToMillis rejects malformed timestamps`() {
         assertNull(TimeFormatters.parseToMillis(""))
         assertNull(TimeFormatters.parseToMillis("12:60"))
+        assertNull(TimeFormatters.parseToMillis("12:60,5"))
         assertNull(TimeFormatters.parseToMillis("01:99:00"))
+        assertNull(TimeFormatters.parseToMillis("01:23,"))
+        assertNull(TimeFormatters.parseToMillis("01:23,1234"))
+        assertNull(TimeFormatters.parseToMillis("01:23..5"))
+        assertNull(TimeFormatters.parseToMillis("01:23.,5"))
         assertNull(TimeFormatters.parseToMillis("not-a-time"))
     }
 }

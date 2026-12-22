@@ -28,8 +28,8 @@
 Carregue **apenas** os documentos indicados na sua Sessão atual:
 - `docs/01-product-and-ux.md` — Regras de negócio (`RN-*`), fluxos e wireframes adaptativos (Phone `<600dp` vs Tablet 11" `≥840dp`).
 - `docs/02-architecture-and-oop.md` — Estrutura de pacotes, Design Patterns, contratos Kotlin base do `domain` e schema ER + índices do `Room`.
-- `docs/03-technical-adrs.md` — Decisões técnicas obrigatórias (`ADR-01` a `ADR-05`: `youtubedl-android`, SAF + *Fast Hash* `FileChannel`, Firefox URL Sanitizer + MusicBrainz, Preview de Transição + FFmpeg, Media3 + Foreground Services Android 13–16).
-- `docs/04-agentic-task-plan.md` — Quadro de progresso `[ ]`/`[x]`, **Handoff Notes** e especificação detalhada das 11 Sessões.
+- `docs/03-technical-adrs.md` — Decisões técnicas obrigatórias (`ADR-01` a `ADR-06`: `youtubedl-android`, SAF + *Fast Hash* `FileChannel`, Firefox URL Sanitizer + MusicBrainz, Preview de Transição + FFmpeg, Media3 + Foreground Services Android 13–16, Observabilidade `diagnostic_logs` + Pipeline de Baixa Latência `oEmbed`/Sticky Client).
+- `docs/04-agentic-task-plan.md` — Quadro de progresso `[ ]`/`[x]`, **Handoff Notes** e especificação detalhada das Sessões.
 - `SESSION_PROMPTS.md` — Prompts de abertura para cada novo chat e política de modelos/`/compact`.
 
 ## 5. Protocolo Obrigatório de Início e Fim de Sessão

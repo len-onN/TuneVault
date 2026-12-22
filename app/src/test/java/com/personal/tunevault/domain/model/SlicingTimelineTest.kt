@@ -1,6 +1,8 @@
 package com.personal.tunevault.domain.model
 
+import com.personal.tunevault.core.common.AppResult
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -484,5 +486,266 @@ class SlicingTimelineTest {
         assertEquals(1, merged.segments.size)
         assertEquals(120_000L, merged.segments[0].referenceDurationMs)
         assertTrue(merged.segments[0].isDurationEstimated)
+    }
+
+    @Test
+    fun `editSegment ADJUST_ADJACENT extends boundaries in contiguous tracklist and preserves reference durations`() {
+        val timeline = SlicingTimeline(
+            totalDurationMs = 120_000L,
+            segments = listOf(
+                SliceSegment("t1", 1, "Track 1", 0L, 30_000L, referenceDurationMs = 30_000L),
+                SliceSegment("t2", 2, "Track 2", 30_000L, 60_000L, referenceDurationMs = 30_000L),
+                SliceSegment("t3", 3, "Track 3", 60_000L, 90_000L, referenceDurationMs = 30_000L)
+            )
+        )
+
+        val result = timeline.editSegment(
+            index = 1,
+            newTitle = "  Track 2 Extended  ",
+            newStartMs = 25_000L,
+            newEndMs = 68_000L,
+            boundaryMode = SegmentBoundaryMode.ADJUST_ADJACENT
+        )
+        assertTrue(result is AppResult.Success)
+        val outcome = (result as AppResult.Success).data
+        assertTrue(outcome.adjustedAdjacentBoundary)
+        assertEquals(0, outcome.cascadedFollowingCount)
+
+        val segs = outcome.timeline.segments
+        assertEquals(0L, segs[0].startMs)
+        assertEquals(25_000L, segs[0].endMs)
+        assertEquals("Track 2 Extended", segs[1].title)
+        assertEquals(25_000L, segs[1].startMs)
+        assertEquals(68_000L, segs[1].endMs)
+        assertEquals(30_000L, segs[1].referenceDurationMs)
+        assertEquals(68_000L, segs[2].startMs)
+        assertEquals(90_000L, segs[2].endMs)
+    }
+
+    @Test
+    fun `editSegment shortening creates and preserves gaps without moving neighbors`() {
+        val timeline = SlicingTimeline(
+            totalDurationMs = 120_000L,
+            segments = listOf(
+                SliceSegment("t1", 1, "Track 1", 0L, 30_000L),
+                SliceSegment("t2", 2, "Track 2", 30_000L, 60_000L),
+                SliceSegment("t3", 3, "Track 3", 60_000L, 90_000L)
+            )
+        )
+
+        val result = timeline.editSegment(
+            index = 1,
+            newTitle = "Track 2",
+            newStartMs = 35_000L,
+            newEndMs = 55_000L,
+            boundaryMode = SegmentBoundaryMode.ADJUST_ADJACENT
+        )
+        assertTrue(result is AppResult.Success)
+        val outcome = (result as AppResult.Success).data
+        assertFalse(outcome.adjustedAdjacentBoundary)
+        assertEquals(0, outcome.cascadedFollowingCount)
+        assertEquals(30_000L, outcome.timeline.segments[0].endMs)
+        assertEquals(35_000L, outcome.timeline.segments[1].startMs)
+        assertEquals(55_000L, outcome.timeline.segments[1].endMs)
+        assertEquals(60_000L, outcome.timeline.segments[2].startMs)
+    }
+
+    @Test
+    fun `editSegment supports atomic shifts where newStart ge oldEnd and newEnd le oldStart`() {
+        val timeline = SlicingTimeline(
+            totalDurationMs = 120_000L,
+            segments = listOf(
+                SliceSegment("t1", 1, "Track 1", 0L, 30_000L),
+                SliceSegment("t2", 2, "Track 2", 30_000L, 60_000L)
+            )
+        )
+
+        // Forward jump: Track 1 moves from [0, 30s] to [35s, 50s] (newStart >= oldEnd).
+        val forwardResult = timeline.editSegment(
+            index = 0,
+            newTitle = "Track 1",
+            newStartMs = 35_000L,
+            newEndMs = 50_000L,
+            boundaryMode = SegmentBoundaryMode.ADJUST_ADJACENT
+        )
+        assertTrue(forwardResult is AppResult.Success)
+        val forward = (forwardResult as AppResult.Success).data
+        assertTrue(forward.adjustedAdjacentBoundary)
+        assertEquals(35_000L, forward.timeline.segments[0].startMs)
+        assertEquals(50_000L, forward.timeline.segments[0].endMs)
+        assertEquals(50_000L, forward.timeline.segments[1].startMs)
+        assertEquals(60_000L, forward.timeline.segments[1].endMs)
+
+        // Backward jump: Track 2 moves from [30s, 60s] to [10s, 25s] (newEnd <= oldStart).
+        val backwardResult = timeline.editSegment(
+            index = 1,
+            newTitle = "Track 2",
+            newStartMs = 10_000L,
+            newEndMs = 25_000L,
+            boundaryMode = SegmentBoundaryMode.ADJUST_ADJACENT
+        )
+        assertTrue(backwardResult is AppResult.Success)
+        val backward = (backwardResult as AppResult.Success).data
+        assertTrue(backward.adjustedAdjacentBoundary)
+        assertEquals(0L, backward.timeline.segments[0].startMs)
+        assertEquals(10_000L, backward.timeline.segments[0].endMs)
+        assertEquals(10_000L, backward.timeline.segments[1].startMs)
+        assertEquals(25_000L, backward.timeline.segments[1].endMs)
+    }
+
+    @Test
+    fun `editSegment CASCADE_FOLLOWING propagates deltaEnd clamps only final end and rejects EOF overflow`() {
+        val timeline = SlicingTimeline(
+            totalDurationMs = 100_000L,
+            segments = listOf(
+                SliceSegment("t1", 1, "Track 1", 0L, 30_000L),
+                SliceSegment("t2", 2, "Track 2", 32_000L, 60_000L),
+                SliceSegment("t3", 3, "Track 3", 65_000L, 90_000L)
+            )
+        )
+
+        // Extend Track 1 end by +15s -> deltaEnd = +15s shifts t2 & t3; t3.end clamps at 100s.
+        val extendResult = timeline.editSegment(
+            index = 0,
+            newTitle = "Track 1",
+            newStartMs = 0L,
+            newEndMs = 45_000L,
+            boundaryMode = SegmentBoundaryMode.CASCADE_FOLLOWING
+        )
+        assertTrue(extendResult is AppResult.Success)
+        val extended = (extendResult as AppResult.Success).data
+        assertFalse(extended.adjustedAdjacentBoundary)
+        assertEquals(2, extended.cascadedFollowingCount)
+        assertEquals(45_000L, extended.timeline.segments[0].endMs)
+        assertEquals(47_000L, extended.timeline.segments[1].startMs)
+        assertEquals(75_000L, extended.timeline.segments[1].endMs)
+        assertEquals(80_000L, extended.timeline.segments[2].startMs)
+        assertEquals(100_000L, extended.timeline.segments[2].endMs)
+
+        // Shortening Track 2 end by -5s pulls Track 3 earlier preserving the 5s gap.
+        val shortenResult = timeline.editSegment(
+            index = 1,
+            newTitle = "Track 2",
+            newStartMs = 28_000L,
+            newEndMs = 55_000L,
+            boundaryMode = SegmentBoundaryMode.CASCADE_FOLLOWING
+        )
+        assertTrue(shortenResult is AppResult.Success)
+        val shortened = (shortenResult as AppResult.Success).data
+        assertTrue(shortened.adjustedAdjacentBoundary)
+        assertEquals(1, shortened.cascadedFollowingCount)
+        assertEquals(28_000L, shortened.timeline.segments[0].endMs)
+        assertEquals(28_000L, shortened.timeline.segments[1].startMs)
+        assertEquals(55_000L, shortened.timeline.segments[1].endMs)
+        assertEquals(60_000L, shortened.timeline.segments[2].startMs)
+        assertEquals(85_000L, shortened.timeline.segments[2].endMs)
+
+        // Overflow: deltaEnd = +40s pushes last.start (65s) + 40s + 0.1s = 105.1s > 100s.
+        val overflowResult = timeline.editSegment(
+            index = 0,
+            newTitle = "Track 1",
+            newStartMs = 0L,
+            newEndMs = 70_000L,
+            boundaryMode = SegmentBoundaryMode.CASCADE_FOLLOWING
+        )
+        assertTrue(overflowResult is AppResult.Failure)
+        val errMsg = (overflowResult as AppResult.Failure).error.message
+        assertTrue(errMsg.contains("5.1s"))
+
+        // Title / start-only edit with deltaEnd == 0 does not cascade followers.
+        val startOnly = timeline.editSegment(
+            index = 0,
+            newTitle = "Renamed",
+            newStartMs = 2_000L,
+            newEndMs = 30_000L,
+            boundaryMode = SegmentBoundaryMode.CASCADE_FOLLOWING
+        )
+        assertTrue(startOnly is AppResult.Success)
+        assertEquals(0, (startOnly as AppResult.Success).data.cascadedFollowingCount)
+        assertEquals(32_000L, startOnly.data.timeline.segments[1].startMs)
+    }
+
+    @Test
+    fun `editSegment STRICT_NO_OVERLAP and neighbor invasion rejections return explicit failures`() {
+        val timeline = SlicingTimeline(
+            totalDurationMs = 120_000L,
+            segments = listOf(
+                SliceSegment("t1", 1, "Track 1", 0L, 30_000L),
+                SliceSegment("t2", 2, "Track 2", 30_000L, 60_000L),
+                SliceSegment("t3", 3, "Track 3", 60_000L, 90_000L)
+            )
+        )
+
+        val strictPrevFail = timeline.editSegment(1, "T2", 29_900L, 60_000L, SegmentBoundaryMode.STRICT_NO_OVERLAP)
+        assertTrue(strictPrevFail is AppResult.Failure)
+        assertTrue((strictPrevFail as AppResult.Failure).error.message.contains("anterior"))
+
+        val strictNextFail = timeline.editSegment(1, "T2", 30_000L, 60_100L, SegmentBoundaryMode.STRICT_NO_OVERLAP)
+        assertTrue(strictNextFail is AppResult.Failure)
+        assertTrue((strictNextFail as AppResult.Failure).error.message.contains("próxima"))
+
+        val swallowPrev = timeline.editSegment(1, "T2", 50L, 60_000L, SegmentBoundaryMode.ADJUST_ADJACENT)
+        assertTrue(swallowPrev is AppResult.Failure)
+        assertTrue((swallowPrev as AppResult.Failure).error.message.contains("anterior"))
+
+        val swallowNext = timeline.editSegment(1, "T2", 30_000L, 89_950L, SegmentBoundaryMode.ADJUST_ADJACENT)
+        assertTrue(swallowNext is AppResult.Failure)
+        assertTrue((swallowNext as AppResult.Failure).error.message.contains("próxima"))
+
+        val tooShort = timeline.editSegment(1, "T2", 30_000L, 30_050L, SegmentBoundaryMode.ADJUST_ADJACENT)
+        assertTrue(tooShort is AppResult.Failure)
+        assertTrue((tooShort as AppResult.Failure).error.message.contains("0.1s"))
+
+        val pastEof = timeline.editSegment(2, "T3", 60_000L, 125_000L, SegmentBoundaryMode.ADJUST_ADJACENT)
+        assertTrue(pastEof is AppResult.Failure)
+
+        val negativeStart = timeline.editSegment(0, "T1", -100L, 30_000L, SegmentBoundaryMode.ADJUST_ADJACENT)
+        assertTrue(negativeStart is AppResult.Failure)
+
+        val invertedRange = timeline.editSegment(0, "T1", 20_000L, 20_000L, SegmentBoundaryMode.ADJUST_ADJACENT)
+        assertTrue(invertedRange is AppResult.Failure)
+    }
+
+    @Test
+    fun `insertSegment inserts chronologically preserving ids and referenceDurations and rejects overlaps`() {
+        val timeline = SlicingTimeline(
+            totalDurationMs = 120_000L,
+            segments = listOf(
+                SliceSegment("orig-1", 1, "First", 10_000L, 30_000L, referenceDurationMs = 20_000L),
+                SliceSegment("orig-2", 2, "Third", 50_000L, 80_000L, referenceDurationMs = 30_000L, isDurationEstimated = true)
+            )
+        )
+
+        // Insert into middle gap [30_000, 50_000] touching both boundaries cleanly.
+        val middleResult = timeline.insertSegment("Second", 30_000L, 50_000L)
+        assertTrue(middleResult is AppResult.Success)
+        val afterMiddle = (middleResult as AppResult.Success).data
+        assertEquals(3, afterMiddle.segments.size)
+        assertEquals(listOf(1, 2, 3), afterMiddle.segments.map { it.trackNumber })
+        assertEquals(listOf("First", "Second", "Third"), afterMiddle.segments.map { it.title })
+        assertEquals("orig-1", afterMiddle.segments[0].id)
+        assertEquals(20_000L, afterMiddle.segments[0].referenceDurationMs)
+        assertEquals("orig-2", afterMiddle.segments[2].id)
+        assertEquals(30_000L, afterMiddle.segments[2].referenceDurationMs)
+        assertTrue(afterMiddle.segments[2].isDurationEstimated)
+
+        // Insert at start [0, 10_000].
+        val headResult = afterMiddle.insertSegment("Intro", 0L, 10_000L)
+        assertTrue(headResult is AppResult.Success)
+        assertEquals(listOf("Intro", "First", "Second", "Third"), (headResult as AppResult.Success).data.segments.map { it.title })
+
+        // Same startMs is rejected explicitly (never dropped silently).
+        val duplicateStart = afterMiddle.insertSegment("Conflict", 10_000L, 15_000L)
+        assertTrue(duplicateStart is AppResult.Failure)
+        assertTrue((duplicateStart as AppResult.Failure).error.message.contains("sobrepõe"))
+
+        // Partial overlap is rejected explicitly.
+        val partialOverlap = afterMiddle.insertSegment("Overlap", 48_000L, 55_000L)
+        assertTrue(partialOverlap is AppResult.Failure)
+        assertTrue((partialOverlap as AppResult.Failure).error.message.contains("sobrepõe"))
+
+        // Past EOF is rejected.
+        val pastEof = afterMiddle.insertSegment("Late", 80_000L, 130_000L)
+        assertTrue(pastEof is AppResult.Failure)
     }
 }

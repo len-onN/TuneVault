@@ -1378,14 +1378,25 @@ fun DescriptionCandidatesDialog(
 fun SegmentEditorDialog(
     state: SegmentEditorDialogState,
     onChanged: (title: String, startText: String, endText: String) -> Unit,
+    onCascadeChanged: (Boolean) -> Unit = {},
+    onUseCursorForStart: () -> Unit = {},
+    onUseCursorForEnd: () -> Unit = {},
     onConfirm: () -> Unit,
     onDismiss: () -> Unit
 ) {
+    val showNeighborContext = state.isEditing || state.audioDurationMs > 0L
+
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text(if (state.isEditing) "Editar Faixa / Tópico" else "Nova Faixa / Tópico") },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(TuneVaultSpacing.Small)) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 480.dp)
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(TuneVaultSpacing.Small)
+            ) {
                 OutlinedTextField(
                     value = state.title,
                     onValueChange = { onChanged(it, state.startText, state.endText) },
@@ -1393,26 +1404,114 @@ fun SegmentEditorDialog(
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
                 )
-                OutlinedTextField(
-                    value = state.startText,
-                    onValueChange = { onChanged(state.title, it, state.endText) },
-                    label = { Text("Início (HH:MM:SS.d)") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
-                )
-                OutlinedTextField(
-                    value = state.endText,
-                    onValueChange = { onChanged(state.title, state.startText, it) },
-                    label = { Text("Fim (HH:MM:SS.d)") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
-                )
-                state.validationError?.let { err ->
-                    Text(
-                        text = err,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.error
+
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    OutlinedTextField(
+                        value = state.startText,
+                        onValueChange = { onChanged(state.title, it, state.endText) },
+                        label = { Text("Início (HH:MM:SS.d)") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
                     )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.End
+                    ) {
+                        FilterChip(
+                            selected = false,
+                            onClick = onUseCursorForStart,
+                            label = { Text("📍 Usar cursor") }
+                        )
+                    }
+                }
+
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    OutlinedTextField(
+                        value = state.endText,
+                        onValueChange = { onChanged(state.title, state.startText, it) },
+                        label = { Text("Fim (HH:MM:SS.d)") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.End
+                    ) {
+                        FilterChip(
+                            selected = false,
+                            onClick = onUseCursorForEnd,
+                            label = { Text("📍 Usar cursor") }
+                        )
+                    }
+                }
+
+                if (showNeighborContext) {
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                            verticalArrangement = Arrangement.spacedBy(2.dp)
+                        ) {
+                            if (state.isEditing) {
+                                val prevLabel = state.prevSegmentEndMs?.let(TimeFormatters::formatPrecise) ?: "Início (00:00:00.0)"
+                                val nextLabel = state.nextSegmentStartMs?.let(TimeFormatters::formatPrecise) ?: "Fim do áudio"
+                                Text(
+                                    text = "Faixa anterior termina: $prevLabel",
+                                    style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                                Text(
+                                    text = "Próxima faixa inicia: $nextLabel",
+                                    style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            if (state.audioDurationMs > 0L) {
+                                Text(
+                                    text = "Duração do áudio: ${TimeFormatters.formatPrecise(state.audioDurationMs)}",
+                                    style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                    }
+                }
+
+                if (state.isEditing) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { onCascadeChanged(!state.cascadeFollowing) },
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(TuneVaultSpacing.Small)
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Propagar fim para faixas seguintes",
+                                style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold)
+                            )
+                            Text(
+                                text = if (state.cascadeFollowing) {
+                                    "Desloca as faixas seguintes pelo mesmo ajuste do fim."
+                                } else {
+                                    "Ajusta a fronteira vizinha se avançar; mantém hiato ao encurtar."
+                                },
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Switch(
+                            checked = state.cascadeFollowing,
+                            onCheckedChange = onCascadeChanged
+                        )
+                    }
+                }
+
+                state.validationError?.let { err ->
+                    TuneVaultStatusBanner(message = err, tone = BannerTone.ERROR)
                 }
             }
         },

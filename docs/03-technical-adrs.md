@@ -153,6 +153,23 @@ Cortar arquivos repetidamente a cada ajuste de `0.1s` desgastaria armazenamento 
 3. **Exportação Rápida sem Perda (`Stream Copy`) + Escrita Segura no SAF:**
    * O `FFmpeg` nativo opera melhor sobre caminhos POSIX locais (`cacheDir/slice_work/`) do que sobre descritores SAF diretos ao gravar containers MP4/M4A (`-movflags +faststart` exige *seek* de escrita no cabeçalho).
    * **Fluxo de Escrita:** Gerar cada faixa fatiada em `context.cacheDir/slices/track_XX.<ext>` com `-ss <start> -to <end> -i <source> ... -c:a copy` (ou conversão apenas se o usuário solicitou MP3), embutir metadados (`-metadata title=...`, `-metadata artist=...`, `-metadata album=...`, `-metadata track=i/N`) e capa, copiar via stream bufferizado para o `DocumentFile` final na subpasta SAF escolhida, calcular o *Fast Content Hash*, registrar no `Room` e apagar o temporário de `cacheDir`.
+4. **Edição Direta Atômica de Segmentos e Inserção Manual sem Clamp Silencioso (`RN-C07`):**
+   * **Por que `setStart` seguido de `setEnd` falha em produção:** Em tracklists contíguas (`prev.endMs == current.startMs` e `current.endMs == next.startMs`, caso padrão de YouTube e MusicBrainz), `setStart(..., cascade = false)` trava `newStart` em `prev.endMs` e `setEnd(..., cascade = false)` trava `newEnd` em `next.startMs`, retornando `this` silenciosamente; além disso, chamar `setStart` antes de `setEnd` trunca qualquer deslocamento em que `newStart >= oldEnd` no valor `oldEnd - 100ms` (mesmo sem vizinho à direita).
+   * **Contrato Obrigatório em `SlicingTimeline` (`domain/` puro):**
+     * **`editSegment(index, newTitle, newStartMs, newEndMs, boundaryMode, minSegmentDurationMs): AppResult<SegmentEditOutcome, DomainError.InvalidInput>`:**
+       1. Valida atomicamente `newStartMs >= 0`, `newEndMs > newStartMs`, `newEndMs - newStartMs >= minDuration`, e `newEndMs <= totalDurationMs`.
+       2. Em **`ADJUST_ADJACENT`** (padrão quando `cascade == false`):
+          * Se `index > 0 && newStartMs < prev.endMs`: exige `newStartMs >= prev.startMs + effectiveMinDuration(prev)`; ajusta `prev.endMs = newStartMs` (senão retorna `AppResult.Failure` explicando o limite da faixa anterior).
+          * Se `index < lastIndex && newEndMs > next.startMs`: exige `newEndMs <= next.endMs - effectiveMinDuration(next)`; ajusta `next.startMs = newEndMs` (senão retorna `AppResult.Failure` explicando o limite da próxima faixa).
+          * Encurtamentos (`newStartMs > oldStartMs` ou `newEndMs < oldEndMs`) preservam o hiato intacto (`RN-C03`).
+       3. Em **`CASCADE_FOLLOWING`** (padrão quando `cascade == true`):
+          * Aplica a mesma regra de ajuste/validação para `newStartMs` frente à faixa anterior (`index - 1`).
+          * Calcula `deltaEnd = newEndMs - oldEndMs` e, se `index < lastIndex && deltaEnd != 0L`, desloca `segments[index + 1 .. lastIndex]` por `deltaEnd`: exige que `last.startMs + deltaEnd + effectiveMinDuration(last) <= totalDurationMs` (clampando apenas `endMs` da última faixa em `totalDurationMs` se necessário; se não couber, retorna `AppResult.Failure` indicando o excesso em segundos). Como `next.startMs >= oldEndMs`, garante-se automaticamente `next.startMs + deltaEnd >= newEndMs`, preservando todos os hiatos posteriores.
+       4. Em **`STRICT_NO_OVERLAP`**: recusa qualquer colisão com `prev.endMs` ou `next.startMs` com erro explícito.
+     * **`insertSegment(title, startMs, endMs, minSegmentDurationMs): AppResult<SlicingTimeline, DomainError.InvalidInput>`:** valida limites e recusa sobreposição com qualquer faixa existente (`startMs < existing.endMs && endMs > existing.startMs`), inserindo na ordem cronológica com ID único e preservando IDs/`referenceDurationMs` das demais faixas (substituindo o uso de `fromTimeSegments` na inserção manual, que descartava silenciosamente por `distinctBy { it.startMs }`).
+   * **Normalização de Timestamps e Feedback na UI:**
+     * `TimeFormatters.parseToMillis` deve aceitar tanto vírgula quanto ponto como separador decimal (`01:23,5` e `01:23.5`), preservando retrocompatibilidade total.
+     * `SlicingStudioViewModel.onConfirmSegmentEditor` **só fecha** `SegmentEditorDialog` quando `editSegment`/`insertSegment` retornar `AppResult.Success`; em `AppResult.Failure`, mantém o diálogo aberto exibindo `validationError` em vermelho. Em ajustes rápidos (`onAdjustSegmentStart`/`onAdjustSegmentEnd`) sem cascata, se o valor bater no limite adjacente sem produzir mudança, exibir snackbar discreto indicando o limite da faixa vizinha.
 
 ---
 
@@ -180,3 +197,94 @@ O Android 14, 15 e 16 impõem regras rígidas para *Foreground Services* e notif
    * Todos os downloads (unitários ou lotes de playlists) são persistidos como linhas individuais em `download_tasks`, mas drenados por **um único trabalho serial no `WorkManager`** (`UNIQUE_QUEUE_WORK_NAME = "tunevault_download_serial_queue"`).
    * O worker obtém a próxima tarefa `QUEUED` via `getNextQueuedTask()` (`ORDER BY createdAtEpochMs ASC, trackNumber ASC`), executa **1 processo `yt-dlp` por vez** com intervalo anti-throttle (`~1,2s`) entre faixas consecutivas, isola falhas individuais (marcando apenas aquela tarefa como `FAILED` sem cancelar o restante da fila) e continua até esvaziar a fila.
    * Ao atingir `STOP_REASON_FOREGROUND_SERVICE_TIMEOUT` / `dataSync` timeout no Android 15/16, cada faixa já concluída mantém checkpoint persistido no `Room` e o worker re-enfileira continuação limpa para as tarefas `QUEUED` restantes.
+
+---
+
+## ADR-06: Observabilidade Local (Ring-Buffer `diagnostic_logs` no Room v3) e Pipeline de Baixa Latência (`oEmbed` Progressivo, Pré-Aquecimento Nativo e Sticky `player_client`)
+
+### Contexto
+Em dispositivos reais (Android 13–16), dois problemas degradam a experiência de um APK pessoal baseado em binários nativos:
+1. **Opacidade de Falhas em Background/Lotes:** Erros do `yt-dlp` (`HTTP 403`, bloqueio SABR, falha de extração JS `nsig`, playlist restrita), `FFmpeg` ou `SAF` costumam ter a causa-raiz nas últimas linhas do `stderr`. Truncar mensagens em 1 linha na UI (ou sobrescrevê-las ao tentar novamente) impede diagnosticar o que falhou e em qual estágio/cliente.
+2. **Alta Latência de Cold-Start e Inspeção Dupla:** No `youtubedl-android`, cada invocação inicia um processo Linux do Python 3 + importa o zipapp do `yt-dlp` (`2s–5s` em ARM antes do primeiro byte de rede). Em fluxos de vídeo único, o usuário esperava `5s–9s` para ver título/capa/sugestão de pasta na inspeção e depois sofria um segundo boot Python no download (muitas vezes disputando CPU com uma inspeção ainda aberta, além de repetir tentativas `Stage 0 -> HTTP 403 -> Fallback` do zero em cada faixa de uma playlist e abrir IPC extra do `MediaMetadataRetriever` sobre SAF).
+
+### Decisão Obrigatória
+
+#### Parte A — Observabilidade Local Não-Bloqueante (`Room v2 -> v3`, `RN-F03`)
+1. **Migração Não-Destrutiva `MIGRATION_2_3` e Poda Circular (`Ring-Buffer MAX = 200`):**
+   * Evoluir `TuneVaultDatabase` para `version = 3` (`exportSchema = true` gerando `3.json`), registrando `MIGRATION_2_3` em `DatabaseModule`:
+     ```sql
+     CREATE TABLE IF NOT EXISTS `diagnostic_logs` (
+         `id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+         `timestampEpochMs` INTEGER NOT NULL,
+         `severity` TEXT NOT NULL,
+         `category` TEXT NOT NULL,
+         `operation` TEXT NOT NULL,
+         `summaryMessage` TEXT NOT NULL,
+         `technicalDetails` TEXT NOT NULL,
+         `targetUrlOrPath` TEXT,
+         `contextTitle` TEXT,
+         `taskId` TEXT,
+         `batchId` TEXT,
+         `stageOrAttempt` TEXT,
+         `extractorVersion` TEXT,
+         `appVersion` TEXT NOT NULL
+     );
+     CREATE INDEX IF NOT EXISTS `index_diagnostic_logs_timestampEpochMs` ON `diagnostic_logs` (`timestampEpochMs`);
+     CREATE INDEX IF NOT EXISTS `index_diagnostic_logs_taskId` ON `diagnostic_logs` (`taskId`);
+     CREATE INDEX IF NOT EXISTS `index_diagnostic_logs_batchId` ON `diagnostic_logs` (`batchId`);
+     ```
+   * **Algoritmo de Poda Atômica no DAO (`@Transaction insertAndPrune`):** A cada inserção, executar imediatamente:
+     ```sql
+     DELETE FROM diagnostic_logs
+     WHERE id NOT IN (
+         SELECT id FROM diagnostic_logs
+         ORDER BY timestampEpochMs DESC, id DESC
+         LIMIT :maxEntries
+     )
+     ```
+     com `maxEntries = 200`. Custo `< 0,2 ms` no SQLite e garantia matemática de zero crescimento infinito do banco.
+2. **Algoritmo `Head + Tail` e Sanitização Pura (`DiagnosticPayloadSanitizer` em `domain/util/`):**
+   * Logs brutos de `yt-dlp` e `FFmpeg` trazem contexto de comando/versão no topo e a causa-raiz (`ERROR:` / traceback Python / código do muxer) **no final**. É **proibido** usar `.take(N)` simples!
+   * **Regra `Head + Tail` (`MAX_TECHNICAL_CHARS = 8_192`):**
+     * Se `raw.length <= 8_192` → manter integralmente (normalizando `\r\n` para `\n` e aparando espaços extremos).
+     * Se `raw.length > 8_192` → preservar `HEAD_CHARS = 1_536` + `"\n... [truncados ${omitted} caracteres] ...\n"` + `TAIL_CHARS = 6_400`, garantindo que o `CursorWindow` do Android (2 MB) jamais estoure e que o `ERROR:` final esteja 100% íntegro.
+   * **Sanitização de Caminhos/URIs:** Remover tokens sensíveis de query (`key=`, `token=`, `auth=`) caso apareçam em URLs arbitrárias, mantendo intactos URLs canônicos do YouTube (`v=`, `list=`), códigos HTTP, header `X-RateLimit-Zone`, estágios de `player_client` e caminhos relativos SAF.
+3. **Invariante `NonCancellable` e Nunca-Lançadora (`RoomDiagnosticLogger`):**
+   * `DiagnosticLogger.record(...)` **deve** executar dentro de `withContext(NonCancellable + dispatchers.io) { runCatching { ... } }`:
+     1. Sobrevive ao cancelamento de corrotina quando um worker ou requisição falha/sofre timeout;
+     2. **Jamais** propaga exceção de I/O/SQLite para o fluxo de negócio;
+     3. Ignora cancelamentos explícitos solicitados pelo usuário (`DownloadProgress.Cancelled` / `YoutubeDL.CanceledException`), registrando apenas falhas reais (`ERROR`) e fallbacks degradados relevantes (`WARNING`, ex.: falha no remux FFmpeg contornada pelo arquivo bruto).
+   * Prover `object NoOpDiagnosticLogger : DiagnosticLogger` como valor default nos construtores de UseCases/Adapters para manter retrocompatibilidade total em suítes de teste existentes.
+4. **Correlação Direta na UI (`DownloadScreen` + `SettingsScreen`):**
+   * No `YtDlpExtractorAdapter.download(request)`, `request.processId` já corresponde ao `task.id`: gravar `taskId = request.processId` no `DiagnosticLogEntry` registrando no campo `stageOrAttempt` a trilha consolidada de todos os estágios tentados antes da falha final (ex.: `"Stage0(default): HTTP 403 -> StageB(android_vr,web_safari,web_embedded): HTTP 403 -> StageC(web_safari,mweb,tv): Requested format not available"`).
+   * No `BatchDownloadCard` (mesmo **recolhido**), se `batch.failedCount > 0`, exibir resumo visível do erro agregado das faixas falhas + botão **`Ver diagnóstico`** (abrindo `DiagnosticDetailDialog` com busca por `taskId`/`batchId`, fallback para `task.errorMessage` e botão **`📋 Copiar diagnóstico`**).
+
+#### Parte B — Pipeline de Baixa Latência para Inspeção e Download (`RN-A02`)
+1. **Pré-Aquecimento Assíncrono dos Binários Nativos (`TuneVaultApp.onCreate`):**
+   * Disparar em `CoroutineScope(SupervisorJob() + dispatchers.io)` uma chamada silenciosa a `nativeBinaryInitializer.ensureInitialized()` logo na abertura do processo.
+   * Como `NativeBinaryInitializer` já serializa a extração/verificação via `initMutex` + `@Volatile cachedEnv`, qualquer chamada concorrente vinda de `ShareReceiverActivity` apenas aguarda o `Mutex` já em progresso (zero risco de corrida na extração dos `.zip.so`, economizando `1,5s–3,5s` na primeira ação do usuário).
+2. **Inspeção Progressiva em 2 Estágios para Vídeos Únicos (`Fast oEmbed` ~250 ms + Enriquecimento `yt-dlp`):**
+   * **Proibido usar `--load-info-json` no download:** URLs assinadas de stream do YouTube (`googlevideo.com`) e manifestos SABR dependem do contexto fresco de `player_client`/IP e quebram com `--download-sections` ou seletores `-x` quando recicladas de um dump anterior.
+   * **Estágio Rápido (`KtorYoutubeQuickPreviewClient` via `HttpClient(CIO)`):**
+     * Consultar `https://www.youtube.com/oembed?url=<encodedCanonicalWatchUrl>&format=json` com timeout curto (`connect = 2.000 ms`, `request = 2.500 ms`).
+     * Mapear `title`, `author_name` (`uploader`) e `thumbnail_url` para `VideoQuickPreview` -> `VideoInfo(..., isPartialPreview = true)`.
+   * **Invariante de Fusão Monotônica no `DownloadConfigController`:**
+     1. Consultar primeiro o `InspectionMetadataCache` em memória (`TTL = 10 min`, `LRU max = 50`): se existir `VideoInfo` completo (`!isPartialPreview`), aplicar em **`0 ms`** sem abrir rede nem Python!
+     2. Caso contrário, disparar em paralelo `quickPreview` (Ktor) e `fullInspect` (`yt-dlp --dump-single-json`):
+        * Se `quickPreview` terminar enquanto `state.videoInfo == null`: preencher imediatamente `videoInfo` (`isPartialPreview = true`) e manter `isRefiningMetadata = true` (`isInspecting = false` para destravar título real, capa e chip **`✨ Sugerir: Artista / Álbum`** em `~250 ms`!).
+        * **Guarda Monotônica Estrita:** Se `fullInspect` terminar *antes* de `quickPreview`, o retorno tardio de `quickPreview` **jamais** pode sobrescrever um `VideoInfo` onde `isPartialPreview == false`!
+        * Quando `fullInspect` concluir com sucesso: substituir por `VideoInfo` completo (`isPartialPreview = false`), popular `durationMs`, `availableHeights` e `chapters`, salvar no `InspectionMetadataCache` e ajustar `selectedVideoQuality` somente se `!userChangedVideoQuality`.
+        * Se `fullInspect` falhar *após* `quickPreview` ter sucedido: **preservar** o `videoInfo` parcial (limpando `isRefiningMetadata = false` sem apagar título/capa/sugestão já exibidos), permitindo ao usuário baixar normalmente!
+3. **Cancelamento Imediato de Processos Python de Inspeção Órfãos:**
+   * **No início exato de `DownloadConfigController.enqueue()`** e ao fechar o sheet (`onDismissConfigSheet()` em single-pane / `ShareReceiverActivity` dismiss), cancelar imediatamente `inspectJob` e `inspectPlaylistJob`.
+   * Como `YtDlpExtractorAdapter` intercepta `CancellationException` e invoca `engine.destroyProcessById(processId)`, o processo Python de inspeção morre instantaneamente, entregando 100% da CPU/RAM ao `DownloadWorker`.
+4. **Cache Sticky do Último `player_client` Funcional (`WorkingPlayerClientCache`, `TTL = 30 min`) e Marcadores Expandidos:**
+   * Expandir `RECOVERABLE_MARKERS` em `YtDlpExtractorAdapter` para cobrir também falhas de extrator defasado/desafio JS: `"nsig extraction failed"`, `"signature extraction failed"`, `"failed to extract any player response"`, `"unable to extract"`, `"http error 429"`, `"sign in to confirm"`, `"not a bot"`.
+   * Manter em `YtDlpExtractorAdapter` um `WorkingPlayerClientCache` (`TTL = 30 min`, injetando `clock: () -> Long`):
+     * Se `preferredClientOverride != null` (não expirado), a **1ª tentativa** de `fetchVideoInfo`, `fetchPlaylistInfo` e `download` já usa `preferredClientOverride` diretamente — evitando que as faixas `2..N` de uma playlist repitam falhas `HTTP 403` de `5s–8s` cada no cliente default!
+     * Se uma tentativa usando `preferredClientOverride != null` falhar com erro recuperável, invalidar imediatamente o cache (`clear()`) e executar a escada completa (`default null -> auto-update OTA -> FALLBACK_CLIENTS_PRIMARY -> FALLBACK_CLIENTS_SECONDARY`).
+     * Sempre que `FALLBACK_CLIENTS_PRIMARY` ou `FALLBACK_CLIENTS_SECONDARY` suceder, gravá-lo no `WorkingPlayerClientCache`; sempre que um OTA update instalar binário novo (`updated == true`), limpar o cache para revalidar o cliente default novo.
+5. **Aceleração de Download de Fragmentos e Finalização SAF:**
+   * Adicionar `--concurrent-fragments 4` em `YtDlpRequestBuilder.buildDownloadRequest` (acelera streams DASH/HLS fragmentados em `2x–3x` sem dependências extras; no-op seguro em streams contínuos).
+   * Em `RunDownloadTaskUseCase.finalizeLibraryMedia`: pular `storageGateway.extractLocalMetadata(safEntry.documentUri)` quando `info != null && (result.durationMs > 0L || info.durationMs > 0L)` (elimina `300–900 ms` de Binder IPC do `MediaMetadataRetriever` sobre SAF por faixa quando o `.info.json` e a duração local já forneceram todos os metadados).
+   * Em `DrainDownloadQueueUseCase`: reduzir `DEFAULT_INTER_TASK_DELAY_MS` para `650L` (o boot do processo + escrita SAF já impõe espaçamento natural `> 2s`) e aplicar o delay **apenas** após tarefas que efetivamente executaram chamada ao extrator (nunca após itens pulados/cancelados antes de iniciar).

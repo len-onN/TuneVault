@@ -12,7 +12,7 @@ object TimeFormatters {
     private const val SECONDS_PER_MINUTE = 60L
     private const val SECONDS_PER_HOUR = 3_600L
 
-    private val TIMESTAMP_REGEX = Regex("""^(?:(\d+):)?([0-5]?\d):([0-5]\d)(?:\.(\d{1,3}))?$""")
+    private val TIMESTAMP_REGEX = Regex("""^(?:(\d+):)?([0-5]?\d):([0-5]\d)(?:[.,](\d{1,3}))?$""")
 
     /**
      * Formats milliseconds as `HH:MM:SS.d` (tenths of a second, truncated toward zero
@@ -45,8 +45,9 @@ object TimeFormatters {
     }
 
     /**
-     * Parses `MM:SS`, `H:MM:SS`, `HH:MM:SS.d`, or `HH:MM:SS.mmm` into milliseconds,
-     * returning `null` if the string does not represent a valid timestamp.
+     * Parses `MM:SS`, `H:MM:SS`, `HH:MM:SS.d`, or `HH:MM:SS.mmm` (accepting either `.` or `,`
+     * as the decimal separator) into milliseconds, returning `null` if the string does not
+     * represent a valid timestamp.
      */
     fun parseToMillis(raw: String): Long? {
         val match = TIMESTAMP_REGEX.matchEntire(raw.trim()) ?: return null

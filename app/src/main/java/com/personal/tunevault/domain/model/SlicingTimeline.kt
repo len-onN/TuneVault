@@ -1,6 +1,29 @@
 package com.personal.tunevault.domain.model
 
+import com.personal.tunevault.core.common.AppResult
+import com.personal.tunevault.core.common.DomainError
 import kotlin.math.abs
+
+/**
+ * Defines how [SlicingTimeline.editSegment] handles boundary interactions with neighboring tracks.
+ */
+enum class SegmentBoundaryMode {
+    /** Ajusta automaticamente a fronteira da faixa imediatamente anterior/seguinte quando a edição avança sobre ela (mantendo duração mínima). */
+    ADJUST_ADJACENT,
+    /** Desloca as faixas seguintes (index + 1 .. lastIndex) pelo delta aplicado ao fim, preservando hiatos/durações subsequentes. */
+    CASCADE_FOLLOWING,
+    /** Mantém vizinhos intactos; retorna falha diagnóstica se houver qualquer colisão com faixa adjacente. */
+    STRICT_NO_OVERLAP
+}
+
+/**
+ * Outcome returned by [SlicingTimeline.editSegment], indicating which neighbor adjustments occurred.
+ */
+data class SegmentEditOutcome(
+    val timeline: SlicingTimeline,
+    val adjustedAdjacentBoundary: Boolean = false,
+    val cascadedFollowingCount: Int = 0
+)
 
 /**
  * Rich immutable domain model encapsulating all album slicing rules (RN-C03, RN-C04, RN-C05, ADR-04).
@@ -196,6 +219,237 @@ data class SlicingTimeline(
         val updated = segments.toMutableList()
         updated[index] = segments[index].copy(title = trimmed)
         return copy(segments = updated)
+    }
+
+    /**
+     * Edição direta e atômica de título, início e fim (RN-C07 / ADR-04 item 4).
+     * Nunca faz clamp silencioso: retorna [AppResult.Failure] com mensagem diagnóstica quando
+     * a operação violaria a duração mínima de uma faixa vizinha ou o limite total do áudio.
+     */
+    fun editSegment(
+        index: Int,
+        newTitle: String,
+        newStartMs: Long,
+        newEndMs: Long,
+        boundaryMode: SegmentBoundaryMode = SegmentBoundaryMode.ADJUST_ADJACENT,
+        minSegmentDurationMs: Long = DEFAULT_MIN_SEGMENT_DURATION_MS
+    ): AppResult<SegmentEditOutcome, DomainError.InvalidInput> {
+        if (index !in segments.indices) {
+            return AppResult.Failure(
+                DomainError.InvalidInput("Faixa selecionada não encontrada na timeline.")
+            )
+        }
+        if (minSegmentDurationMs < 1L) {
+            return AppResult.Failure(
+                DomainError.InvalidInput("A duração mínima da faixa deve ser positiva.")
+            )
+        }
+        if (newStartMs < 0L) {
+            return AppResult.Failure(
+                DomainError.InvalidInput("O tempo inicial não pode ser negativo.")
+            )
+        }
+        if (newEndMs <= newStartMs) {
+            return AppResult.Failure(
+                DomainError.InvalidInput("O tempo final deve ser maior que o inicial.")
+            )
+        }
+        if (newEndMs > totalDurationMs) {
+            return AppResult.Failure(
+                DomainError.InvalidInput(
+                    "O tempo final não pode exceder a duração do áudio (${formatTimestamp(totalDurationMs)})."
+                )
+            )
+        }
+
+        val target = segments[index]
+        val boundariesChanged = newStartMs != target.startMs || newEndMs != target.endMs
+        val requiredTargetMin = minOf(minSegmentDurationMs, totalDurationMs.coerceAtLeast(1L))
+        if (boundariesChanged && (newEndMs - newStartMs) < requiredTargetMin) {
+            return AppResult.Failure(
+                DomainError.InvalidInput(
+                    "A faixa deve ter pelo menos ${formatSeconds(requiredTargetMin)} de duração."
+                )
+            )
+        }
+
+        val updated = segments.toMutableList()
+        var adjustedAdjacent = false
+        var cascadedFollowingCount = 0
+
+        if (index > 0) {
+            val prev = segments[index - 1]
+            if (newStartMs < prev.endMs) {
+                if (boundaryMode == SegmentBoundaryMode.STRICT_NO_OVERLAP) {
+                    return AppResult.Failure(
+                        DomainError.InvalidInput(
+                            "O início (${formatTimestamp(newStartMs)}) invade a faixa anterior #${prev.trackNumber} " +
+                                "(termina em ${formatTimestamp(prev.endMs)})."
+                        )
+                    )
+                }
+                val prevMinEnd = prev.startMs + effectiveMinDuration(prev, minSegmentDurationMs)
+                if (newStartMs < prevMinEnd) {
+                    return AppResult.Failure(
+                        DomainError.InvalidInput(
+                            "O início (${formatTimestamp(newStartMs)}) invade demais a faixa anterior #${prev.trackNumber} " +
+                                "(mínimo permitido: ${formatTimestamp(prevMinEnd)})."
+                        )
+                    )
+                }
+                updated[index - 1] = prev.copy(endMs = newStartMs)
+                adjustedAdjacent = true
+            }
+        }
+
+        if (index < segments.lastIndex) {
+            when (boundaryMode) {
+                SegmentBoundaryMode.ADJUST_ADJACENT -> {
+                    val next = segments[index + 1]
+                    if (newEndMs > next.startMs) {
+                        val nextMaxStart = next.endMs - effectiveMinDuration(next, minSegmentDurationMs)
+                        if (newEndMs > nextMaxStart) {
+                            return AppResult.Failure(
+                                DomainError.InvalidInput(
+                                    "O fim (${formatTimestamp(newEndMs)}) invade demais a próxima faixa #${next.trackNumber} " +
+                                        "(máximo permitido: ${formatTimestamp(nextMaxStart)})."
+                                )
+                            )
+                        }
+                        updated[index + 1] = next.copy(startMs = newEndMs)
+                        adjustedAdjacent = true
+                    }
+                }
+
+                SegmentBoundaryMode.CASCADE_FOLLOWING -> {
+                    val deltaEnd = newEndMs - target.endMs
+                    if (deltaEnd != 0L) {
+                        if (deltaEnd > 0L) {
+                            val last = segments.last()
+                            val lastMinDuration = effectiveMinDuration(last, minSegmentDurationMs)
+                            val maxDelta = totalDurationMs - lastMinDuration - last.startMs
+                            if (deltaEnd > maxDelta) {
+                                val excessMs = deltaEnd - maxDelta
+                                return AppResult.Failure(
+                                    DomainError.InvalidInput(
+                                        "Não há espaço no fim do áudio para propagar as faixas seguintes " +
+                                            "(+${formatSeconds(excessMs)} além do limite ${formatTimestamp(totalDurationMs)})."
+                                    )
+                                )
+                            }
+                        }
+                        for (i in (index + 1)..segments.lastIndex) {
+                            val follower = segments[i]
+                            updated[i] = follower.copy(
+                                startMs = follower.startMs + deltaEnd,
+                                endMs = (follower.endMs + deltaEnd).coerceAtMost(totalDurationMs)
+                            )
+                        }
+                        cascadedFollowingCount = segments.lastIndex - index
+                    }
+                }
+
+                SegmentBoundaryMode.STRICT_NO_OVERLAP -> {
+                    val next = segments[index + 1]
+                    if (newEndMs > next.startMs) {
+                        return AppResult.Failure(
+                            DomainError.InvalidInput(
+                                "O fim (${formatTimestamp(newEndMs)}) invade a próxima faixa #${next.trackNumber} " +
+                                    "(inicia em ${formatTimestamp(next.startMs)})."
+                            )
+                        )
+                    }
+                }
+            }
+        }
+
+        val resolvedTitle = newTitle.trim().ifEmpty { target.title }
+        updated[index] = target.copy(
+            title = resolvedTitle,
+            startMs = newStartMs,
+            endMs = newEndMs
+        )
+
+        val newTimeline = if (updated == segments) this else copy(segments = updated)
+        return AppResult.Success(
+            SegmentEditOutcome(
+                timeline = newTimeline,
+                adjustedAdjacentBoundary = adjustedAdjacent,
+                cascadedFollowingCount = cascadedFollowingCount
+            )
+        )
+    }
+
+    /**
+     * Insere uma nova faixa em ordem cronológica preservando IDs e durações de referência das
+     * demais faixas, falhando explicitamente em caso de sobreposição (sem descarte silencioso).
+     */
+    fun insertSegment(
+        title: String,
+        startMs: Long,
+        endMs: Long,
+        minSegmentDurationMs: Long = DEFAULT_MIN_SEGMENT_DURATION_MS
+    ): AppResult<SlicingTimeline, DomainError.InvalidInput> {
+        if (minSegmentDurationMs < 1L) {
+            return AppResult.Failure(
+                DomainError.InvalidInput("A duração mínima da faixa deve ser positiva.")
+            )
+        }
+        if (startMs < 0L) {
+            return AppResult.Failure(
+                DomainError.InvalidInput("O tempo inicial não pode ser negativo.")
+            )
+        }
+        if (endMs <= startMs) {
+            return AppResult.Failure(
+                DomainError.InvalidInput("O tempo final deve ser maior que o inicial.")
+            )
+        }
+        if (endMs > totalDurationMs) {
+            return AppResult.Failure(
+                DomainError.InvalidInput(
+                    "O tempo final não pode exceder a duração do áudio (${formatTimestamp(totalDurationMs)})."
+                )
+            )
+        }
+        val requiredMin = minOf(minSegmentDurationMs, totalDurationMs.coerceAtLeast(1L))
+        if ((endMs - startMs) < requiredMin) {
+            return AppResult.Failure(
+                DomainError.InvalidInput(
+                    "A faixa deve ter pelo menos ${formatSeconds(requiredMin)} de duração."
+                )
+            )
+        }
+
+        val conflicting = segments.firstOrNull { existing ->
+            startMs < existing.endMs && endMs > existing.startMs
+        }
+        if (conflicting != null) {
+            return AppResult.Failure(
+                DomainError.InvalidInput(
+                    "O intervalo sobrepõe a faixa #${conflicting.trackNumber} \"${conflicting.title}\" " +
+                        "(${formatTimestamp(conflicting.startMs)} – ${formatTimestamp(conflicting.endMs)})."
+                )
+            )
+        }
+
+        val insertIndex = segments.indexOfFirst { it.startMs >= endMs }.let { idx ->
+            if (idx == -1) segments.size else idx
+        }
+        val existingIds = segments.mapTo(mutableSetOf()) { it.id }
+        val newSegment = SliceSegment(
+            id = generateUniqueManualId(startMs, existingIds),
+            trackNumber = insertIndex + 1,
+            title = title.trim().ifEmpty { "Faixa ${segments.size + 1}" },
+            startMs = startMs,
+            endMs = endMs
+        )
+        val updated = buildList(segments.size + 1) {
+            addAll(segments.subList(0, insertIndex))
+            add(newSegment)
+            addAll(segments.subList(insertIndex, segments.size))
+        }
+        return AppResult.Success(copy(segments = renumber(updated)))
     }
 
     fun splitSegment(
@@ -651,6 +905,47 @@ data class SlicingTimeline(
                 segment.copy(trackNumber = expectedTrackNumber)
             }
         }
+
+    private fun generateUniqueManualId(
+        startMs: Long,
+        existingIds: Set<String>
+    ): String {
+        val candidate = "manual_$startMs"
+        if (candidate !in existingIds) return candidate
+        var suffix = 2
+        while ("${candidate}_$suffix" in existingIds) {
+            suffix++
+        }
+        return "${candidate}_$suffix"
+    }
+
+    private fun formatTimestamp(ms: Long): String {
+        val safeMs = ms.coerceAtLeast(0L)
+        val totalSeconds = safeMs / 1_000L
+        val hours = totalSeconds / 3_600L
+        val minutes = (totalSeconds % 3_600L) / 60L
+        val seconds = totalSeconds % 60L
+        val tenths = (safeMs % 1_000L) / 100L
+        val mm = minutes.toString().padStart(2, '0')
+        val ss = seconds.toString().padStart(2, '0')
+        return if (hours > 0L) {
+            "${hours.toString().padStart(2, '0')}:$mm:$ss.$tenths"
+        } else {
+            "$mm:$ss.$tenths"
+        }
+    }
+
+    private fun formatSeconds(ms: Long): String {
+        val safe = ms.coerceAtLeast(0L)
+        val whole = safe / 1_000L
+        val rem = safe % 1_000L
+        return if (rem % 100L == 0L) {
+            "$whole.${rem / 100L}s"
+        } else {
+            val frac = rem.toString().padStart(3, '0').trimEnd('0')
+            "$whole.${frac}s"
+        }
+    }
 
     private fun generateUniqueSplitId(
         baseId: String,

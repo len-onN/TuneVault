@@ -71,6 +71,8 @@ import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Rule
@@ -836,6 +838,169 @@ class SlicingStudioViewModelTest {
         viewModel.onScaleTimelineToAudio()
         assertEquals(realAudioMs, viewModel.uiState.value.timeline.totalDurationMs)
         assertEquals(realAudioMs, viewModel.uiState.value.timeline.segments.last().endMs)
+
+        previewController.release()
+    }
+
+    @Test
+    fun `segment editor edits contiguously with and without cascade supports comma decimal cursor shortcuts undo and keeps errors open`() = runTest {
+        val realAudioMs = 150_000L
+        val draft = SlicingDraft(
+            id = 1L,
+            sourceFilePath = "/tmp/album.m4a",
+            albumTitle = "Studio Test",
+            targetRelativePath = "Rock",
+            segments = listOf(
+                SliceSegment("id-1", 1, "Track 1", 0L, 30_000L, referenceDurationMs = 30_000L),
+                SliceSegment("id-2", 2, "Track 2", 30_000L, 60_000L, referenceDurationMs = 30_000L),
+                SliceSegment("id-3", 3, "Track 3", 60_000L, 100_000L, referenceDurationMs = 40_000L)
+            )
+        )
+        val draftRepo = FakeStudioDraftRepo(listOf(draft))
+        val mediaRepo = FakeStudioMediaRepo(emptyList())
+        val chapterRepo = FakeStudioChapterRepo()
+        val playlistRepo = FakeStudioPlaylistRepo()
+        val prefsRepo = InMemoryPreferencesRepository(
+            UserPreferences(onboardingCompleted = true, primaryRootUri = "content://tree/TuneVault")
+        )
+        val storage = FakeStudioStorageGateway(durationMs = realAudioMs)
+        val previewDispatcher = StandardTestDispatcher(testScheduler)
+        val previewController = PreviewTransitionController(
+            playerFactory = { FakeLocalPreviewPlayer(durationMs = realAudioMs) },
+            dispatcherProvider = object : DispatcherProvider {
+                override val main: CoroutineDispatcher = previewDispatcher
+                override val io: CoroutineDispatcher = previewDispatcher
+                override val default: CoroutineDispatcher = previewDispatcher
+                override val unconfined: CoroutineDispatcher = previewDispatcher
+            }
+        )
+        val sliceScheduler = FakeAlbumSliceScheduler()
+        val taskRepo = NoOpStudioTaskRepo()
+        val reconcile = ReconcileLibraryUseCase(NoOpStudioScanner)
+        val viewModel = SlicingStudioViewModel(
+            slicingDraftRepository = draftRepo,
+            mediaRepository = mediaRepo,
+            chapterRepository = chapterRepo,
+            playlistRepository = playlistRepo,
+            preferencesRepository = prefsRepo,
+            storageGateway = storage,
+            discoverTracklistsUseCase = DiscoverTracklistsUseCase(emptySet()),
+            releaseCatalogGateway = FakeReleaseCatalogGateway(),
+            detectAudioSilencesUseCase = DetectAudioSilencesUseCase(FakeStudioAudioSlicerGateway(emptyList())),
+            saveTimelineAsChaptersUseCase = SaveTimelineAsChaptersUseCase(
+                mediaRepo, chapterRepo, draftRepo, prefsRepo, storage
+            ),
+            albumSliceScheduler = sliceScheduler,
+            previewController = previewController,
+            playbackController = FakeStudioPlaybackController(),
+            renameFolderUseCase = RenameFolderUseCase(
+                prefsRepo, storage, mediaRepo, draftRepo, taskRepo, sliceScheduler, reconcile
+            ),
+            deleteFolderUseCase = DeleteFolderUseCase(
+                prefsRepo, storage, mediaRepo, draftRepo, taskRepo, sliceScheduler, reconcile
+            )
+        )
+        advanceUntilIdle()
+        viewModel.openDraft(1L)
+        advanceUntilIdle()
+
+        // 1. Nudge blocked on contiguous boundary without cascade emits discreet snackbar without polluting undo.
+        viewModel.onToggleCascade(false)
+        viewModel.onDismissSnackbar()
+        viewModel.onAdjustSegmentStart(1, -1_000L)
+        assertEquals(0, viewModel.uiState.value.undoCount)
+        assertTrue(viewModel.uiState.value.snackbarMessage!!.contains("faixa anterior"))
+        viewModel.onDismissSnackbar()
+        viewModel.onAdjustSegmentEnd(0, 1_000L)
+        assertEquals(0, viewModel.uiState.value.undoCount)
+        assertTrue(viewModel.uiState.value.snackbarMessage!!.contains("próxima faixa"))
+
+        // 2. Open edit dialog for middle track: checks neighbor bounds & cascade initialization.
+        viewModel.onOpenEditSegmentDialog(1)
+        val dialogInit = viewModel.uiState.value.segmentEditorDialog
+        assertTrue(dialogInit.isVisible)
+        assertFalse(dialogInit.cascadeFollowing)
+        assertEquals(30_000L, dialogInit.prevSegmentEndMs)
+        assertEquals(60_000L, dialogInit.nextSegmentStartMs)
+        assertEquals(realAudioMs, dialogInit.audioDurationMs)
+
+        // 3. Edit with comma decimal separator in ADJUST_ADJACENT mode -> adjusts neighbors, saves, and supports undo.
+        viewModel.onSegmentEditorChanged("Track 2 Edited", "00:00:25,5", "00:01:05,5")
+        viewModel.onConfirmSegmentEditor()
+        advanceTimeBy(400L)
+        advanceUntilIdle()
+
+        assertFalse(viewModel.uiState.value.segmentEditorDialog.isVisible)
+        assertTrue(viewModel.uiState.value.snackbarMessage!!.contains("vizinha ajustada"))
+        assertEquals(25_500L, viewModel.uiState.value.timeline.segments[0].endMs)
+        assertEquals(25_500L, viewModel.uiState.value.timeline.segments[1].startMs)
+        assertEquals(65_500L, viewModel.uiState.value.timeline.segments[1].endMs)
+        assertEquals(65_500L, viewModel.uiState.value.timeline.segments[2].startMs)
+        assertEquals("Track 2 Edited", draftRepo.getDraftById(1L)?.segments?.get(1)?.title)
+
+        viewModel.onUndo()
+        assertEquals(30_000L, viewModel.uiState.value.timeline.segments[0].endMs)
+        assertEquals(60_000L, viewModel.uiState.value.timeline.segments[1].endMs)
+
+        // 4. Edit with cascade enabled -> shifts Track 3 and reports cascaded count.
+        viewModel.onToggleCascade(true)
+        viewModel.onOpenEditSegmentDialog(1)
+        assertTrue(viewModel.uiState.value.segmentEditorDialog.cascadeFollowing)
+        viewModel.onSegmentEditorChanged("Track 2", "00:00:30.0", "00:01:10.0")
+        viewModel.onConfirmSegmentEditor()
+        assertFalse(viewModel.uiState.value.segmentEditorDialog.isVisible)
+        assertTrue(viewModel.uiState.value.snackbarMessage!!.contains("1 faixa(s) seguinte(s) deslocada(s)"))
+        assertEquals(70_000L, viewModel.uiState.value.timeline.segments[1].endMs)
+        assertEquals(70_000L, viewModel.uiState.value.timeline.segments[2].startMs)
+        assertEquals(110_000L, viewModel.uiState.value.timeline.segments[2].endMs)
+
+        // 5. Validation failure (cascade overflows EOF even though endMs itself == 150s) keeps dialog open with explicit validationError.
+        viewModel.onOpenEditSegmentDialog(1)
+        viewModel.onSegmentEditorChanged("Track 2", "00:00:30.0", "00:02:30.0")
+        viewModel.onConfirmSegmentEditor()
+        assertTrue(viewModel.uiState.value.segmentEditorDialog.isVisible)
+        assertNotNull(viewModel.uiState.value.segmentEditorDialog.validationError)
+        assertTrue(viewModel.uiState.value.segmentEditorDialog.validationError!!.contains("propagar"))
+        assertEquals(70_000L, viewModel.uiState.value.timeline.segments[1].endMs)
+
+        // Switching off cascade inside dialog still rejects swallowing Track 3 completely.
+        viewModel.onSegmentEditorCascadeChanged(false)
+        assertFalse(viewModel.uiState.value.segmentEditorDialog.cascadeFollowing)
+        viewModel.onSegmentEditorChanged("Track 2", "00:00:30.0", "00:01:50.0")
+        viewModel.onConfirmSegmentEditor()
+        assertTrue(viewModel.uiState.value.segmentEditorDialog.isVisible)
+        assertTrue(viewModel.uiState.value.segmentEditorDialog.validationError!!.contains("próxima"))
+        assertEquals(70_000L, viewModel.uiState.value.timeline.segments[1].endMs)
+
+        // 6. Cursor shortcuts populate start/end fields from preview playhead.
+        viewModel.onPreviewSeekTo(31_500L)
+        advanceUntilIdle()
+        viewModel.onUsePlayheadForSegmentEditorStart()
+        assertEquals("00:00:31.5", viewModel.uiState.value.segmentEditorDialog.startText)
+        assertNull(viewModel.uiState.value.segmentEditorDialog.validationError)
+        viewModel.onPreviewSeekTo(55_000L)
+        advanceUntilIdle()
+        viewModel.onUsePlayheadForSegmentEditorEnd()
+        assertEquals("00:00:55.0", viewModel.uiState.value.segmentEditorDialog.endText)
+        viewModel.onDismissSegmentEditorDialog()
+
+        // 7. Manual insertion: rejects overlapping interval explicitly; accepts valid gap interval preserving IDs & refs.
+        viewModel.onOpenAddSegmentDialog()
+        viewModel.onSegmentEditorChanged("Overlap", "00:00:10,0", "00:00:20,0")
+        viewModel.onConfirmSegmentEditor()
+        assertTrue(viewModel.uiState.value.segmentEditorDialog.isVisible)
+        assertTrue(viewModel.uiState.value.segmentEditorDialog.validationError!!.contains("sobrepõe"))
+
+        viewModel.onSegmentEditorChanged("Outro", "00:01:50,0", "00:02:15,0")
+        viewModel.onConfirmSegmentEditor()
+        assertFalse(viewModel.uiState.value.segmentEditorDialog.isVisible)
+        val afterInsert = viewModel.uiState.value.timeline.segments
+        assertEquals(4, afterInsert.size)
+        assertEquals("id-1", afterInsert[0].id)
+        assertEquals(30_000L, afterInsert[0].referenceDurationMs)
+        assertEquals("Outro", afterInsert[3].title)
+        assertEquals(110_000L, afterInsert[3].startMs)
+        assertEquals(135_000L, afterInsert[3].endMs)
 
         previewController.release()
     }

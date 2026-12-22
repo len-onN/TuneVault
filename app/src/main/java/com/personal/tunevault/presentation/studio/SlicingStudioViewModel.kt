@@ -7,6 +7,8 @@ import com.personal.tunevault.core.common.TimeFormatters
 import com.personal.tunevault.domain.model.AlbumReleaseSummary
 import com.personal.tunevault.domain.model.AudioFormat
 import com.personal.tunevault.domain.model.MediaItem
+import com.personal.tunevault.domain.model.SegmentBoundaryMode
+import com.personal.tunevault.domain.model.SegmentEditOutcome
 import com.personal.tunevault.domain.model.SegmentSource
 import com.personal.tunevault.domain.model.SliceSegment
 import com.personal.tunevault.domain.model.SlicingDraft
@@ -400,25 +402,66 @@ class SlicingStudioViewModel @Inject constructor(
     }
 
     fun onAdjustSegmentStart(index: Int, deltaMs: Long) {
-        val current = _uiState.value.timeline
+        val state = _uiState.value
+        val current = state.timeline
         if (index !in current.segments.indices) return
         val updated = current.adjustStart(
             index = index,
             deltaMs = deltaMs,
-            cascade = _uiState.value.cascadeEnabled
+            cascade = state.cascadeEnabled
         )
+        if (updated == current && deltaMs != 0L) {
+            notifyBlockedBoundaryNudge(
+                isStart = true,
+                deltaMs = deltaMs,
+                index = index,
+                timeline = current,
+                cascadeEnabled = state.cascadeEnabled
+            )
+            return
+        }
         commitTimelineMutation(updated)
     }
 
     fun onAdjustSegmentEnd(index: Int, deltaMs: Long) {
-        val current = _uiState.value.timeline
+        val state = _uiState.value
+        val current = state.timeline
         if (index !in current.segments.indices) return
         val updated = current.adjustEnd(
             index = index,
             deltaMs = deltaMs,
-            cascade = _uiState.value.cascadeEnabled
+            cascade = state.cascadeEnabled
         )
+        if (updated == current && deltaMs != 0L) {
+            notifyBlockedBoundaryNudge(
+                isStart = false,
+                deltaMs = deltaMs,
+                index = index,
+                timeline = current,
+                cascadeEnabled = state.cascadeEnabled
+            )
+            return
+        }
         commitTimelineMutation(updated)
+    }
+
+    private fun notifyBlockedBoundaryNudge(
+        isStart: Boolean,
+        deltaMs: Long,
+        index: Int,
+        timeline: SlicingTimeline,
+        cascadeEnabled: Boolean
+    ) {
+        if (cascadeEnabled) return
+        val target = timeline.segments.getOrNull(index) ?: return
+        val message = when {
+            isStart && deltaMs < 0L && index > 0 && target.startMs == timeline.segments[index - 1].endMs ->
+                "Limite da faixa anterior (#${timeline.segments[index - 1].trackNumber}). Ative Propagar em Cascata ou toque em Editar."
+            !isStart && deltaMs > 0L && index < timeline.segments.lastIndex && target.endMs == timeline.segments[index + 1].startMs ->
+                "Limite da próxima faixa (#${timeline.segments[index + 1].trackNumber}). Ative Propagar em Cascata ou toque em Editar."
+            else -> return
+        }
+        _uiState.update { it.copy(snackbarMessage = message) }
     }
 
     fun onAnchorSegmentStartAtPlayhead(index: Int) {
@@ -576,6 +619,8 @@ class SlicingStudioViewModel @Inject constructor(
         } else {
             startMs + DEFAULT_NEW_SEGMENT_DURATION_MS
         }
+        val resolvedAudioDurationMs = resolveKnownAudioDurationMs(state).takeIf { it > 0L }
+            ?: state.timeline.totalDurationMs
         _uiState.update {
             it.copy(
                 segmentEditorDialog = SegmentEditorDialogState(
@@ -583,14 +628,22 @@ class SlicingStudioViewModel @Inject constructor(
                     editingIndex = null,
                     title = "Faixa ${state.timeline.segments.size + 1}",
                     startText = TimeFormatters.formatPrecise(startMs),
-                    endText = TimeFormatters.formatPrecise(defaultEndMs)
+                    endText = TimeFormatters.formatPrecise(defaultEndMs),
+                    cascadeFollowing = false,
+                    prevSegmentEndMs = null,
+                    nextSegmentStartMs = null,
+                    audioDurationMs = resolvedAudioDurationMs
                 )
             )
         }
     }
 
     fun onOpenEditSegmentDialog(index: Int) {
-        val segment = _uiState.value.timeline.segments.getOrNull(index) ?: return
+        val state = _uiState.value
+        val segments = state.timeline.segments
+        val segment = segments.getOrNull(index) ?: return
+        val resolvedAudioDurationMs = resolveKnownAudioDurationMs(state).takeIf { it > 0L }
+            ?: state.timeline.totalDurationMs
         _uiState.update {
             it.copy(
                 segmentEditorDialog = SegmentEditorDialogState(
@@ -598,7 +651,11 @@ class SlicingStudioViewModel @Inject constructor(
                     editingIndex = index,
                     title = segment.title,
                     startText = TimeFormatters.formatPrecise(segment.startMs),
-                    endText = TimeFormatters.formatPrecise(segment.endMs)
+                    endText = TimeFormatters.formatPrecise(segment.endMs),
+                    cascadeFollowing = state.cascadeEnabled,
+                    prevSegmentEndMs = segments.getOrNull(index - 1)?.endMs,
+                    nextSegmentStartMs = segments.getOrNull(index + 1)?.startMs,
+                    audioDurationMs = resolvedAudioDurationMs
                 )
             )
         }
@@ -621,6 +678,43 @@ class SlicingStudioViewModel @Inject constructor(
         }
     }
 
+    fun onSegmentEditorCascadeChanged(enabled: Boolean) {
+        _uiState.update {
+            it.copy(
+                segmentEditorDialog = it.segmentEditorDialog.copy(
+                    cascadeFollowing = enabled,
+                    validationError = null
+                )
+            )
+        }
+    }
+
+    fun onUsePlayheadForSegmentEditorStart() {
+        val playheadMs = _uiState.value.previewState.positionMs.coerceAtLeast(0L)
+        _uiState.update { state ->
+            if (!state.segmentEditorDialog.isVisible) return@update state
+            state.copy(
+                segmentEditorDialog = state.segmentEditorDialog.copy(
+                    startText = TimeFormatters.formatPrecise(playheadMs),
+                    validationError = null
+                )
+            )
+        }
+    }
+
+    fun onUsePlayheadForSegmentEditorEnd() {
+        val playheadMs = _uiState.value.previewState.positionMs.coerceAtLeast(0L)
+        _uiState.update { state ->
+            if (!state.segmentEditorDialog.isVisible) return@update state
+            state.copy(
+                segmentEditorDialog = state.segmentEditorDialog.copy(
+                    endText = TimeFormatters.formatPrecise(playheadMs),
+                    validationError = null
+                )
+            )
+        }
+    }
+
     fun onConfirmSegmentEditor() {
         val state = _uiState.value
         val dialog = state.segmentEditorDialog
@@ -630,7 +724,7 @@ class SlicingStudioViewModel @Inject constructor(
             _uiState.update {
                 it.copy(
                     segmentEditorDialog = dialog.copy(
-                        validationError = "Use formato válido (MM:SS, H:MM:SS ou HH:MM:SS.d)."
+                        validationError = "Use formato válido (MM:SS, H:MM:SS, HH:MM:SS.d ou HH:MM:SS,d)."
                     )
                 )
             }
@@ -664,37 +758,78 @@ class SlicingStudioViewModel @Inject constructor(
             "Faixa ${(editingIndex ?: state.timeline.segments.size) + 1}"
         }
         val effectiveTotal = if (knownAudioMs > 0L) knownAudioMs else maxOf(state.timeline.totalDurationMs, endMs)
-
-        val newTimeline = if (editingIndex != null && editingIndex in state.timeline.segments.indices) {
-            val base = if (effectiveTotal > state.timeline.totalDurationMs) {
-                state.timeline.copy(totalDurationMs = effectiveTotal)
-            } else {
-                state.timeline
-            }
-            val startAdjusted = base.setStart(editingIndex, startMs, cascade = false)
-            val endAdjusted = startAdjusted.setEnd(editingIndex, endMs, cascade = false)
-            endAdjusted.updateTitle(editingIndex, newTitle)
+        val baseTimeline = if (effectiveTotal > state.timeline.totalDurationMs) {
+            state.timeline.copy(totalDurationMs = effectiveTotal)
         } else {
-            val candidateSegments = state.timeline.segments.map {
-                TimeSegment(
-                    title = it.title,
-                    startMs = it.startMs,
-                    endMs = it.endMs,
-                    source = state.lastSegmentSource,
-                    referenceDurationMs = it.referenceDurationMs,
-                    isDurationEstimated = it.isDurationEstimated
-                )
-            } + TimeSegment(
-                title = newTitle,
-                startMs = startMs,
-                endMs = endMs,
-                source = SegmentSource.USER_MANUAL
-            )
-            SlicingTimeline.fromTimeSegments(candidateSegments, effectiveTotal)
+            state.timeline
         }
 
-        _uiState.update { it.copy(segmentEditorDialog = SegmentEditorDialogState(isVisible = false)) }
-        commitTimelineMutation(newTimeline)
+        if (editingIndex != null && editingIndex in state.timeline.segments.indices) {
+            val boundaryMode = if (dialog.cascadeFollowing) {
+                SegmentBoundaryMode.CASCADE_FOLLOWING
+            } else {
+                SegmentBoundaryMode.ADJUST_ADJACENT
+            }
+            when (
+                val result = baseTimeline.editSegment(
+                    index = editingIndex,
+                    newTitle = newTitle,
+                    newStartMs = startMs,
+                    newEndMs = endMs,
+                    boundaryMode = boundaryMode
+                )
+            ) {
+                is AppResult.Failure -> {
+                    _uiState.update {
+                        it.copy(segmentEditorDialog = dialog.copy(validationError = result.error.message))
+                    }
+                }
+                is AppResult.Success -> {
+                    val outcome = result.data
+                    _uiState.update {
+                        it.copy(
+                            segmentEditorDialog = SegmentEditorDialogState(isVisible = false),
+                            snackbarMessage = buildEditConfirmationMessage(outcome)
+                        )
+                    }
+                    commitTimelineMutation(outcome.timeline)
+                }
+            }
+        } else {
+            when (
+                val result = baseTimeline.insertSegment(
+                    title = newTitle,
+                    startMs = startMs,
+                    endMs = endMs
+                )
+            ) {
+                is AppResult.Failure -> {
+                    _uiState.update {
+                        it.copy(segmentEditorDialog = dialog.copy(validationError = result.error.message))
+                    }
+                }
+                is AppResult.Success -> {
+                    _uiState.update {
+                        it.copy(
+                            segmentEditorDialog = SegmentEditorDialogState(isVisible = false),
+                            snackbarMessage = "Faixa \"$newTitle\" adicionada."
+                        )
+                    }
+                    commitTimelineMutation(result.data)
+                }
+            }
+        }
+    }
+
+    private fun buildEditConfirmationMessage(outcome: SegmentEditOutcome): String = when {
+        outcome.cascadedFollowingCount > 0 && outcome.adjustedAdjacentBoundary ->
+            "Faixa atualizada (fronteira anterior ajustada e ${outcome.cascadedFollowingCount} faixa(s) seguinte(s) deslocada(s))."
+        outcome.cascadedFollowingCount > 0 ->
+            "Faixa atualizada (${outcome.cascadedFollowingCount} faixa(s) seguinte(s) deslocada(s))."
+        outcome.adjustedAdjacentBoundary ->
+            "Faixa atualizada (fronteira da faixa vizinha ajustada)."
+        else ->
+            "Faixa atualizada."
     }
 
     fun onUndo() {

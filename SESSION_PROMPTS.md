@@ -373,6 +373,82 @@ Vamos executar a **Sessão 16 (Reconfiguração Rápida de Downloads Cancelados 
 
 ---
 
+## Sessão 17 — Correção da Edição Manual de Faixas no Estúdio de Fatiamento (Edição Atômica, Fronteiras Adjacentes/Cascata e Validação Explícita)
+- **Modelo para selecionar:** `Gemini Helium (High)`
+- **Usar `/compact`?** Não
+
+```text
+Vamos executar a **Sessão 17 (Correção da Edição Manual de Faixas no Estúdio de Fatiamento: Edição Atômica, Fronteiras Adjacentes/Cascata e Validação Explícita)**.
+
+1. Leia primeiro (e apenas):
+   - `AGENTS.md`
+   - `docs/04-agentic-task-plan.md` (Status/Handoff Notes e ficha da **Sessão 17**)
+   - `docs/01-product-and-ux.md` (`RN-C03`, `RN-C04` e `RN-C07`)
+   - `docs/02-architecture-and-oop.md` (Seção 4 — `SlicingTimeline`, `SegmentBoundaryMode`, `SegmentEditOutcome`)
+   - `docs/03-technical-adrs.md` (`ADR-04` item 4)
+   - `TimeFormatters.kt`, `SlicingTimeline.kt`, `SlicingStudioUiState.kt`, `SlicingStudioViewModel.kt`, `StudioComponents.kt` (`SegmentEditorDialog`) e `SlicingStudioScreen.kt`
+
+2. Implemente integralmente as entregas da ficha da Sessão 17, mantendo `domain/` 100% Kotlin puro (zero imports `android.*`):
+   - Aceitar vírgula decimal além de ponto em `TimeFormatters.parseToMillis` (ex.: `01:23,5` e `01:23.5`);
+   - Implementar `SegmentBoundaryMode` (`ADJUST_ADJACENT`, `CASCADE_FOLLOWING`, `STRICT_NO_OVERLAP`), `SegmentEditOutcome`, `SlicingTimeline.editSegment(...)` (edição atômica que ajusta fronteira adjacente em tracklists contíguas ou propaga fim em cascata, suporta deslocamentos `newStart >= oldEnd`/`newEnd <= oldStart`, preserva hiatos ao encurtar e retorna `AppResult.Failure` explícito em invasões ou estouro de EOF — zero clamps silenciosos) e `SlicingTimeline.insertSegment(...)` (inserção cronológica preservando IDs/`referenceDurationMs` e recusando sobreposições sem descarte silencioso);
+   - Atualizar `SegmentEditorDialog` / `SlicingStudioUiState` / `SlicingStudioViewModel` / `SlicingStudioScreen`: exibir limites vizinhos, chave "Propagar fim para faixas seguintes" (inicializada por `cascadeEnabled`) e atalhos `📍 Usar cursor` para Início/Fim; manter o diálogo aberto com `validationError` explícito em caso de erro; em sucesso, commitar no `undoStack`, auto-salvar e mostrar snackbar de confirmação; exibir feedback discreto quando nudges (`-1s`/`+.1s`) sem cascata encostarem no limite de uma faixa vizinha;
+   - Expandir os testes unitários em `TimeFormattersTest`, `SlicingTimelineTest` e `SlicingStudioViewModelTest`.
+
+3. Valide com `.\gradlew.bat testDebugUnitTest lintDebug assembleDebug` até passar sem erros (lembre de manter `BypassSandbox: true` ao rodar Gradle no Windows se o sandbox bloquear). Ao concluir, marque `[x]` na Sessão 17 em `docs/04-agentic-task-plan.md` e atualize `Handoff Notes Recentes`.
+```
+
+---
+
+## Sessão 18 — Observabilidade Local: Ring-Buffer de Diagnóstico (`Room v3`), Detalhes de Falha na Fila e Central de Logs em Ajustes
+- **Modelo para selecionar:** `Gemini Helium (XHigh)`
+- **Usar `/compact`?** Não *(inclui Checkpoint Estratégico entre a Etapa A e a Etapa B)*
+
+```text
+Vamos executar a **Sessão 18 (Observabilidade Local: Ring-Buffer de Diagnóstico `Room v3`, Detalhes de Falha na Fila e Central de Logs em Ajustes)**.
+
+1. Leia primeiro (e apenas):
+   - `AGENTS.md`
+   - `docs/04-agentic-task-plan.md` (Status/Handoff Notes e ficha completa da **Sessão 18**)
+   - `docs/01-product-and-ux.md` (`RN-A04` e `RN-F03`)
+   - `docs/02-architecture-and-oop.md` (Seção 4 — `DiagnosticLogger`, Seção 5 — `DIAGNOSTIC_LOGS` v3, Seções 5.1 e 6)
+   - `docs/03-technical-adrs.md` (`ADR-06` — **Parte A** completa)
+   - `TuneVaultDatabase.kt`, `DatabaseModule.kt`, `DbMappers.kt`, `YtDlpExtractorAdapter.kt`, `FfmpegAudioSlicerAdapter.kt`, `RunDownloadTaskUseCase.kt`, `MusicBrainzApiClient.kt`, `DownloadUiState.kt`, `DownloadViewModel.kt`, `DownloadScreen.kt`, `SettingsUiState.kt`, `SettingsViewModel.kt` e `SettingsScreen.kt`
+
+2. Execute em duas etapas seguindo rigorosamente os algoritmos e invariantes da ficha da Sessão 18 e do `ADR-06` Parte A (mantendo `domain/` 100% Kotlin puro, zero imports `android.*`):
+   - **Etapa A (Domínio + `Room v2 -> v3` + Instrumentação):** implemente `DiagnosticModels`, `DiagnosticLogger` (`NoOpDiagnosticLogger` default), `DiagnosticLogRepository`, `DiagnosticPayloadSanitizer` (truncamento `Head + Tail` em `8.192` chars preservando o `ERROR:` final) e `DiagnosticReportFormatter`; adicione `DiagnosticLogEntity`, `DiagnosticLogDao.insertAndPrune(maxEntries = 200)`, `MIGRATION_2_3` (`version = 3` + schema `3.json`), `RoomDiagnosticLogger` (`withContext(NonCancellable + dispatchers.io)` nunca-lançador) e instrumente `YtDlpExtractorAdapter` (com trilha consolidada dos estágios tentados, ignorando cancelamentos do usuário), `FfmpegAudioSlicerAdapter`, `RunDownloadTaskUseCase` (falhas SAF) e `MusicBrainzApiClient`.
+   - **Checkpoint da Etapa A:** rode `.\gradlew.bat kspDebugKotlin testDebugUnitTest` (com `BypassSandbox: true` no Windows) e confira `app/schemas/.../3.json` antes de iniciar a UI.
+   - **Etapa B (UI na Fila e em Ajustes + Testes):** crie `DiagnosticDetailDialog` com cópia em 1 toque; exiba resumo visível do erro no `BatchDownloadCard` mesmo recolhido + botão `Ver diagnóstico` em lotes e tarefas falhas; adicione o card **Registro de Erros e Diagnóstico** em `SettingsScreen` (filtros por categoria, detalhe completo, copiar relatório e limpar histórico) e implemente toda a matriz de testes da Sessão 18.
+
+3. Valide com `.\gradlew.bat testDebugUnitTest lintDebug assembleDebug` até passar sem erros. Ao concluir, marque `[x]` na Sessão 18 em `docs/04-agentic-task-plan.md` e atualize `Handoff Notes Recentes`.
+```
+
+---
+
+## Sessão 19 — Aceleração de Inspeção e Download: Pré-Aquecimento Nativo, Fast Preview `oEmbed`, Cache TTL, Sticky `player_client` e Fragmentos Concorrentes
+- **Modelo para selecionar:** `Gemini Neon (High)`
+- **Usar `/compact`?** Não *(inclui Checkpoint Estratégico obrigatório entre a Etapa A e a Etapa B)*
+
+```text
+Vamos executar a **Sessão 19 (Aceleração de Inspeção e Download: Pré-Aquecimento Nativo, Fast Preview `oEmbed`, Cache TTL, Sticky `player_client` e Fragmentos Concorrentes)**.
+
+1. Leia primeiro (e apenas):
+   - `AGENTS.md`
+   - `docs/04-agentic-task-plan.md` (Status/Handoff Notes e ficha completa da **Sessão 19**)
+   - `docs/01-product-and-ux.md` (`RN-A02`)
+   - `docs/02-architecture-and-oop.md` (Seção 4 — `VideoQuickPreview` / `YoutubeQuickPreviewGateway` e Seção 6 item 6)
+   - `docs/03-technical-adrs.md` (`ADR-06` — **Parte B** completa)
+   - `TuneVaultApp.kt`, `NativeBinaryInitializer.kt`, `GatewayModels.kt`, `YtDlpRequestBuilder.kt`, `YtDlpExtractorAdapter.kt`, `TracklistModule.kt`, `MediaGatewaysModule.kt`, `RunDownloadTaskUseCase.kt`, `DrainDownloadQueueUseCase.kt`, `DownloadConfigController.kt`, `DownloadUiState.kt`, `DownloadConfigSheetContent.kt`, `DownloadViewModel.kt` e `ShareReceiverViewModel.kt`
+
+2. Execute em duas etapas seguindo rigorosamente os algoritmos e invariantes de concorrência da ficha da Sessão 19 e do `ADR-06` Parte B (mantendo `domain/` 100% Kotlin puro, zero imports `android.*`, e **sem** usar `--load-info-json`):
+   - **Etapa A (Motor Nativo, `oEmbed`, Caches e Finalização):** pré-aqueça `NativeBinaryInitializer.ensureInitialized()` assincronamente em `TuneVaultApp.onCreate()`; crie `VideoQuickPreview`, `YoutubeQuickPreviewGateway` e `KtorYoutubeQuickPreviewClient` (`oEmbed` com timeout `2,5s`); adicione `--concurrent-fragments 4` em `YtDlpRequestBuilder`; implemente `InspectionMetadataCache` (`TTL = 10 min`, `LRU 50`) e `WorkingPlayerClientCache` (`TTL = 30 min`, iniciando direto pelo cliente vencedor nas faixas seguintes de playlists e invalidando automaticamente se falhar) + marcadores recuperáveis expandidos em `YtDlpExtractorAdapter`; pule `extractLocalMetadata` redundante no SAF em `RunDownloadTaskUseCase` quando `VideoInfo` e duração já estiverem presentes, e ajuste `DrainDownloadQueueUseCase` (`650ms` apenas após tarefas executadas).
+   - **Checkpoint da Etapa A:** rode `.\gradlew.bat testDebugUnitTest` (com `BypassSandbox: true` no Windows) após escrever os testes unitários dos caches, sticky client, `oEmbed` e use cases antes de editar o controller/UI.
+   - **Etapa B (Inspeção Progressiva Monotônica & Cancelamento de Python Órfão):** integre `YoutubeQuickPreviewGateway` em `DownloadConfigController` respeitando a guarda monotônica (`quickPreview` destrava título, capa e sugestão `Artista/Álbum` em ~250ms, mas nunca sobrescreve `VideoInfo` completo já carregado e sobrevive caso o enriquecimento falhe); cancele imediatamente `inspectJob`/`inspectPlaylistJob` na entrada de `enqueue()` e no fechamento do sheet/overlay para eliminar disputa de CPU com o `DownloadWorker`; exiba indicador sutil `isRefiningMetadata` em `VideoPreviewCard` e complete toda a matriz de testes de corrida do `DownloadViewModelTest`.
+
+3. Valide com `.\gradlew.bat testDebugUnitTest lintDebug assembleDebug` até passar sem erros. Ao concluir, marque `[x]` na Sessão 19 em `docs/04-agentic-task-plan.md` e atualize `Handoff Notes Recentes`.
+```
+
+---
+
 ## Prompts Utilitários Extras
 
 ### A) Prompt de Retomada (Caso uma sessão seja interrompida no meio)

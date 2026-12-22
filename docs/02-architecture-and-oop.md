@@ -174,6 +174,21 @@ data class SliceSegment(
     val durationMs: Long get() = endMs - startMs
 }
 
+enum class SegmentBoundaryMode {
+    /** Ajusta automaticamente a fronteira da faixa imediatamente anterior/seguinte quando a edição avança sobre ela (mantendo duração mínima). */
+    ADJUST_ADJACENT,
+    /** Desloca as faixas seguintes (index + 1 .. lastIndex) pelo delta aplicado ao fim, preservando hiatos/durações subsequentes. */
+    CASCADE_FOLLOWING,
+    /** Mantém vizinhos intactos; retorna falha diagnóstica se houver qualquer colisão com faixa adjacente. */
+    STRICT_NO_OVERLAP
+}
+
+data class SegmentEditOutcome(
+    val timeline: SlicingTimeline,
+    val adjustedAdjacentBoundary: Boolean = false,
+    val cascadedFollowingCount: Int = 0
+)
+
 data class SlicingTimeline(
     val totalDurationMs: Long,
     val segments: List<SliceSegment>
@@ -184,6 +199,31 @@ data class SlicingTimeline(
     /** Ajusta uma faixa e, se cascade=true, propaga o mesmo deltaMs para todas as faixas seguintes (k..N). */
     fun adjustStart(index: Int, deltaMs: Long, cascade: Boolean): SlicingTimeline { /* ... */ }
     fun adjustEnd(index: Int, deltaMs: Long, cascade: Boolean): SlicingTimeline { /* ... */ }
+
+    /**
+     * Edição direta e atômica de título, início e fim (RN-C07 / ADR-04 item 4).
+     * Nunca faz clamp silencioso: retorna AppResult.Failure com mensagem diagnóstica quando
+     * a operação violaria a duração mínima de uma faixa vizinha ou o limite total do áudio.
+     */
+    fun editSegment(
+        index: Int,
+        newTitle: String,
+        newStartMs: Long,
+        newEndMs: Long,
+        boundaryMode: SegmentBoundaryMode = SegmentBoundaryMode.ADJUST_ADJACENT,
+        minSegmentDurationMs: Long = DEFAULT_MIN_SEGMENT_DURATION_MS
+    ): AppResult<SegmentEditOutcome, DomainError.InvalidInput> { /* ... */ }
+
+    /**
+     * Insere uma nova faixa em ordem cronológica preservando IDs e durações de referência das
+     * demais faixas, falhando explicitamente em caso de sobreposição (sem descarte silencioso).
+     */
+    fun insertSegment(
+        title: String,
+        startMs: Long,
+        endMs: Long,
+        minSegmentDurationMs: Long = DEFAULT_MIN_SEGMENT_DURATION_MS
+    ): AppResult<SlicingTimeline, DomainError.InvalidInput> { /* ... */ }
 
     /** Reancora o início da faixa [index] no cursor do player (com cascata opcional). */
     fun anchorStartAt(index: Int, playheadMs: Long, cascade: Boolean = true): SlicingTimeline { /* ... */ }
@@ -233,6 +273,53 @@ data class TracklistCandidate(
     val coverArtUrl: String? = null,
     val segments: List<TimeSegment>
 )
+
+/** Observabilidade pura de domínio (RN-F03 / ADR-06): captura estruturada e nunca-lançadora de falhas. */
+enum class DiagnosticSeverity { WARNING, ERROR }
+
+enum class DiagnosticCategory {
+    INSPECT_VIDEO,
+    INSPECT_PLAYLIST,
+    DOWNLOAD_EXTRACTOR,
+    FFMPEG_PROCESSING,
+    SAF_STORAGE,
+    LIBRARY_SCAN,
+    MUSICBRAINZ
+}
+
+data class DiagnosticLogEntry(
+    val id: Long = 0L,
+    val timestampEpochMs: Long,
+    val severity: DiagnosticSeverity = DiagnosticSeverity.ERROR,
+    val category: DiagnosticCategory,
+    val operation: String,
+    val summaryMessage: String,
+    val technicalDetails: String,
+    val targetUrlOrPath: String? = null,
+    val contextTitle: String? = null,
+    val taskId: String? = null,
+    val batchId: String? = null,
+    val stageOrAttempt: String? = null,
+    val extractorVersion: String? = null,
+    val appVersion: String = ""
+)
+
+interface DiagnosticLogger {
+    suspend fun record(entry: DiagnosticLogEntry)
+}
+
+/** Prévia ultrarrápida (~200ms via HTTP oEmbed, zero processo Python) para vídeos únicos (RN-A02 / ADR-06). */
+data class VideoQuickPreview(
+    val youtubeId: String,
+    val canonicalUrl: String,
+    val title: String,
+    val uploader: String? = null,
+    val thumbnailUrl: String? = null
+)
+
+interface YoutubeQuickPreviewGateway {
+    suspend fun fetchQuickPreview(canonicalVideoUrl: String): AppResult<VideoQuickPreview, DomainError>
+}
 ```
 
 ---
@@ -335,6 +422,23 @@ erDiagram
         long updatedAtEpochMs
     }
 
+    DIAGNOSTIC_LOGS {
+        long id PK
+        long timestampEpochMs "Indexado para ordenação e poda O(1)"
+        string severity "WARNING | ERROR"
+        string category "INSPECT_* | DOWNLOAD_EXTRACTOR | FFMPEG_* | SAF_* | MUSICBRAINZ"
+        string operation
+        string summaryMessage
+        string technicalDetails "Head+Tail limitado a 8 KB"
+        string targetUrlOrPath "Nullable"
+        string contextTitle "Nullable"
+        string taskId "Nullable — correlação direta com card falho"
+        string batchId "Nullable — correlação com lote falho"
+        string stageOrAttempt "Nullable — estágios/player_client tentados"
+        string extractorVersion "Nullable"
+        string appVersion
+    }
+
     MEDIA_ITEMS ||--o{ MEDIA_CHAPTERS : "possui capítulos/marcadores (CASCADE)"
     PLAYLISTS ||--o{ PLAYLIST_ENTRIES : "contém itens (CASCADE)"
     MEDIA_ITEMS ||--o{ PLAYLIST_ENTRIES : "referenciado em (CASCADE)"
@@ -353,6 +457,9 @@ erDiagram
 * `download_tasks` (*Room v2 — `MIGRATION_1_2` não-destrutiva*):
   * `Index(value = ["batchId"])` → Agrupa e controla lotes de playlists na fila (progresso consolidado, cancelar lote e retry de falhas).
   * Ordenação determinística da fila serial: `WHERE status = 'QUEUED' ORDER BY createdAtEpochMs ASC, trackNumber ASC`.
+* `diagnostic_logs` (*Room v3 — `MIGRATION_2_3` não-destrutiva, ring-buffer auto-podado em `MAX = 200`*):
+  * `Index(value = ["timestampEpochMs"])` → Ordenação cronológica reversa instantânea e poda automática das linhas excedentes.
+  * `Index(value = ["taskId"])` e `Index(value = ["batchId"])` → Lookup imediato do diagnóstico completo ao tocar em uma tarefa ou lote com falha na `DownloadScreen`.
 
 ---
 
@@ -363,3 +470,5 @@ Cada sessão agêntica deve validar seu código com testes rápidos na JVM (`./g
 2. **`SlicingTimelineTest`:** Offset em cascata positivo/negativo, trava em `0ms` e `totalDurationMs` (sem inflar além do EOF), hiatos de silêncio desvinculados, calibração por `referenceDurationMs` (`introOffset` + `interTrackGap` + escala proporcional), *Auto-Snap* direto e sequencial guiado por durações (com faixas *gapless* misturadas a pausas longas) e pilha de *Undo*.
 3. **`LibraryAutoHealScannerTest`:** Simulação de arquivos movidos de `Pasta Geral` para `Subpasta A/B` e renomeados, comprovando que o `mediaId` original e as `PlaylistEntries`/`MediaChapters` permanecem 100% intactos.
 4. **`FfmpegCommandBuilderTest` & `SilenceDetectorParserTest`:** Validação determinística das listas de argumentos e parsing de logs do `silencedetect`.
+5. **`DiagnosticPayloadSanitizerTest` & `DiagnosticLogRingBufferTest`:** Truncamento `Head + Tail` preservando o `ERROR:` final de logs longos do `yt-dlp`/`FFmpeg`, sanitização de URIs, resiliência `NonCancellable` sem propagar exceções e poda exata em `200` registros.
+6. **`ProgressiveInspectionAndClientCacheTest`:** Invariante de fusão monotônica (`quickPreview` nunca sobrescreve `VideoInfo` completo já resolvido), cancelamento imediato de processos Python órfãos ao enfileirar/fechar o sheet, TTL do cache de metadados e promoção/invalidação do *sticky* `player_client` entre faixas consecutivas de uma playlist.

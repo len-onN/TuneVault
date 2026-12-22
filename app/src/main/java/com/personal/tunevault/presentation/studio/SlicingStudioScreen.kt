@@ -161,6 +161,9 @@ fun SlicingStudioRoute(
         onOpenEditSegmentDialog = viewModel::onOpenEditSegmentDialog,
         onDismissSegmentEditorDialog = viewModel::onDismissSegmentEditorDialog,
         onSegmentEditorChanged = viewModel::onSegmentEditorChanged,
+        onSegmentEditorCascadeChanged = viewModel::onSegmentEditorCascadeChanged,
+        onUseCursorForSegmentEditorStart = viewModel::onUsePlayheadForSegmentEditorStart,
+        onUseCursorForSegmentEditorEnd = viewModel::onUsePlayheadForSegmentEditorEnd,
         onConfirmSegmentEditor = viewModel::onConfirmSegmentEditor,
         onImportYoutubeDescription = viewModel::onImportYoutubeDescription,
         onSelectDescriptionCandidate = viewModel::onSelectDescriptionCandidate,
@@ -241,6 +244,9 @@ fun SlicingStudioScreen(
     onOpenEditSegmentDialog: (Int) -> Unit,
     onDismissSegmentEditorDialog: () -> Unit,
     onSegmentEditorChanged: (String, String, String) -> Unit,
+    onSegmentEditorCascadeChanged: (Boolean) -> Unit = {},
+    onUseCursorForSegmentEditorStart: () -> Unit = {},
+    onUseCursorForSegmentEditorEnd: () -> Unit = {},
     onConfirmSegmentEditor: () -> Unit,
     onImportYoutubeDescription: () -> Unit,
     onSelectDescriptionCandidate: (com.personal.tunevault.domain.model.TracklistCandidate) -> Unit,
@@ -465,6 +471,9 @@ fun SlicingStudioScreen(
         SegmentEditorDialog(
             state = uiState.segmentEditorDialog,
             onChanged = onSegmentEditorChanged,
+            onCascadeChanged = onSegmentEditorCascadeChanged,
+            onUseCursorForStart = onUseCursorForSegmentEditorStart,
+            onUseCursorForEnd = onUseCursorForSegmentEditorEnd,
             onConfirm = onConfirmSegmentEditor,
             onDismiss = onDismissSegmentEditorDialog
         )

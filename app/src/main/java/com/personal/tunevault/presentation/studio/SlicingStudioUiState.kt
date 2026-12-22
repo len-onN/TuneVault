@@ -74,6 +74,10 @@ data class SegmentEditorDialogState(
     val title: String = "",
     val startText: String = "",
     val endText: String = "",
+    val cascadeFollowing: Boolean = false,
+    val prevSegmentEndMs: Long? = null,
+    val nextSegmentStartMs: Long? = null,
+    val audioDurationMs: Long = 0L,
     val validationError: String? = null
 ) {
     val isEditing: Boolean
