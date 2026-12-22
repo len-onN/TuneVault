@@ -23,6 +23,8 @@
 - [x] **Sessão 12** — Resiliência MusicBrainz (HTTP 503): Retry/Backoff, Busca em 2 Etapas, `User-Agent` Ktor, Diagnóstico e Cache `[Gemini Helium (High)]`
 - [x] **Sessão 13** — Gerência Hierárquica de Pastas (Navegador Banda → Álbum, Renomear e Excluir Subpastas SAF) `[Gemini Neon (High)]`
 - [x] **Sessão 14** — Calibração e Alinhamento de Minutagens MusicBrainz (Sequência + Duração, Multi-Disco, Proteção EOF e Snap Sequencial) `[Gemini Neon (High)]`
+- [ ] **Sessão 15** — Automação de Playlists e Álbuns Multi-Faixa do YouTube (Inspeção Flat-Playlist, Lote e Fila Serial) `[Gemini Neon (High)]`
+- [ ] **Sessão 16** — Reconfiguração Rápida de Downloads Cancelados e Criação Diferida (*Lazy*) de Subpastas SAF `[Gemini Helium (High)]`
 
 ### 1.2. Handoff Notes Recentes (Memória Entre Chats)
 - **Sessão 14 concluída (Calibração e Alinhamento MusicBrainz):** Camada `domain/` mantida 100% Kotlin puro (**0** imports proibidos). `TimeSegment` e `SliceSegment` agora preservam `referenceDurationMs` e `isDurationEstimated`; `TracklistCandidate` foi enriquecido e foi criado `ReleaseTracklistInspection` no `ReleaseCatalogGateway` (`inspectReleaseTracklists`). `SlicingTimeline` ganhou `fromDurationSegments` (proteção estrita de EOF sem inflar `totalDurationMs`), `anchorStartAt`, `recalculateFromReferenceDurations`, `scaleToAudioDuration` e `snapToSilencesGuidedByDurations` (tolerância `±12s` propagando âncora faixa a faixa e preservando transições *gapless*).
@@ -308,4 +310,56 @@
   4. **Testes Unitários:**
      - Expandir `SlicingTimelineTest` (proteção contra estouro de EOF, `recalculateFromReferenceDurations`, `scaleToAudioDuration`, `anchorStartAt` e `snapToSilencesGuidedByDurations` vencendo drift acumulado de `> 15s` ao longo do álbum sem quebrar transições *gapless*);
      - Expandir `TracklistProvidersTest` (filtro de DVD/vídeo, seleção multi-disco com recomendação por duração, inferência de 1 faixa sem `length` vs. rejeição de 2+ ausentes) e `SlicingStudioViewModelTest` (auto-cascata, proteção de `totalDurationMs`, seleção de disco, calibração e undo).
+- **Critério de Verificação:** `.\gradlew.bat testDebugUnitTest lintDebug assembleDebug` verde e zero imports `android.*` em `domain/`.
+
+---
+
+#### Sessão 15 — Automação de Playlists e Álbuns Multi-Faixa do YouTube (Inspeção Flat-Playlist, Lote e Fila Serial)
+- **Modelo Recomendado:** `Gemini Neon (High)` | **Usar `/compact`?** Não *(opcional antes da bateria final de testes/build se o chat ficar longo)*.
+- **Contexto de Entrada (Ler Apenas):**
+  - `AGENTS.md`
+  - `docs/04-agentic-task-plan.md` (Status/Handoff Notes e ficha da **Sessão 15**)
+  - `docs/01-product-and-ux.md` (`RN-A01` a `RN-A04`)
+  - `docs/02-architecture-and-oop.md` (Seção `5` — `DOWNLOAD_TASKS` v2 e Seção `5.1`)
+  - `docs/03-technical-adrs.md` (`ADR-03` itens `0`–`1` e `ADR-05` item `4`)
+  - `YoutubeUrlSanitizer.kt`, `WorkflowModels.kt`, `GatewayModels.kt`, `YtDlpRequestBuilder.kt`, `YtDlpExtractorAdapter.kt`, `YtDlpDtos.kt`, `RunDownloadTaskUseCase.kt`, `DownloadTaskEntity.kt`, `TuneVaultDatabase.kt`, `DownloadWorker.kt`, `WorkManagerDownloadScheduler.kt`, `DownloadConfigController.kt`, `DownloadViewModel.kt`, `ShareReceiverViewModel.kt` e `DownloadScreen.kt`
+- **Escopo de Escrita / Entregas:**
+  1. **`domain/` (100% Kotlin puro — zero imports `android.*`):**
+     - Evoluir `YoutubeUrlSanitizer` com `SanitizedYoutubeTarget` (`SingleVideo`, `PlaylistOnly`, `VideoInPlaylist`) mantendo `sanitize(...)` retrocompatível, aceitando `OLAK5uy_*`, `PL*`, `UU*`, `FL*`, `RDCLAK5uy_*` em `/playlist?list=` e descartando mixes automáticos (`RD*` em `/watch`, `WL`, `LL`, `LM`).
+     - Criar modelos `PlaylistInfo` / `PlaylistEntryInfo` em `GatewayModels.kt` e estender `DownloadTask` com campos opcionais de lote/metadados (`batchId`, `batchTitle`, `sourcePlaylistUrl`, `albumOverride`, `artistOverride`, `trackNumber`, `trackTotal`).
+     - Estender `VideoExtractorGateway` com `fetchPlaylistInfo(url, maxEntries = 100)`, criar `InspectYoutubePlaylistUseCase` (cruzando `sourceYoutubeId` já presentes no `MediaRepository` para deduplicação) e `EnqueuePlaylistBatchUseCase` (criando 1 única playlist local opcional para o lote e enfileirando as tarefas ordenadas).
+  2. **`data/local/db/` (Migração `Room v1 -> v2` não-destrutiva):**
+     - Adicionar `MIGRATION_1_2` adicionando as colunas `nullable` e índice `batchId` em `download_tasks` (atualizando schema exportado Room `2.json` em `app/schemas/`).
+     - Adicionar query `getNextQueuedTask()` (`ORDER BY createdAtEpochMs ASC, trackNumber ASC`) em `DownloadTaskDao` e consulta de `sourceYoutubeId` existentes em `MediaItemDao`.
+  3. **`data/remote/youtube/` & `RunDownloadTaskUseCase`:**
+     - Implementar `buildPlaylistInfoRequest` (`--dump-single-json --flat-playlist --yes-playlist --skip-download --no-warnings --playlist-end <max+1>`) em `YtDlpRequestBuilder` e `parsePlaylistInfo` em `YtDlpDtos`/`YtDlpJsonParser` (filtrando `[Private video]`, `[Deleted video]`, `[Unavailable video]` e marcando `isTruncated`).
+     - No `RunDownloadTaskUseCase`, padronizar opcionalmente o nome do arquivo (`01 - Título.<ext>`), preencher `album`/`artist`/`trackNumber` no `MediaItem` a partir dos overrides do lote e aplicar remux *lossless* rápido via `FFmpeg -c copy -metadata ...` quando overrides de áudio estiverem presentes.
+  4. **`worker/` (Fila Serial *Drain Queue Worker*):**
+     - Evoluir `WorkManagerDownloadScheduler` e `DownloadWorker` para o trabalho único serial `tunevault_download_serial_queue`: drena 1 tarefa `QUEUED` por vez com pausa curta anti-throttle (`~1,2s`), isola falhas individuais sem cancelar as demais faixas, suporta cancelamento individual ou por `batchId` e re-enfileira continuação segura frente ao timeout `dataSync` do Android 15/16.
+  5. **`presentation/download/` (Phone, Tablet & `ShareReceiverActivity`):**
+     - Integrar `VideoInPlaylist` (seletor rápido _"Apenas esta faixa"_ vs _"Playlist / Álbum completo"*) e `PlaylistOnly` em `DownloadConfigController` + `DownloadConfigSheetContent` (preview do álbum/playlist, título/artista editáveis, checklist de faixas com selo _"Já na biblioteca"_, sugestão `Artista/Álbum`, toggle criar 1 playlist local e toggle numerar faixas).
+     - Adicionar `BatchDownloadCard` expansível em `DownloadScreen` exibindo progresso consolidado (`X/N concluídas`), _"Cancelar lote"_ e _"Tentar falhas novamente"_.
+  6. **Testes Unitários:** Expandir `YoutubeUrlSanitizerTest`, `YtDlpRequestBuilderTest`, testes do parser JSON de playlist, `EnqueuePlaylistBatchUseCaseTest`, fila serial e `DownloadViewModelTest`.
+- **Critério de Verificação:** `.\gradlew.bat testDebugUnitTest lintDebug assembleDebug` verde e zero imports `android.*` em `domain/`.
+
+---
+
+#### Sessão 16 — Reconfiguração Rápida de Downloads Cancelados e Criação Diferida (*Lazy*) de Subpastas SAF
+- **Modelo Recomendado:** `Gemini Helium (High)` | **Usar `/compact`?** Não.
+- **Contexto de Entrada (Ler Apenas):**
+  - `AGENTS.md`
+  - `docs/04-agentic-task-plan.md` (Status/Handoff Notes e ficha da **Sessão 16**)
+  - `docs/01-product-and-ux.md` (`RN-A03` e `RN-A04`)
+  - `docs/03-technical-adrs.md` (`ADR-02` item `4` — *Staging Virtual*)
+  - `DownloadConfigController.kt`, `DownloadViewModel.kt`, `DownloadScreen.kt`, `DownloadConfigSheetContent.kt`, `SlicingStudioViewModel.kt`, `FolderBrowserDialog.kt` (ou componente equivalente em `presentation/common/`) e `SafStorageManager.kt` (`copyLocalFileToSaf`)
+- **Escopo de Escrita / Entregas:**
+  1. **Criação Diferida (*Lazy/Virtual*) de Subpastas SAF (`DownloadConfigController` + `SlicingStudioViewModel`):**
+     - Parar de chamar `storageGateway.createSubfolder(treeUri, normalized)` imediatamente ao criar pasta ou aplicar `✨ Sugerir: Artista / Álbum` nos fluxos de configuração de Download e Exportação do Estúdio (`SliceExportDialog`).
+     - Manter pastas ainda não existentes no disco apenas em `stagedFolders: Set<String>` em memória (validadas via `FolderPathUtils`), deixando a criação física exclusivamente para `SafStorageManager.copyLocalFileToSaf` (`resolveOrCreateDirectory`) no momento final da gravação do arquivo concluído. *(Preservar criação imediata apenas na aba `Pastas` da `LibraryScreen`.)*
+     - Tratar **Renomear** e **Excluir** de pastas que existam somente em `stagedFolders` diretamente em memória dentro do `FolderBrowserDialog`, sem invocar `RenameFolderUseCase` / `DeleteFolderUseCase` no SAF (evitando erros `NotFound`).
+  2. **Reabertura e Reconfiguração Rápida de Downloads Cancelados (`DownloadConfigController`, `DownloadViewModel`, `DownloadScreen`):**
+     - Tornar cards `CANCELLED` clicáveis (e exibir botão explícito **`✏️ Editar e baixar`** em itens e lotes cancelados).
+     - Ao acionar, preencher o link original (`sourcePlaylistUrl ?: youtubeUrl`), restaurar os presets anteriores (`mode`, `targetRelativePath` — reinjetando em `stagedFolders` se a pasta ainda não existir fisicamente —, `targetPlaylistId`, qualidade/formato e `trimStartMs`/`trimEndMs`), disparar automaticamente a análise (`prepareAndInspect`), abrir o sheet de configuração no celular (ou focar o painel lateral no tablet) e guardar `reconfiguringTaskIds`.
+     - Remover automaticamente o(s) registro(s) `CANCELLED` substituído(s) somente após o novo download ser confirmado com sucesso (se o usuário fechar o painel sem confirmar, o card cancelado permanece intacto).
+  3. **Testes Unitários:** Cobrir staging virtual (zero chamadas prematuras a `storageGateway.createSubfolder`, renomear/excluir pasta virtual em memória) e fluxo completo de clique no card cancelado → re-análise com presets restaurados → substituição do card ao confirmar novo envio em `DownloadConfigControllerTest` / `DownloadViewModelTest` e `SlicingStudioViewModelTest`.
 - **Critério de Verificação:** `.\gradlew.bat testDebugUnitTest lintDebug assembleDebug` verde e zero imports `android.*` em `domain/`.

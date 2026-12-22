@@ -66,6 +66,10 @@ No Android 13, 15 e 16, a pasta interna `Android/data/<package>` é inacessível
      * Bloqueia a operação se houver download ou fatiamento ativo apontando para aquela subpasta.
      * Em **Renomear**: atualiza o prefixo `relativePath` em `media_items`, `slicing_drafts.targetRelativePath` e `download_tasks.targetRelativePath`, e dispara reconciliação via `ReconcileLibraryUseCase` para curar eventuais alterações de `documentUri` feitas pelo `ExternalStorageProvider`, preservando `mediaId`, `playlist_entries` e `media_chapters`.
      * Em **Excluir**: se `moveContentsToParent = true`, atualiza caminhos e reconcilia via `ReconcileLibraryUseCase` (preservando mídias, playlists e capítulos); se exclusão total, remove registros das mídias apagadas no `Room` e reseta `targetRelativePath` de rascunhos/tarefas afetados para a pasta pai (ou `""`).
+   * **Staging Virtual (*Lazy Creation*) em Fluxos de Configuração:**
+     * Em `DownloadConfigController` (Download + `ShareReceiverActivity`) e em `SlicingStudioViewModel` (`SliceExportDialog`), pastas novas digitadas ou aplicadas via `✨ Sugerir: Artista / Álbum` são armazenadas apenas em `stagedFolders: Set<String>` em memória (validadas via `FolderPathUtils`), **sem** invocar `storageGateway.createSubfolder` antes da conclusão do arquivo.
+     * No `FolderBrowserDialog`, operações de **Renomear** e **Excluir** sobre pastas que existam apenas em `stagedFolders` (ainda não materializadas no SAF) devem ser tratadas diretamente em memória — nunca chamando `RenameFolderUseCase` / `DeleteFolderUseCase` no SAF (que retornariam `NotFound`).
+     * A criação física da árvore de diretórios ocorre exclusivamente no instante da gravação final dentro de `SafStorageManager.copyLocalFileToSaf` (que já invoca `resolveOrCreateDirectory`), eliminando 100% das pastas vazias órfãs em cancelamentos. Na aba `Pastas` da `LibraryScreen`, a criação de subpastas permanece física e imediata.
 
 ---
 
@@ -75,14 +79,25 @@ No Android 13, 15 e 16, a pasta interna `Android/data/<package>` é inacessível
 Precisamos extrair metadados, capítulos, descrições e top comentários sem lentidão, e consultar a API oficial do MusicBrainz sem sofrer bloqueio HTTP `403`/`503`.
 
 ### Decisão Obrigatória
-0. **Sanitização de Links Compartilhados via Firefox / Navegadores Mobile (`YoutubeUrlSanitizer`):**
+0. **Sanitização e Classificação de Links do Firefox / Navegadores Mobile (`YoutubeUrlSanitizer`):**
    * No Android, o Firefox compartilha links via `Intent.ACTION_SEND` (`mimeType = "text/plain"`), mas o `Intent.EXTRA_TEXT` frequentemente contém **título da página + quebra de linha/espaço + URL mobile** (ex: `"Pink Floyd Full Album\nhttps://m.youtube.com/watch?v=abc123&list=RDabc123&pp=..."`).
-   * É **obrigatório** implementar uma classe pura e testável `YoutubeUrlSanitizer` no `domain` que:
-     1. Extraia via Regex a primeira URL válida dentro de qualquer texto livre (`EXTRA_TEXT`), aceitando todos os subdomínios e formatos (`m.youtube.com`, `www.youtube.com`, `youtube.com`, `music.youtube.com`, `youtu.be`, `/watch?v=`, `/shorts/`, `/live/`);
-     2. Remova parâmetros de rastreamento (`pp`, `si`, `feature`) e listas automáticas de *Radio Mix* (`list=RD...`) que fariam o `yt-dlp` tentar expandir dezenas de vídeos indesejados, normalizando para `https://www.youtube.com/watch?v=<11_CHAR_ID>`.
-   * Declarar uma `ShareReceiverActivity` com tema translúcido (*BottomSheet overlay*) e `<intent-filter>` para `android.intent.action.SEND` (`category.DEFAULT`, `mimeType="text/plain"`), permitindo enfileirar o download e voltar instantaneamente para a aba aberta do Firefox.
-1. **Inspeção Rápida do YouTube (`yt-dlp`):**
-   * Metadados + Descrição + Capítulos Nativos: `--dump-single-json --no-playlist --flat-playlist` (quando aplicável).
+   * É **obrigatório** manter a classe pura e testável `YoutubeUrlSanitizer` no `domain` preservando compatibilidade com `sanitize(...)` e evoluindo a classificação para `SanitizedYoutubeTarget` (`sealed interface`):
+     1. Extraia via Regex a primeira URL válida dentro de qualquer texto livre (`EXTRA_TEXT`), aceitando todos os subdomínios e formatos (`m.youtube.com`, `www.youtube.com`, `youtube.com`, `music.youtube.com`, `youtu.be`, `/watch?v=`, `/playlist?list=`, `/shorts/`, `/live/`, `/embed/`);
+     2. Remova parâmetros de rastreamento (`pp`, `si`, `feature`) e descarte mixes automáticos e listas pessoais efêmeras (`list=RD*` em `/watch`, `WL`, `LL`, `LM`);
+     3. Classifique deterministicamente o alvo em:
+        * **`SingleVideo(videoId, canonicalUrl)`:** vídeo único ou `/watch?v=...` com lista descartada, normalizado para `https://www.youtube.com/watch?v=<11_CHAR_ID>`;
+        * **`PlaylistOnly(playlistId, canonicalPlaylistUrl)`:** `/playlist?list=...` aceitando IDs válidos de álbum/playlist (`OLAK5uy_*`, `PL*`, `UU*`, `FL*`, `RDCLAK5uy_*`), normalizado para `https://www.youtube.com/playlist?list=<LIST_ID>`;
+        * **`VideoInPlaylist(videoId, canonicalVideoUrl, playlistId, canonicalPlaylistUrl)`:** `/watch?v=<ID>&list=<LIST_ID>` com lista não-efêmera, permitindo à UI oferecer a alternância rápida _"Apenas esta faixa"_ vs _"Playlist / Álbum completo"_.
+   * Declarar uma `ShareReceiverActivity` com tema translúcido (*BottomSheet overlay*) e `<intent-filter>` para `android.intent.action.SEND` (`category.DEFAULT`, `mimeType="text/plain"`), permitindo enfileirar o download (vídeo único ou lote de playlist) e voltar instantaneamente para a aba aberta do Firefox.
+1. **Inspeção Rápida do YouTube (`yt-dlp` — Vídeo Único e Playlist):**
+   * **Metadados + Descrição + Capítulos Nativos (Vídeo):** `--dump-single-json --no-playlist --flat-playlist` (quando aplicável).
+   * **Inspeção Rápida de Playlist / Álbum Multi-Faixa:**
+     ```text
+     --dump-single-json --flat-playlist --yes-playlist --skip-download --no-warnings --playlist-end <max+1>
+     ```
+     * Limite padrão de **100 faixas** (`max = 100`, solicitando `max+1` para detectar truncamento e expor `isTruncated = true` na UI sem risco de travamento/OOM).
+     * Filtra automaticamente entradas sem ID válido ou indisponíveis (`[Private video]`, `[Deleted video]`, `[Unavailable video]`) e cruza `entry.id` com `sourceYoutubeId` existentes no `Room` para sinalizar faixas já baixadas.
+     * Em lotes com numeração/metadados de álbum ativos, padroniza o nome do arquivo no SAF (`01 - Título.<ext>`, `02 - Título.<ext>`…), aplica `albumOverride`, `artistOverride` e `trackNumber` no `MediaItem` e executa remux *lossless* rápido via `FFmpeg -c copy -metadata ...` quando aplicável em arquivos de áudio.
    * Sempre persistir `videoInfo.description` na coluna `media_items.rawDescription` no momento do download. Se `videoInfo.chapters` não for vazio, converter e inserir automaticamente em `media_chapters` (`source = YOUTUBE_NATIVE`).
 2. **Busca Rápida de Top Comentários + Fixado (`yt-dlp`):**
    * Executar apenas sob demanda do usuário com limitação estrita de páginas para responder em poucos segundos:
@@ -161,3 +176,7 @@ O Android 14, 15 e 16 impõem regras rígidas para *Foreground Services* e notif
      * `SystemForegroundService` (WorkManager para Downloads) → `android:foregroundServiceType="dataSync"`
      * `SystemForegroundService` (WorkManager para Fatiamento FFmpeg) → `android:foregroundServiceType="mediaProcessing"`
    * Implementar tratamento gracioso de `onTimeout()` nos serviços/workers para conformidade estrita com Android 15 e Android 16.
+4. **Drenagem Serial da Fila de Downloads (`Serial Queue Drain Worker`):**
+   * Todos os downloads (unitários ou lotes de playlists) são persistidos como linhas individuais em `download_tasks`, mas drenados por **um único trabalho serial no `WorkManager`** (`UNIQUE_QUEUE_WORK_NAME = "tunevault_download_serial_queue"`).
+   * O worker obtém a próxima tarefa `QUEUED` via `getNextQueuedTask()` (`ORDER BY createdAtEpochMs ASC, trackNumber ASC`), executa **1 processo `yt-dlp` por vez** com intervalo anti-throttle (`~1,2s`) entre faixas consecutivas, isola falhas individuais (marcando apenas aquela tarefa como `FAILED` sem cancelar o restante da fila) e continua até esvaziar a fila.
+   * Ao atingir `STOP_REASON_FOREGROUND_SERVICE_TIMEOUT` / `dataSync` timeout no Android 15/16, cada faixa já concluída mantém checkpoint persistido no `Room` e o worker re-enfileira continuação limpa para as tarefas `QUEUED` restantes.

@@ -311,6 +311,14 @@ erDiagram
         int progressPercent
         string rawTempFilePath
         string errorMessage
+        string requestedQuality
+        string batchId "Nullable — agrupa faixas de uma mesma playlist"
+        string batchTitle "Nullable — título do álbum/playlist"
+        string sourcePlaylistUrl "Nullable — URL original da playlist"
+        string albumOverride "Nullable — tag álbum aplicada ao finalizar"
+        string artistOverride "Nullable — tag artista aplicada ao finalizar"
+        int trackNumber "Nullable — numeração da faixa no lote (1..N)"
+        int trackTotal "Nullable — total de faixas do lote"
         long createdAtEpochMs
     }
 
@@ -337,10 +345,14 @@ erDiagram
   * `Index(value = ["fileSizeBytes", "partialHashHex"])` → Garante busca `O(1)` durante a reconciliação (*Auto-Healing*) mesmo com milhares de músicas movidas de pasta.
   * `Index(value = ["relativePath"])` → Acelera a filtragem instantânea de *"Tocar apenas Pasta Geral"* vs *"Tocar Subpasta X"*.
   * `Index(value = ["documentUri"], unique = true)` → Evita duplicidade na varredura SAF.
+  * `sourceYoutubeId` (consulta de deduplicação em lote) → Identifica instantaneamente faixas já baixadas na biblioteca ao inspecionar playlists do YouTube.
 * `media_chapters`:
   * `Index(value = ["mediaId", "startMs"])` → Carrega o índice clicável ordenado de qualquer podcast/vídeo instantaneamente.
 * `playlist_entries`:
   * `Index(value = ["playlistId", "positionIndex"])` → Ordenação rápida de playlists e *drag-and-drop*.
+* `download_tasks` (*Room v2 — `MIGRATION_1_2` não-destrutiva*):
+  * `Index(value = ["batchId"])` → Agrupa e controla lotes de playlists na fila (progresso consolidado, cancelar lote e retry de falhas).
+  * Ordenação determinística da fila serial: `WHERE status = 'QUEUED' ORDER BY createdAtEpochMs ASC, trackNumber ASC`.
 
 ---
 

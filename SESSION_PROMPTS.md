@@ -321,6 +321,58 @@ Vamos executar a **Sessão 14 (Calibração e Alinhamento de Minutagens MusicBra
 
 ---
 
+## Sessão 15 — Automação de Playlists e Álbuns Multi-Faixa do YouTube (Flat-Playlist, Lote e Fila Serial)
+- **Modelo para selecionar:** `Gemini Neon (High)`
+- **Usar `/compact`?** Não *(opcional antes da bateria final de testes/build se o chat ficar longo)*
+
+```text
+Vamos executar a **Sessão 15 (Automação de Playlists e Álbuns Multi-Faixa do YouTube: Inspeção Flat-Playlist, Lote e Fila Serial)**.
+
+1. Leia primeiro (e apenas):
+   - `AGENTS.md`
+   - `docs/04-agentic-task-plan.md` (Status/Handoff Notes e ficha da **Sessão 15**)
+   - `docs/01-product-and-ux.md` (`RN-A01` a `RN-A04`)
+   - `docs/02-architecture-and-oop.md` (Seção 5 — `DOWNLOAD_TASKS` v2 e Seção 5.1)
+   - `docs/03-technical-adrs.md` (`ADR-03` itens 0–1 e `ADR-05` item 4)
+   - `YoutubeUrlSanitizer.kt`, `WorkflowModels.kt`, `GatewayModels.kt`, `YtDlpRequestBuilder.kt`, `YtDlpExtractorAdapter.kt`, `YtDlpDtos.kt`, `RunDownloadTaskUseCase.kt`, `DownloadTaskEntity.kt`, `TuneVaultDatabase.kt`, `DownloadWorker.kt`, `WorkManagerDownloadScheduler.kt`, `DownloadConfigController.kt`, `DownloadViewModel.kt`, `ShareReceiverViewModel.kt` e `DownloadScreen.kt`
+
+2. Implemente integralmente as entregas da ficha da Sessão 15, mantendo `domain/` 100% Kotlin puro (zero imports `android.*`):
+   - Evoluir `YoutubeUrlSanitizer` com `SanitizedYoutubeTarget` (`SingleVideo`, `PlaylistOnly`, `VideoInPlaylist`), mantendo `sanitize(...)` retrocompatível e descartando mixes automáticos (`RD*` em `/watch`, `WL`, `LL`, `LM`);
+   - Adicionar `PlaylistInfo`/`PlaylistEntryInfo`, estender `DownloadTask` com campos opcionais de lote/metadados (`batchId`, `batchTitle`, `sourcePlaylistUrl`, `albumOverride`, `artistOverride`, `trackNumber`, `trackTotal`), `InspectYoutubePlaylistUseCase` (deduplicação via `sourceYoutubeId`) e `EnqueuePlaylistBatchUseCase` (1 playlist local opcional para o lote);
+   - Executar migração não-destrutiva `Room v1 -> v2` (`MIGRATION_1_2` + schema `2.json` com índice `batchId` e query `getNextQueuedTask()` ordenada);
+   - Implementar inspeção `--flat-playlist --yes-playlist --playlist-end` filtrando indisponíveis, padronização opcional `01 - Título.<ext>` + tags de álbum/artista/faixa (com remux lossless FFmpeg `-c copy` quando aplicável);
+   - Evoluir `WorkManagerDownloadScheduler` e `DownloadWorker` para fila serial (`tunevault_download_serial_queue`) com pausa anti-throttle, falha isolada por faixa, cancelamento por lote e retomada segura frente ao timeout `dataSync`;
+   - Atualizar `DownloadConfigController`, `DownloadConfigSheetContent` (Download + `ShareReceiverActivity` do Firefox) e `DownloadScreen` (`BatchDownloadCard` expansível), mais todos os testes unitários previstos.
+
+3. Valide com `.\gradlew.bat testDebugUnitTest lintDebug assembleDebug` até passar sem erros. Ao concluir, marque `[x]` na Sessão 15 em `docs/04-agentic-task-plan.md` e atualize `Handoff Notes Recentes`.
+```
+
+---
+
+## Sessão 16 — Reconfiguração Rápida de Downloads Cancelados e Criação Diferida (*Lazy*) de Subpastas SAF
+- **Modelo para selecionar:** `Gemini Helium (High)`
+- **Usar `/compact`?** Não
+
+```text
+Vamos executar a **Sessão 16 (Reconfiguração Rápida de Downloads Cancelados e Criação Diferida (*Lazy*) de Subpastas SAF)**.
+
+1. Leia primeiro (e apenas):
+   - `AGENTS.md`
+   - `docs/04-agentic-task-plan.md` (Status/Handoff Notes e ficha da **Sessão 16**)
+   - `docs/01-product-and-ux.md` (`RN-A03` e `RN-A04`)
+   - `docs/03-technical-adrs.md` (`ADR-02` item 4 — *Staging Virtual*)
+   - `DownloadConfigController.kt`, `DownloadViewModel.kt`, `DownloadScreen.kt`, `DownloadConfigSheetContent.kt`, `SlicingStudioViewModel.kt`, `FolderBrowserDialog.kt` (ou equivalente em `presentation/common/`) e `SafStorageManager.kt`
+
+2. Implemente integralmente as entregas da ficha da Sessão 16, mantendo `domain/` 100% Kotlin puro:
+   - Tornar a criação de novas pastas e sugestões (`✨ Sugerir: Artista / Álbum`) virtual (`stagedFolders` em memória) em `DownloadConfigController` e `SlicingStudioViewModel` (`SliceExportDialog`), deixando a criação física exclusivamente para `SafStorageManager.copyLocalFileToSaf` na gravação final (preservando criação imediata apenas na aba `Pastas` da `LibraryScreen`) e tratando Renomear/Excluir de pastas virtuais diretamente em memória no `FolderBrowserDialog`;
+   - Tornar cards `CANCELLED` clicáveis (com botão `✏️ Editar e baixar`) na `DownloadScreen` para reabrir a configuração com o link original (`sourcePlaylistUrl ?: youtubeUrl`), restaurar todos os presets anteriores (incluindo reinjeção de pasta ainda virtual em `stagedFolders`), disparar a análise automaticamente e remover o card cancelado substituído apenas ao confirmar o novo envio;
+   - Adicionar/expandir testes unitários cobrindo staging virtual e reconfiguração de downloads cancelados.
+
+3. Valide com `.\gradlew.bat testDebugUnitTest lintDebug assembleDebug` até passar sem erros. Ao concluir, marque `[x]` na Sessão 16 em `docs/04-agentic-task-plan.md` e atualize `Handoff Notes Recentes`.
+```
+
+---
+
 ## Prompts Utilitários Extras
 
 ### A) Prompt de Retomada (Caso uma sessão seja interrompida no meio)
