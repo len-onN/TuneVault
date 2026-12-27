@@ -499,6 +499,71 @@ Vamos executar a **Sessão 21 (Telemetria e Auditoria de Qualidade de Áudio `Ro
 
 ---
 
+## Sessão 22 — Multi-Áudio & Dublagens (Parte 1 — `Room v5`): Descoberta de Idiomas `yt-dlp`, Seletores Multi-Stream (`--audio-multistreams`) e Escolha Curada no Download
+- **Modelo para selecionar:** `Gemini Neon (High)` *(alternativa ultra-econômica: `Gemini Helium (XHigh)`, pois todos os algoritmos e seletores estão fechados no `ADR-08` Parte A; `Neon (High)` é o recomendado por resolver em 1 passada a máquina de estados concorrente de `DownloadConfigController`)*
+- **Usar `/compact`?** Não *(inclui Leitura Cirúrgica por faixas de linhas + Checkpoint Gradle filtrado com `--tests` entre Etapa A e Etapa B para máxima economia de tokens)*
+
+```text
+Vamos executar a **Sessão 22 (Multi-Áudio & Dublagens Parte 1 — `Room v5`: Descoberta de Idiomas `yt-dlp`, Seletores Multi-Stream e Escolha Curada no Download)**.
+
+1. Leia primeiro (e APENAS estes trechos — respeite a leitura cirúrgica nos arquivos > 800 linhas para economizar contexto):
+   - `AGENTS.md` (constituição e regras de Clean Architecture / PowerShell 5.1)
+   - `docs/04-agentic-task-plan.md` (Quadro de Status/Handoff Notes no topo e a ficha completa da **Sessão 22**, que define entregáveis, guardrails e matriz de testes)
+   - `docs/01-product-and-ux.md` (`RN-A02` item 5 — regras de UX para curadoria explícita de idiomas sem download cego e sem poluir vídeos de 1 idioma)
+   - `docs/02-architecture-and-oop.md` (Seção 4 — contratos `AudioTrackRole`/`AudioTrackOption`; Seção 5 — `DOWNLOAD_TASKS` Room v5; Seção 6 item 9)
+   - `docs/03-technical-adrs.md` (`ADR-08` — **Parte A** completa: diagnóstico das 6 armadilhas técnicas, gramática de `selectionKey`, dicionário determinístico PT-BR sem `Locale.getDefault()`, deduplicação `YtDlpDtos`, seletores `YtDlpRequestBuilder` e `MIGRATION_4_5`)
+   - Arquivos de código compactos: `DomainEnums.kt`, `GatewayModels.kt`, `WorkflowModels.kt`, `DownloadTaskEntity.kt`, `TuneVaultDatabase.kt` (já na `version = 4` / `4.json`), `DatabaseModule.kt`, `DbMappers.kt`, `YtDlpDtos.kt`, `YtDlpRequestBuilder.kt`, `EnqueueDownloadUseCase.kt`, `RunDownloadTaskUseCase.kt`, `DownloadUiState.kt`, `ShareReceiverActivity.kt`, `DownloadViewModel.kt`, `ShareReceiverViewModel.kt`, `YtDlpRequestBuilderTest.kt`
+   - Leitura cirúrgica por faixas nos 4 arquivos extensos (NÃO leia o arquivo inteiro sem necessidade):
+     * `YtDlpExtractorAdapter.kt` (linhas 800–1310: `executeDownloadAttempt` e recovery `RECOVERABLE_MARKERS`);
+     * `DownloadConfigController.kt` (linhas 140–660 e método `enqueue` no final);
+     * `DownloadConfigSheetContent.kt` (linhas 90–530: parâmetros e `when (state.selectedMode)`);
+     * `DownloadScreen.kt` (apenas as 2 chamadas de `DownloadConfigSheetContent`: two-pane linhas 280–335 e bottom-sheet single-pane).
+
+2. Implemente em duas etapas seguindo rigorosamente o `ADR-08` Parte A (mantendo `domain/` 100% Kotlin puro, zero imports `android.*`, e defaults `emptyList()` em todos os modelos novos para zero quebra em cascata de fakes):
+   - **Etapa A (Domínio Puro + `AudioLanguageFormatter` + `YtDlpDtos`/`YtDlpRequestBuilder` + `Room v4 -> v5`):**
+     * Crie `AudioTrackRole`, `AudioTrackOption`, `VideoInfo.availableAudioTracks` (`hasMultipleAudioTracks`), `DownloadRequest.selectedAudioTrackKeys`, `DownloadTask.requestedAudioTracks` e `AudioLanguageFormatter` (dicionário PT-BR 100% puro cobrindo BCP-47 e ISO-639-2/B/T sem `Locale.getDefault()`, gramática `orig:<lang>`/`orig`/`dub:<lang>`/`autodub:<lang>`/`desc:<lang>`, CSV round-trip e `formatPlaybackTracks` com filtro `"SoundHandler"` já pronto para a Sessão 23);
+     * Evolua `TuneVaultDatabase` da `version = 4` para `version = 5` (`MIGRATION_4_5`: `ALTER TABLE download_tasks ADD COLUMN requestedAudioTracks TEXT` + registro em `DatabaseModule` + schema `5.json`) e propague nos UseCases de Enqueue/Run;
+     * Extraia e deduplique `availableAudioTracks` em `YtDlpJsonParser.parseVideoInfo` (fundindo `ORIGINAL`+`DUBBED` do mesmo idioma como `ORIGINAL`, descartando `language == null` duplicado quando já houver `ORIGINAL` explícito, ordenando `[Original, Português, Dublados A-Z, Auto-dublados (IA), Descritivos]`, retornando `emptyList()` quando `<= 1` faixa, e corrigindo `selectedAudioBitrateKbps` para ler `requestedAudioFormats.first().abr` antes de `dto.abr` quando houver 2+ áudios mesclados);
+     * Implemente em `YtDlpRequestBuilder` os seletores single-track (`Camada A`) e multi-stream (`Camada B`: `--audio-multistreams` + `--merge-output-format mp4/mkv`), mantendo `selectedAudioTrackKeys.isEmpty()` 100% idêntico ao `ADR-07` e **sem** adicionar `/bestaudio` sem filtro de idioma em dublagens não-originais (preservando o auto-recovery do `WorkingPlayerClientCache`).
+   - **Checkpoint Filtrado da Etapa A (economia de output no terminal):** crie `AudioLanguageFormatterTest`, expanda `YtDlpRequestBuilderTest`, `YtDlpExtractorAdapterTest` e `DbMappersTest`, e execute `.\gradlew.bat kspDebugKotlin testDebugUnitTest --tests "com.personal.tunevault.domain.util.AudioLanguageFormatterTest" --tests "com.personal.tunevault.data.remote.youtube.YtDlpRequestBuilderTest" --tests "com.personal.tunevault.data.remote.youtube.YtDlpExtractorAdapterTest" --tests "com.personal.tunevault.data.local.db.mapper.DbMappersTest"` (com `BypassSandbox: true`), confirmando `app/schemas/.../5.json` antes de tocar na UI.
+   - **Etapa B (Curadoria no `DownloadConfigController` + UI nos 3 Call Sites + Testes de ViewModel):**
+     * Em `DownloadConfigController`, pré-selecione apenas a faixa `Original` quando `fullInfo.hasMultipleAudioTracks` chegar no Estágio 2 (ou reconcilie as chaves restauradas em `prepareForReconfiguration`), garanta `size >= 1` em `VIDEO` e `.take(1)` ao mudar para `SINGLE_AUDIO`/`ALBUM_TO_SLICE`;
+     * Renderize os *FilterChips* condicionais de **"Idioma do áudio"** em `DownloadConfigSheetContent` (ocultos quando `<= 1` idioma ou em modo playlist; com expansor `+N idiomas` acima de 6 opções e nunca usando `mergeall`) e conecte os callbacks nos **3 pontos de chamada** (`DownloadScreen` two-pane, `DownloadScreen` bottom-sheet e `ShareReceiverActivity`), cobrindo tudo em `DownloadViewModelTest` / `ShareReceiverViewModelTest`.
+
+3. Valide ao final com a bateria completa `.\gradlew.bat testDebugUnitTest lintDebug assembleDebug` até passar 100% verde. Marque `[x]` na Sessão 22 em `docs/04-agentic-task-plan.md` e atualize `Handoff Notes Recentes` para a Sessão 23.
+```
+
+---
+
+## Sessão 23 — Multi-Áudio & Dublagens (Parte 2 — `Media3`): Inspeção de Trilhas Locais, Troca de Idioma ao Vivo sem Reset e Seletor no Player Expandido
+- **Modelo para selecionar:** `Gemini Helium (XHigh)`
+- **Usar `/compact`?** Não *(contexto isolado e enxuto restrito à camada `playback/` + `presentation/player/`, sem precisar abrir arquivos de `yt-dlp`, `Room` ou `Download`)*
+
+```text
+Vamos executar a **Sessão 23 (Multi-Áudio & Dublagens Parte 2 — `Media3`: Inspeção de Trilhas Locais, Troca de Idioma ao Vivo sem Reset e Seletor no Player Expandido)**.
+
+1. Leia primeiro (e APENAS estes arquivos — não carregue arquivos de `data/remote/youtube`, `Room` ou `presentation/download` para manter o contexto mínimo):
+   - `AGENTS.md`
+   - `docs/04-agentic-task-plan.md` (Status/Handoff Notes no topo e ficha completa da **Sessão 23**)
+   - `docs/01-product-and-ux.md` (`RN-E05` e wireframe da Seção `3.4` — UX de alternância offline de faixa de áudio em tempo real)
+   - `docs/02-architecture-and-oop.md` (Seção 4 — `PlaybackAudioTrack` e Seção 6 item 9)
+   - `docs/03-technical-adrs.md` (`ADR-08` — **Parte B** completa: mapeamento de múltiplos `Tracks.Group` `C.TRACK_TYPE_AUDIO` em `.mp4`/`.mkv`, limpeza de `"SoundHandler"`, `TrackSelectionOverride` sem reset de posição e limpeza de overrides na transição de fila)
+   - `GatewayModels.kt` (bloco de `PlaybackState`), `AudioLanguageFormatter.kt` (criado na Sessão 22), `PlaybackController.kt`, `PlaybackPlayerAdapter.kt`, `PlaybackControllerImpl.kt`, `PlayerUiState.kt`, `PlayerViewModel.kt`, `ExpandedPlayerScreen.kt` (linhas 90–395 e 540–804) e `PlaybackControllerImplTest.kt`
+
+2. Implemente seguindo estritamente o `ADR-08` Parte B e os guardrails da Sessão 23 (`domain/` 100% Kotlin puro, zero imports `android.*`/`androidx.media3.*` no `domain`):
+   - **Adaptação `Media3` e `PlaybackControllerImpl`:**
+     * Adicione `PlaybackAudioTrack` e `PlaybackState.audioTracks` (`hasMultipleAudioTracks`, `activeAudioTrack`), mantendo implementações default no-op em `PlaybackController.selectAudioTrack` e `PlaybackPlayerAdapter.audioTracks` / `selectAudioTrack` para não quebrar fakes de outras suítes;
+     * Em `Media3PlaybackPlayerAdapter`, escute `onTracksChanged` e `onTrackSelectionParametersChanged`, percorra **todos** os grupos `C.TRACK_TYPE_AUDIO` suportados (`id = "g${audioGroupOrdinal}_t${trackIndex}"` — pois em `.mp4`/`.mkv` cada stream de áudio é um `Tracks.Group` separado de `length = 1`!), formate rótulos amigáveis em PT-BR via `AudioLanguageFormatter.formatPlaybackTracks` (filtrando `"SoundHandler"` e desambiguando idiomas repetidos), aplique `TrackSelectionOverride` (`setOverrideForType` + `setTrackTypeDisabled(C.TRACK_TYPE_AUDIO, false)`) na Main Thread preservando `currentPosition`, e limpe overrides de áudio em `setQueue` e `onMediaItemTransition` (quando `reason != MEDIA_ITEM_TRANSITION_REASON_REPEAT`);
+     * Sincronize `audioTracks` em `PlaybackControllerImpl` e limpe-as em `stopAndClear()`.
+   - **UI Condicional no `ExpandedPlayerScreen` & Testes Automatizados:**
+     * Exiba o botão compacto de idioma (`Icons.Rounded.Translate` + `activeAudioTrack.shortBadge`) na barra de controles secundários de `PlayerControlsPane` **somente quando `playback.hasMultipleAudioTracks == true`** (`audioTracks.size > 1`), abrindo `AudioTrackSelectorSheet` (`ModalBottomSheet` com rótulo em PT-BR, `codec • kbps • canais` e snackbar `"Áudio alterado para ..."` ao trocar de faixa) tanto no layout single-pane quanto two-pane (Tablet 11");
+     * Expanda `PlaybackControllerImplTest` (comprovando troca ao vivo sem resetar `positionMs`, transição limpa para mídia de 1 faixa e `stopAndClear`) e `PlayerViewModelTest`.
+
+3. Valide com `.\gradlew.bat testDebugUnitTest lintDebug assembleDebug` (com `BypassSandbox: true`) até passar sem erros. Ao concluir, marque `[x]` na Sessão 23 em `docs/04-agentic-task-plan.md` e atualize `Handoff Notes Recentes`.
+```
+
+---
+
 ## Prompts Utilitários Extras
 
 ### A) Prompt de Retomada (Caso uma sessão seja interrompida no meio)

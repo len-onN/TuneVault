@@ -354,6 +354,38 @@ data class AudioQualityAuditReport(
     val unreadableOrSkippedCount: Int,
     val durationMs: Long
 )
+
+/** Seleção curada de faixas de áudio/dublagens e alternância offline em tempo real (RN-A02.5, RN-E05 / ADR-08). */
+enum class AudioTrackRole {
+    ORIGINAL,
+    DUBBED,
+    AUTO_DUBBED,
+    DESCRIPTIVE
+}
+
+data class AudioTrackOption(
+    val selectionKey: String,          // Token canônico auto-descritivo: "orig:en-US", "orig", "dub:pt-BR", "autodub:es", "desc:en-US"
+    val languageCode: String? = null,  // Código BCP-47 normalizado quando informado pelo YouTube
+    val displayLabel: String,          // Ex.: "Inglês (EUA) • Original", "Português (Brasil)", "Espanhol • Auto-dublado (IA)"
+    val shortChipLabel: String,        // Ex.: "Inglês (Original)", "Português (BR)", "Espanhol (IA)", "Inglês (Descritivo)"
+    val role: AudioTrackRole = AudioTrackRole.DUBBED,
+    val bestBitrateKbps: Int? = null
+) {
+    val isOriginal: Boolean
+        get() = role == AudioTrackRole.ORIGINAL
+}
+
+data class PlaybackAudioTrack(
+    val id: String,                    // Identificador determinístico sem acoplamento Media3: "g0_t0", "g1_t0"
+    val label: String,                 // Ex.: "Português (Brasil)", "Inglês (Padrão)"
+    val shortBadge: String,            // Ex.: "PT-BR", "EN", "FAIXA 2"
+    val languageCode: String? = null,
+    val codec: String? = null,         // Ex.: "AAC", "OPUS"
+    val channelCount: Int? = null,
+    val bitrateKbps: Int? = null,
+    val isSelected: Boolean = false,
+    val isDefault: Boolean = false
+)
 ```
 
 ---
@@ -435,6 +467,7 @@ erDiagram
         string rawTempFilePath
         string errorMessage
         string requestedQuality
+        string requestedAudioTracks "Nullable — tokens canônicos CSV ex: 'orig:en-US,dub:pt-BR' (Room v5)"
         string batchId "Nullable — agrupa faixas de uma mesma playlist"
         string batchTitle "Nullable — título do álbum/playlist"
         string sourcePlaylistUrl "Nullable — URL original da playlist"
@@ -498,6 +531,8 @@ erDiagram
   * `Index(value = ["taskId"])` e `Index(value = ["batchId"])` → Lookup imediato do diagnóstico completo ao tocar em uma tarefa ou lote com falha na `DownloadScreen`.
 * Evolução `media_items` (*Room v4 — `MIGRATION_3_4` não-destrutiva*):
   * Colunas `audioCodec TEXT` e `audioBitrateKbps INTEGER` (`nullable`) para telemetria de fidelidade e filtro instantâneo de faixas degradadas (`WHERE isMissing = 0 AND audioBitrateKbps IS NULL` para backfill paginado sem impactar o fast-path `O(1)` do scanner SAF).
+* Evolução `download_tasks` (*Room v5 — `MIGRATION_4_5` não-destrutiva*):
+  * Coluna `requestedAudioTracks TEXT` (`nullable`) preservando a lista ordenada de tokens canônicos (`orig:en-US,dub:pt-BR`) selecionados pelo usuário para execução resiliente via `WorkManager` e restauração fiel na reconfiguração de downloads cancelados (`RN-A04`).
 
 ---
 
@@ -512,3 +547,4 @@ Cada sessão agêntica deve validar seu código com testes rápidos na JVM (`./g
 6. **`ProgressiveInspectionAndClientCacheTest`:** Invariante de fusão monotônica (`quickPreview` nunca sobrescreve `VideoInfo` completo já resolvido), cancelamento imediato de processos Python órfãos ao enfileirar/fechar o sheet, TTL do cache de metadados e promoção/invalidação do *sticky* `player_client` entre faixas consecutivas de uma playlist.
 7. **`AudioFidelitySelectorsAndLosslessSlicerTest`:** Matriz de seletores `yt-dlp` (`AUTO`, `OPUS`, `M4A`, `MP3`, `VIDEO`) rejeitando `itag 139`/`233` (`48 kbps`) e `-drc` sem bloquear HLS `itag 234` (`abr == null`), garantia de `--audio-quality 0` universal, `ImageFormatSniffer` por *magic bytes* (`JPEG`/`PNG`/`WebP`), escada `FFmpeg` *Lossless-First* em 4 estágios (tentando `-c:a copy` sem capa antes de permitir `forceReencode`), tags Vorbis `-metadata:s:a:0` em `.opus`/`.ogg` e não-promoção de cliente degradado (`< 96 kbps`) no `WorkingPlayerClientCache`.
 8. **`AudioQualityClassifierAndAuditTest`:** Classificação psicoacústica pura (`OPUS ≥ 128k` -> `HIGH`, `HE-AAC` ou `< 96k` -> `LOW`), migração `MIGRATION_3_4`, preservação estrita de `metadataCallCount == 0` no fast-path de `LibraryAutoHealScanner`, auditoria paginada/cancelável em `AuditLibraryAudioQualityUseCase` e filtro condicional `⚠️ Baixa qualidade` na Biblioteca.
+9. **`MultiAudioExtractionAndLiveTrackSwitchTest`:** Dicionário puro determinístico `AudioLanguageFormatter` (BCP-47 + ISO-639-2/B/T sem depender de `Locale.getDefault()` + filtragem de `"SoundHandler"`), deduplicação de variantes `Original` / `Dubbed` / `Auto-Dubbed (IA)` / `Descriptive` e `language == null` em `YtDlpJsonParser`, seletores `YtDlpRequestBuilder` single-dub e multi-stream (`--audio-multistreams --merge-output-format mp4/mkv`) sem cauda `/bestaudio` sem filtro em dublagens (garantindo auto-recovery de `WorkingPlayerClientCache`), proteção contra soma de `dto.abr` em `requested_formats` multi-áudio, `MIGRATION_4_5` e alternância em tempo real de trilhas de áudio em `PlaybackControllerImpl` / `PlayerViewModel`.

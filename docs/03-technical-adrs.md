@@ -408,3 +408,146 @@ Auditorias no pipeline de **Playlists**, **Álbum Completo** e **Fatias** revela
      * Quando `tier == AudioQualityTier.LOW`: exibir `TuneVaultBadgePill` de alerta (`⚠️ 48 kbps` / `⚠️ HE-AAC`) e exibir na barra de filtros da Biblioteca o chip condicional **`⚠️ Baixa qualidade (N)`** (oculto quando `N == 0`), permitindo filtrar em 1 toque playlists, álbuns ou fatias antigos que sofreram fallback degradado.
    * **`ExpandedPlayerScreen` & `SlicingStudioScreen`:** Exibir badge técnico completo (`OPUS • 156 kbps` ou alerta `⚠️ Qualidade baixa • 48 kbps`) abaixo do artista/álbum no Player Expandido e no cabeçalho do arquivo-fonte aberto no Estúdio.
    * **`DownloadConfigSheetContent` & `SettingsScreen`:** Exibir `format.shortHint` abaixo do seletor de `AudioFormat` e adicionar em `SettingsScreen` o card compacto **"Qualidade e Auditoria de Áudio"** (mostrando quantos itens ainda não foram auditados, botão **"Auditar Acervo Existente"** com progresso e resumo `Alta/Padrão` vs `Baixa < 96 kbps`).
+
+---
+
+## ADR-08: Suporte Curado a Múltiplas Faixas de Áudio e Dublagens do YouTube — Extração Seletiva (`yt-dlp`), Muxing Multi-Stream (`FFmpeg`), Persistência `Room v5` e Alternância Offline em Tempo Real (`Media3`)
+
+### Contexto e Armadilhas Técnicas Diagnosticadas
+Vídeos modernos do YouTube podem expor múltiplas trilhas de áudio independentes no manifesto DASH/HLS (áudio original do criador, dublagens humanas oficiais, dublagens automáticas por IA e áudio descritivo). Nossos 3 motores nativos (`yt-dlp`, `FFmpeg` e `Media3 ExoPlayer`) já suportam todo o ciclo sem qualquer alteração em bibliotecas de terceiros, mas uma implementação ingênua cairia em **6 armadilhas críticas**:
+1. **Proibição Absoluta de `mergeall` Cego:** Canais populares (ex.: MrBeast, Kurzgesagt, TED) disponibilizam `12` a `20` idiomas simultâneos. Usar `mergeall[vcodec=none]` baixaria dezenas de streams indesejados (`+150 MB` e rajadas de requisições que disparam `HTTP 429`). O sistema **deve** baixar estritamente as `1..K` faixas curadas pelo usuário (iniciando apenas com a faixa `Original` marcada por padrão).
+2. **Colisão entre `Original`, `Dubbed`, `Auto-Dubbed`, `Descriptive` e `language == null` no JSON do `yt-dlp`:** Para cada idioma, `formats[]` lista de `3` a `6` streams (`139-1`, `140-1`, `249-1`, `250-1`, `251-1`, `234-1`). Além disso, streams HLS (`web_safari`) podem omitir `"original"` em `format_note` enquanto streams DASH do mesmo idioma trazem `language_preference = 10` (`"English original"`), e alguns vídeos deixam a trilha original com `language = null` / `"und"` marcando apenas as dublagens (`"pt-BR"`, `"es"`). Agrupar apenas por `language` não-nulo esconderia a faixa original ou duplicaria chips.
+3. **Deriva de Subtag Regional entre `player_client`s (`pt-BR` vs `pt`) e Armadilha do Fallback `/bestaudio` Sem Idioma:** A inspeção pode observar `language = "pt-BR"` no cliente default, mas o download em fallback (`web_safari` / `mweb`) pode expor `language = "pt"`. O seletor precisa tentar `[language=pt-BR]` seguido de `[language^=pt]`. Em contrapartida, para uma dublagem explícita não-original (`dub:pt-BR`), é **proibido** adicionar um `/bestaudio` genérico (sem filtro de idioma) no fim do seletor: se um cliente *sticky* em `WorkingPlayerClientCache` (ex.: `web_embedded`) não expuser faixas dubladas, o `yt-dlp` **precisa** falhar com `"Requested format is not available"` (já listado em `RECOVERABLE_MARKERS` do `YtDlpExtractorAdapter`) para que o adaptador invalide automaticamente o cliente *sticky* e avance na escada de recovery até um cliente que sirva o idioma pedido, em vez de baixar silenciosamente o áudio em inglês!
+4. **Inflação de `dto.abr` em Merges `--audio-multistreams`:** Quando `requested_formats` mescla `1 vídeo + K áudios` (ex.: `137+140-0+140-1`), o `yt-dlp` pode preencher o `abr` de topo no `.info.json` com a **soma** dos bitrates das `K` trilhas (`128 + 128 = 256 kbps`). Se `YtDlpJsonParser` ler `dto.abr` antes de `requestedAudioFormat.abr` em merges multi-áudio, a telemetria da Sessão 21 registrará um bitrate falso inflado.
+5. **Flakiness de `Locale.getDefault()` em Testes JVM e Rótulos `"SoundHandler"` no MP4:** `java.util.Locale.getDisplayLanguage` varia conforme o SO/CI (`"Portuguese"` vs `"português"`), quebrando testes unitários. Além disso, o `Mp4Extractor` do Media3 lê códigos ISO-639-2/T ou B de 3 letras do box `mdhd` (`"por"`, `"eng"`, `"spa"`, `"ger"`/`"deu"`) e frequentemente recebe `Format.label = "SoundHandler"` ou `"ISO Media file produced by Google Inc."` do box `hdlr`.
+6. **Três Pontos de Montagem de `DownloadConfigSheetContent`:** O componente stateless de configuração é instanciado em **3 locais** (`DownloadScreen` painel esquerdo *two-pane*, `DownloadScreen` *ModalBottomSheet* *single-pane* e `ShareReceiverActivity` sobre o Firefox). Esquecer de conectar os callbacks de idioma em qualquer um dos 3 causaria cliques silenciosos sem erro de compilação.
+
+### Decisão Obrigatória
+
+#### Parte A — Modelo Puro, Gramática de Tokens Canônicos, Extração/Seletores `yt-dlp`, `Room v5` e Curadoria na UI de Download (`Sessão 22`)
+
+1. **Formatador/Codec Determinístico 100% Kotlin Puro (`domain/util/AudioLanguageFormatter.kt`):**
+   * **Zero dependência de `android.*` e zero dependência de `Locale.getDefault()` para nomes em português:** Manter tabela imutável cobrindo códigos BCP-47 de 2 letras + variantes regionais e códigos ISO-639-2/T & B de 3 letras gravados pelo FFmpeg em containers `.mp4`/`.mkv`:
+     * Exemplos obrigatórios: `pt-BR` → `"Português (Brasil)"` (curto `"Português (BR)"`, badge `"PT-BR"`), `pt-PT` → `"Português (Portugal)"` (`"Português (PT)"`, `"PT-PT"`), `pt`/`por` → `"Português"` (`"PT"`), `en-US` → `"Inglês (EUA)"` (`"EN-US"`), `en-GB` → `"Inglês (Reino Unido)"` (`"EN-GB"`), `en`/`eng` → `"Inglês"` (`"EN"`), `es-419` → `"Espanhol (América Latina)"` (`"ES-LA"`), `es-ES` → `"Espanhol (Espanha)"` (`"ES-ES"`), `es`/`spa` → `"Espanhol"` (`"ES"`), `ja`/`jpn` → `"Japonês"` (`"JA"`), `fr`/`fra`/`fre` → `"Francês"` (`"FR"`), `de`/`deu`/`ger` → `"Alemão"` (`"DE"`), `it`/`ita` → `"Italiano"` (`"IT"`), `ko`/`kor` → `"Coreano"` (`"KO"`), `zh-Hans`/`zh-CN` → `"Chinês (Simplificado)"` (`"ZH-CN"`), `zh-Hant`/`zh-TW` → `"Chinês (Tradicional)"` (`"ZH-TW"`), `zh`/`zho`/`chi` → `"Chinês"` (`"ZH"`), `ru`/`rus` → `"Russo"` (`"RU"`), `ar`/`ara` → `"Árabe"` (`"AR"`), `hi`/`hin` → `"Hindi"` (`"HI"`), `id`/`ind` → `"Indonésio"`, `tr`/`tur` → `"Turco"`, `pl`/`pol` → `"Polonês"`, `nl`/`nld`/`dut` → `"Holandês"`, `vi`/`vie` → `"Vietnamita"`, `th`/`tha` → `"Tailandês"`, `uk`/`ukr` → `"Ucraniano"`, `sv`/`swe` → `"Sueco"`. Para códigos raros fora do mapa, exibir o código normalizado em maiúsculas (`"FI"`, `"CS"`).
+   * **Normalização de Código de Idioma (`normalizeLanguageCode(raw: String?): String?`):**
+     * `trim()`, substituir `_` por `-`; retornar `null` se vazio ou igual (case-insensitive) a `"und"`, `"none"`, `"unknown"`, `"null"`, `"mul"`, `"zxx"`.
+     * Padronizar subtags: idioma base em minúsculas (`2` ou `3` letras), script em TitleCase (`Hans`, `Hant`, `Latn`) e região em maiúsculas (`BR`, `US`, `GB`, `PT`) ou `3` dígitos (`419`), ex.: `"PT_br"` → `"pt-BR"`, `"EN-us"` → `"en-US"`.
+   * **Gramática Auto-Descritiva de `selectionKey` (Serialização CSV Segura em `DownloadTask`):**
+     * Formato canônico: `<roleToken>` (quando `languageCode == null`) ou `<roleToken>:<languageCode>`:
+       * `AudioTrackRole.ORIGINAL` → `"orig:<lang>"` ou `"orig"`
+       * `AudioTrackRole.DUBBED` → `"dub:<lang>"`
+       * `AudioTrackRole.AUTO_DUBBED` → `"autodub:<lang>"`
+       * `AudioTrackRole.DESCRIPTIVE` → `"desc:<lang>"` ou `"desc"`
+     * Prover `encodeTrackKeysCsv(keys: List<String>): String?` (`distinct()`, retornando `null` se vazia) e `decodeTrackKeysCsv(raw: String?): List<String>` (ignorando tokens em branco), além de `parseSelectionKey(key: String): ParsedAudioTrackToken(selectionKey, role, languageCode, baseLanguage)` onde `baseLanguage = languageCode?.substringBefore('-')?.lowercase()`.
+
+2. **Algoritmo de Extração e Deduplicação de Faixas de Áudio (`YtDlpDtos.kt`):**
+   * Estender `YtDlpFormatDto` com `val ext: String? = null`, `val language: String? = null`, `@SerialName("language_preference") val languagePreference: Int? = null` e `@SerialName("format_note") val formatNote: String? = null`.
+   * **Seleção de Streams Candidatos:**
+     1. Filtrar `formats` onde `!acodec.isNullOrBlank() && !acodec.equals("none", ignoreCase = true)`.
+     2. Priorizar streams *audio-only* (`vcodec.isNullOrBlank() || vcodec.equals("none", ignoreCase = true)`); somente se essa lista for vazia (manifesto exclusivamente muxado), considerar os demais streams com áudio.
+   * **Classificação de Papel (`AudioTrackRole`) por Stream:**
+     * `note = formatNote?.lowercase().orEmpty()`, `fid = formatId?.lowercase().orEmpty()`:
+       1. `note.contains("descriptive") || fid.contains("desc")` → `DESCRIPTIVE`
+       2. `note.contains("auto-dubbed") || note.contains("auto dubbed")` → `AUTO_DUBBED`
+       3. `(languagePreference != null && languagePreference >= 10) || note.contains("original") || note.contains("default")` → `ORIGINAL`
+       4. Caso contrário → `DUBBED`
+   * **Regras de Fusão, Descarte de Duplicatas Sem Idioma e Gate de Ruído Zero:**
+     1. Agrupar streams pelo par `(normalizedLang, bucket)` onde `DESCRIPTIVE` forma bucket próprio, `AUTO_DUBBED` forma bucket próprio (exceto se já existir stream humano `ORIGINAL`/`DUBBED` com o mesmo `normalizedLang` e `note` ambíguo — se ambos existirem com notas explícitas distintas, mantê-los distintos), e **`ORIGINAL` + `DUBBED` de mesmo `normalizedLang` fundem-se sempre promovendo o grupo para `ORIGINAL`** (evitando duplicar chips quando o stream DASH traz `"original"` e o stream HLS `234` do mesmo idioma vem sem `format_note`).
+     2. Se existir pelo menos um grupo explícito (`normalizedLang != null`) classificado como `ORIGINAL`, **descartar** grupos órfãos com `normalizedLang == null` e papel `ORIGINAL`/`DUBBED` (evita chip `"Áudio original"` duplicado ao lado de `"Inglês (Original)"`). Só manter `selectionKey = "orig"` (`normalizedLang == null`) quando nenhum stream com idioma explícito tiver sido marcado como `ORIGINAL` e houver pelo menos 1 outro idioma explícito no vídeo.
+     3. Se após o agrupamento nenhum grupo ficou com `ORIGINAL`, mas todos são `DUBBED`/`AUTO_DUBBED` e um deles tiver o maior `languagePreference` estritamente superior aos demais (ex.: `5` vs `-1`), promovê-lo a `ORIGINAL`.
+     4. **Gate de Ruído Zero:** Se a quantidade final de opções deduplicadas for **`<= 1`**, retornar `availableAudioTracks = emptyList()` em `VideoInfo` (`hasMultipleAudioTracks == false`). Assim, vídeos comuns com 1 único idioma têm impacto zero em memória e UI.
+     5. **Ordenação Ergônomica (`size >= 2`):**
+        * 1º: `role == ORIGINAL`;
+        * 2º: faixas com `baseLanguage == "pt"` (`DUBBED` antes de `AUTO_DUBBED`) — coloca Português sempre ao alcance imediato do polegar logo após o Original;
+        * 3º: demais `DUBBED` em ordem alfabética de `displayLabel`;
+        * 4º: demais `AUTO_DUBBED` em ordem alfabética (com sufixo claro `"• Auto-dublado (IA)"` em `displayLabel` e `"(IA)"` em `shortChipLabel`);
+        * 5º: `DESCRIPTIVE` por último (com sufixo `"• Descritivo"` / `"(Descritivo)"`).
+   * **Correção Anti-Soma de Bitrate em Merges Multi-Áudio (`YtDlpJsonParser.parseVideoInfo`):**
+     * Contar quantos itens em `dto.requestedFormats` possuem áudio real (`!acodec.isNullOrBlank() && !acodec.equals("none", ignoreCase = true)`). Se `requestedAudioFormats.size > 1`, resolver `selectedAudioBitrateKbps` priorizando `requestedAudioFormats.first().abr` (ou `maxOfOrNull { it.abr ?: 0.0 }`) **antes** de `dto.abr`, impedindo que a soma `128k + 128k = 256k` do `yt-dlp` contamine `AudioStreamProbe`!
+
+3. **Matriz de Seletores `YtDlpRequestBuilder` para Camada A (1 Faixa) e Camada B (Vídeo Multi-Áudio):**
+   * Adicionar `val selectedAudioTrackKeys: List<String> = emptyList()` em `DownloadRequest`.
+   * **Regra Inegociável de Retrocompatibilidade (`selectedAudioTrackKeys.isEmpty()`):**
+     * Quando `selectedAudioTrackKeys` for vazia, `buildDownloadRequest` **deve emitir exatamente os mesmos seletores e flags do `ADR-07`** (`AUDIO_BEST_NATIVE_SELECTOR`, `AUDIO_M4A_SELECTOR` e `configureVideoOptions` com `--merge-output-format mp4`, sem `--audio-multistreams`), preservando 100% dos testes existentes.
+   * **Predicado de Papel e Idioma por Token (`ParsedAudioTrackToken`):**
+     * Filtro de papel:
+       * Para `DESCRIPTIVE`: `ROLE_FILTER = "[format_note*=descriptive]"`
+       * Para `AUTO_DUBBED`: `ROLE_FILTER = "[format_note*=auto]"` (com fallback sem `ROLE_FILTER` no mesmo idioma caso um `player_client` alternativo omita `format_note`)
+       * Para `ORIGINAL` e `DUBBED`: `ROLE_FILTER = "[format_note!*=descriptive]"` (impede capturar áudio para deficientes visuais quando há trilha normal no mesmo idioma, com fallback final no idioma exato caso `format_note` seja nulo — nota: no `yt-dlp`, `[format_note!*=descriptive]` já avalia `True` quando `format_note` é `None`!).
+     * Escada de idioma para um token com `languageCode != null` (ex.: `lang = "pt-BR"`, `base = "pt"`):
+       1. Idioma exato `[language=$lang]$ROLE_FILTER` combinado com as camadas anti-48k/anti-DRC do `ADR-07`;
+       2. Se `base != lang.lowercase()`, prefixo regional `[language^=$base]$ROLE_FILTER` combinado com `NO_LOW_OR_DRC` (absorve diferenças `pt-BR` ↔ `pt` entre clientes DASH e HLS);
+       3. Última tentativa no idioma (`bestaudio[language=$lang]/bestaudio[language^=$base]`).
+       * **PROIBIDO adicionar `/bestaudio` sem filtro de idioma** ao final de tokens `DUBBED`, `AUTO_DUBBED` ou `DESCRIPTIVE`: se o cliente atual não expuser o idioma pedido, o `yt-dlp` deve retornar `"Requested format is not available"` para acionar a troca automática de `player_client` em `YtDlpExtractorAdapter`!
+       * Somente para `role == ORIGINAL` (`orig:<lang>` ou `orig`), adicionar após as cláusulas de idioma os fallbacks `bestaudio[language_preference>=10]$NO_LOW_OR_DRC/bestaudio[format_note*=original]$NO_LOW_OR_DRC` + fallback limpo `NO_LOW_OR_DRC`.
+   * **Camada A — 1 Idioma Selecionado (`selectedAudioTrackKeys.size == 1`, ou `mode != VIDEO` usando `selectedAudioTrackKeys.first()`):**
+     * Em `SINGLE_AUDIO` e `ALBUM_TO_SLICE`: aplica o seletor multi-tier (`AUTO`/`OPUS`/`MP3` vs `M4A`) restrito ao token escolhido, mantendo `-x`, `--audio-format`, `--audio-quality 0` e `--download-sections` intactos.
+     * Em `VIDEO` (`size == 1`): combina `bestvideo[height<=$height][ext=mp4]` (e fallback `bestvideo[height<=$height]`) com o seletor de áudio do token escolhido (preferindo `[ext=m4a]` nos tiers superiores), mantendo `--merge-output-format mp4` e **sem** `--audio-multistreams`.
+   * **Camada B — Vídeo Multi-Áudio (`mode == DownloadMode.VIDEO && distinctTrackKeys.size >= 2`):**
+     * Construir grupo de vídeo: `videoGroup = "(bestvideo[height<=$height][ext=mp4]/bestvideo[height<=$height])"`.
+     * Para cada token `token_i` em `distinctTrackKeys`, construir seu sub-grupo isolado entre parênteses `audioGroup_i = "(...)"` priorizando streams `[ext=m4a][abr>=96][format_id!*=-drc]` -> `[ext=m4a]$NO_LOW_OR_DRC` -> `$NO_LOW_OR_DRC` dentro daquele idioma/papel.
+     * Emitir `-f "$videoGroup+${audioGroups.joinToString("+")}"`, adicionar **`--audio-multistreams`** e usar **`--merge-output-format mp4/mkv`** (gera `.mp4` sempre que os codecs forem compatíveis — caso padrão com `m4a` — e faz fallback transparente para `.mkv` caso algum idioma só exista em codec incompatível com o muxer MP4 estrito, evitando falha de pós-processamento).
+
+4. **Persistência Não-Destrutiva `Room v4 -> v5` (`MIGRATION_4_5`) e Fluxo de Reconfiguração:**
+   * *Atenção ao estado real do banco:* `TuneVaultDatabase` já se encontra na **`version = 4`** (`MIGRATION_3_4` / `4.json`). Evoluir para **`version = 5`** (`5.json`) registrando `MIGRATION_4_5` em `TuneVaultDatabase` e `DatabaseModule.provideTuneVaultDatabase`:
+     ```sql
+     ALTER TABLE `download_tasks` ADD COLUMN `requestedAudioTracks` TEXT;
+     ```
+   * Adicionar `val requestedAudioTracks: List<String> = emptyList()` em `DownloadTask`, `val requestedAudioTracks: String? = null` em `DownloadTaskEntity`, mapeando via `AudioLanguageFormatter.encodeTrackKeysCsv` / `decodeTrackKeysCsv` em `DbMappers.kt`.
+   * Propagar `selectedAudioTrackKeys: List<String> = emptyList()` em `EnqueueDownloadParams` -> `EnqueueDownloadUseCase` -> `DownloadTask.requestedAudioTracks` -> `RunDownloadTaskUseCase` -> `DownloadRequest.selectedAudioTrackKeys` (sanitizando: se `mode != DownloadMode.VIDEO`, manter no máximo `requestedAudioTracks.take(1)`).
+   * **Invariantes de Estado no `DownloadConfigController` e nos 3 Call Sites de UI:**
+     1. Adicionar `val selectedAudioTrackKeys: List<String> = emptyList()` e `val showAllAudioTracks: Boolean = false` em `DownloadConfigState`.
+     2. Na conclusão do Estágio 2 (`inspectYoutubeUrlUseCase` em `runInspection`):
+        * Se `!fullInfo.hasMultipleAudioTracks`: definir `selectedAudioTrackKeys = emptyList()`.
+        * Se `fullInfo.hasMultipleAudioTracks`:
+          * Caso `current.selectedAudioTrackKeys` já possua chaves (ex.: restauradas por `prepareForReconfiguration`), reconciliá-las contra `fullInfo.availableAudioTracks` (casando por `selectionKey` exato; se não achar, por `baseLanguage` + `role`; se ainda vazio, fallback para a faixa `ORIGINAL` ou primeira da lista), aplicando `.take(1)` se `selectedMode != VIDEO`.
+          * Caso `current.selectedAudioTrackKeys` esteja vazia: pré-selecionar automaticamente `listOf(defaultTrack.selectionKey)` onde `defaultTrack = fullInfo.availableAudioTracks.firstOrNull { it.isOriginal } ?: fullInfo.availableAudioTracks.first()`.
+     3. `toggleAudioTrack(selectionKey: String)`:
+        * Em `SINGLE_AUDIO` / `ALBUM_TO_SLICE`: seleção única (`selectedAudioTrackKeys = listOf(selectionKey)`).
+        * Em `VIDEO`: se `selectionKey` não estiver selecionada, adicioná-la ao final (`current + selectionKey`); se já estiver selecionada, removê-la **somente se `current.size > 1`** (garantindo mínimo de `1` faixa sempre marcada!).
+     4. `resetExtraAudioTracks()`: mantém apenas `selectedAudioTrackKeys.take(1)`.
+     5. Ao trocar `selectMode(newMode)`: se `newMode != DownloadMode.VIDEO && current.selectedAudioTrackKeys.size > 1`, reduzir para `current.selectedAudioTrackKeys.take(1)`. Ao trocar para `TargetInspectionScope.PLAYLIST`, ignorar `selectedAudioTrackKeys` no lote (`emptyList()`).
+     6. **Obrigatoriedade dos 3 Call Sites:** Conectar `onAudioTrackToggled` e `onResetExtraAudioTracks` em `DownloadConfigSheetContent` nas **3 montagens**: `DownloadScreen` (*two-pane*), `DownloadScreen` (*ModalBottomSheet*) e `ShareReceiverActivity`.
+
+---
+
+#### Parte B — Inspeção de Trilhas no `Media3`, Troca em Tempo Real (`TrackSelectionOverride`) e UI Condicional no `ExpandedPlayerScreen` (`Sessão 23`)
+
+1. **Contratos Puros e Defaults Retrocompatíveis (`domain/` e `playback/`):**
+   * Adicionar `PlaybackAudioTrack` e `val audioTracks: List<PlaybackAudioTrack> = emptyList()` em `PlaybackState` (`GatewayModels.kt`), com propriedades computadas:
+     * `val hasMultipleAudioTracks: Boolean get() = audioTracks.size > 1`
+     * `val activeAudioTrack: PlaybackAudioTrack? get() = audioTracks.firstOrNull { it.isSelected } ?: audioTracks.firstOrNull()`
+   * Em `PlaybackController` (`domain/service/PlaybackController.kt`): adicionar `fun selectAudioTrack(trackId: String) {}` *(com corpo default vazio `{}` para não quebrar fakes existentes em suítes de UI/ViewModel)*.
+   * Em `PlaybackPlayerAdapter` (`playback/controller/PlaybackPlayerAdapter.kt`): adicionar `val audioTracks: List<PlaybackAudioTrack> get() = emptyList()` e `fun selectAudioTrack(trackId: String) {}` *(com defaults seguros)*, implementando-os concretamente em `Media3PlaybackPlayerAdapter`, `PlaybackControllerImpl` e `FakePlaybackPlayerAdapter`.
+
+2. **Extração, Limpeza de `"SoundHandler"` e Desambiguação de Rótulos (`AudioLanguageFormatter.formatPlaybackTracks`):**
+   * Criar em `AudioLanguageFormatter` (100% Kotlin puro, testável na JVM sem Media3) a função `formatPlaybackTracks(rawTracks: List<RawPlaybackAudioTrackInput>): List<PlaybackAudioTrack>`:
+     * **Filtro de Rótulos Técnicos Inúteis de Muxer (`IGNORED_CONTAINER_LABELS`):** Descartar `rawLabel` quando coincidir (case-insensitive ou prefixo técnico) com nomes genéricos de handler MP4/FFmpeg: `"soundhandler"`, `"audiohandler"`, `"videolan"`, `"iso media"`, `"core media audio"`, `"gpac"`, `"lavf"`, `"handler"`, `"audio"`, `"track"`, `"und"`.
+     * Resolver o nome base por `normalizeLanguageCode(rawLanguage)` na tabela em português (ex.: `"por"` → `"Português"`, `"pt-BR"` → `"Português (Brasil)"`, `"eng"` → `"Inglês"`). Se o idioma for nulo/indefinido, usar `cleanLabel` (se válido) ou `"Faixa ${index + 1}"`.
+     * Anexar qualificadores relevantes sem redundância: se `isDescriptive == true` (ou `cleanLabel` contiver `"descriptive"`), anexar `" (Descritivo)"`; se `cleanLabel` válido trouxer informação extra não contida no idioma (ex.: `"Original"`, `"Commentary"`, `"Dublado"`), preservá-la.
+     * **Desambiguação Determinística:** Se duas ou mais trilhas do mesmo arquivo resultarem exatamente no mesmo `label` (ex.: duas trilhas `"Inglês"` sem `label` distinto no `.mp4`), qualificar a trilha `isDefault == true` (ou primeira) como `"$label (Padrão)"` e as demais como `"$label (Faixa ${index + 1})"`, garantindo que o usuário nunca veja duas opções idênticas no seletor!
+     * Gerar `shortBadge` curto (`<= 8` chars) para o botão da barra do player (ex.: `"PT-BR"`, `"PT"`, `"EN"`, `"JA"`, ou `"ÁUDIO ${index + 1}"` quando sem código ISO).
+
+3. **Integração `Media3PlaybackPlayerAdapter` (`Tracks` + `TrackSelectionOverride` Sem Reset de Posição):**
+   * No `playerListener` de `Media3PlaybackPlayerAdapter`:
+     * Sobrescrever `onTracksChanged(tracks: Tracks)` e `onTrackSelectionParametersChanged(parameters: TrackSelectionParameters)` acionando `activeListener?.onSnapshotChanged()`.
+     * Em `onMediaItemTransition(mediaItem, reason)`: quando `reason != Player.MEDIA_ITEM_TRANSITION_REASON_REPEAT`, limpar eventuais overrides de áudio do item anterior (`clearAudioTrackOverridesOnMain()`) para nunca acumular `TrackGroup`s obsoletos na sessão. Fazer o mesmo no início de `setQueue(...)`.
+   * Leitura de `override val audioTracks: List<PlaybackAudioTrack>`:
+     * Percorrer `controller.currentTracks.groups.filter { it.type == C.TRACK_TYPE_AUDIO }` com índice `groupOrdinal` (`0..G-1`).
+     * Para cada `trackIndex` (`0 until group.length`), incluir apenas trilhas suportadas pelo decoder do aparelho (`group.isTrackSupported(trackIndex)`), atribuindo `id = "g${groupOrdinal}_t${trackIndex}"` e `isSelected = group.isTrackSelected(trackIndex)`. *(Nota crítica sobre Media3: em arquivos locais `.mp4` e `.mkv`, cada stream de áudio separado é exposto pelo `Mp4Extractor`/`MatroskaExtractor` como um `Tracks.Group` distinto de `length = 1`; por isso o ID composto `"g{groupOrdinal}_t{trackIndex}"` é indispensável!)*
+   * Troca em tempo real `override fun selectAudioTrack(trackId: String)`:
+     * Validar formato `"g{G}_t{T}"`, localizar o `G`-ésimo grupo `C.TRACK_TYPE_AUDIO` em `controller.currentTracks.groups`, confirmar `T in 0 until group.length && group.isTrackSupported(T)` e aplicar na Main Thread:
+       ```kotlin
+       controller.trackSelectionParameters = controller.trackSelectionParameters
+           .buildUpon()
+           .setTrackTypeDisabled(C.TRACK_TYPE_AUDIO, false)
+           .setOverrideForType(TrackSelectionOverride(group.mediaTrackGroup, listOf(targetTrackIndex)))
+           .build()
+       ```
+     * O ExoPlayer alterna o buffer de áudio **no ponto exato de reprodução**, mantendo o vídeo sincronizado e `currentPosition` intacto.
+
+4. **UX Limpa e Adaptativa no `ExpandedPlayerScreen` (`Phone < 600dp` & `Tablet ≥ 840dp`):**
+   * Adicionar `val showAudioTrackSheet: Boolean = false` em `PlayerUiState`, `onToggleAudioTrackSheet(Boolean)` e `onSelectAudioTrack(PlaybackAudioTrack)` em `PlayerViewModel` (emitindo feedback `snackbarMessage = "Áudio alterado para ${track.label}."` ao trocar para uma faixa diferente da atual).
+   * Na linha de controles secundários de `PlayerControlsPane` (`ExpandedPlayerScreen.kt`):
+     * Renderizar o botão de idioma **somente quando `playback.hasMultipleAudioTracks == true`** (`playback.audioTracks.size > 1`), exibindo ícone `Icons.Rounded.Translate` (ou `Icons.Outlined.Language`) + `playback.activeAudioTrack?.shortBadge ?: "Áudio"`.
+     * Quando aberto (`uiState.showAudioTrackSheet && playback.hasMultipleAudioTracks`), exibir `AudioTrackSelectorSheet` (`ModalBottomSheet` seguindo o mesmo padrão visual de `PlaybackSpeedSheet` e `SleepTimerSheet`), listando cada `PlaybackAudioTrack` com `RadioButton` / destaque selecionado, `track.label` e subtítulo técnico compacto (`listOfNotNull(track.codec, track.bitrateKbps?.let { "${it} kbps" }, track.channelCount?.let { if (it == 1) "Mono" else if (it == 2) "Estéreo" else "${it} canais" }).joinToString(" • ")`).
