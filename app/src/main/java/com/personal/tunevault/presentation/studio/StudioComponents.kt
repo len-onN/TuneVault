@@ -1639,7 +1639,7 @@ fun SliceExportDialog(
                             onClick = { onUpdate(null, null, null, null, false, null, true, null) },
                             label = { Text("Sem perda (Copy)") }
                         )
-                        AudioFormat.entries.forEach { fmt ->
+                        AudioFormat.explicitFormats.forEach { fmt ->
                             FilterChip(
                                 selected = state.outputFormat == fmt,
                                 onClick = { onUpdate(null, null, null, null, false, fmt, false, null) },

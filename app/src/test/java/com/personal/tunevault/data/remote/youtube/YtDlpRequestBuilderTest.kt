@@ -94,7 +94,11 @@ class YtDlpRequestBuilderTest {
         assertFalse(request.hasOption("--load-info-json"))
         assertNull(request.getOption("--extractor-args"))
         assertEquals("mp4", request.getOption("--merge-output-format"))
-        assertTrue(request.getOption("-f").orEmpty().contains("height<=1080"))
+        val videoSelector = request.getOption("-f").orEmpty()
+        assertTrue(videoSelector.contains("height<=1080"))
+        assertTrue(videoSelector.contains("bestaudio[ext=m4a][abr>=96][format_id!*=-drc]"))
+        assertTrue(videoSelector.contains("bestaudio[ext=m4a]${YtDlpRequestBuilder.NO_LOW_OR_DRC}"))
+        assertTrue(videoSelector.contains("bestaudio${YtDlpRequestBuilder.NO_LOW_OR_DRC}"))
         assertEquals(
             "/data/cache/downloads/dl_1/${YtDlpRequestBuilder.OUTPUT_TEMPLATE}",
             request.getOption("-o")
@@ -106,8 +110,9 @@ class YtDlpRequestBuilderTest {
     fun `buildDownloadRequest enables concurrent fragments and forbids load-info-json across all modes`() {
         val requests = listOf(
             DownloadRequest("p1", "https://www.youtube.com/watch?v=abc123def45", DownloadMode.VIDEO, "/tmp/d1", VideoQuality.P720),
-            DownloadRequest("p2", "https://www.youtube.com/watch?v=abc123def45", DownloadMode.SINGLE_AUDIO, "/tmp/d2", audioFormat = AudioFormat.M4A),
-            DownloadRequest("p3", "https://www.youtube.com/watch?v=abc123def45", DownloadMode.ALBUM_TO_SLICE, "/tmp/d3", audioFormat = AudioFormat.OPUS)
+            DownloadRequest("p2", "https://www.youtube.com/watch?v=abc123def45", DownloadMode.SINGLE_AUDIO, "/tmp/d2", audioFormat = AudioFormat.AUTO),
+            DownloadRequest("p3", "https://www.youtube.com/watch?v=abc123def45", DownloadMode.SINGLE_AUDIO, "/tmp/d3", audioFormat = AudioFormat.M4A),
+            DownloadRequest("p4", "https://www.youtube.com/watch?v=abc123def45", DownloadMode.ALBUM_TO_SLICE, "/tmp/d4", audioFormat = AudioFormat.OPUS)
         ).map { builder.buildDownloadRequest(it) }
 
         requests.forEach { ytReq ->
@@ -117,7 +122,23 @@ class YtDlpRequestBuilderTest {
     }
 
     @Test
-    fun `buildDownloadRequest configures audio best fallback and player client override`() {
+    fun `buildDownloadRequest applies multi-tier anti-48k anti-DRC selectors and universal audio-quality 0`() {
+        val autoRequest = builder.buildDownloadRequest(
+            DownloadRequest(
+                processId = "dl_auto",
+                url = "https://www.youtube.com/watch?v=abc123def45",
+                mode = DownloadMode.SINGLE_AUDIO,
+                outputDirectoryPath = "/tmp/dl",
+                audioFormat = AudioFormat.AUTO
+            )
+        )
+        assertEquals(YtDlpRequestBuilder.AUDIO_BEST_NATIVE_SELECTOR, autoRequest.getOption("-f"))
+        assertEquals("best", autoRequest.getOption("--audio-format"))
+        assertEquals("0", autoRequest.getOption("--audio-quality"))
+        assertTrue(autoRequest.hasOption("-x"))
+        assertTrue(autoRequest.getOption("-f").orEmpty().contains("[abr>=96]"))
+        assertTrue(autoRequest.getOption("-f").orEmpty().contains(YtDlpRequestBuilder.NO_LOW_OR_DRC))
+
         val m4aRequest = builder.buildDownloadRequest(
             request = DownloadRequest(
                 processId = "dl_m4a",
@@ -128,7 +149,9 @@ class YtDlpRequestBuilderTest {
             ),
             youtubePlayerClientsOverride = "android_vr,web_safari,web_embedded"
         )
-        assertEquals("bestaudio[ext=m4a]/bestaudio/best", m4aRequest.getOption("-f"))
+        assertEquals(YtDlpRequestBuilder.AUDIO_M4A_SELECTOR, m4aRequest.getOption("-f"))
+        assertEquals("m4a", m4aRequest.getOption("--audio-format"))
+        assertEquals("0", m4aRequest.getOption("--audio-quality"))
         assertEquals(
             "youtube:player_client=android_vr,web_safari,web_embedded",
             m4aRequest.getOption("--extractor-args")
@@ -143,7 +166,9 @@ class YtDlpRequestBuilderTest {
                 audioFormat = AudioFormat.OPUS
             )
         )
-        assertEquals("bestaudio[acodec=opus]/bestaudio/best", opusRequest.getOption("-f"))
+        assertEquals(YtDlpRequestBuilder.AUDIO_BEST_NATIVE_SELECTOR, opusRequest.getOption("-f"))
+        assertEquals("opus", opusRequest.getOption("--audio-format"))
+        assertEquals("0", opusRequest.getOption("--audio-quality"))
         assertNull(opusRequest.getOption("--extractor-args"))
 
         val mp3Request = builder.buildDownloadRequest(
@@ -155,7 +180,9 @@ class YtDlpRequestBuilderTest {
                 audioFormat = AudioFormat.MP3
             )
         )
-        assertEquals("bestaudio/best", mp3Request.getOption("-f"))
+        assertEquals(YtDlpRequestBuilder.AUDIO_BEST_NATIVE_SELECTOR, mp3Request.getOption("-f"))
+        assertEquals("mp3", mp3Request.getOption("--audio-format"))
+        assertEquals("0", mp3Request.getOption("--audio-quality"))
 
         val infoOverride = builder.buildVideoInfoRequest(
             canonicalUrl = "https://www.youtube.com/watch?v=abc123def45",
@@ -168,7 +195,7 @@ class YtDlpRequestBuilderTest {
     }
 
     @Test
-    fun `buildDownloadRequest configures SINGLE_AUDIO formats and download-sections trimming`() {
+    fun `buildDownloadRequest configures SINGLE_AUDIO formats and download-sections trimming without force-keyframes`() {
         val opusRequest = builder.buildDownloadRequest(
             DownloadRequest(
                 processId = "dl_2",
@@ -182,9 +209,11 @@ class YtDlpRequestBuilderTest {
         )
 
         assertEquals("opus", opusRequest.getOption("--audio-format"))
+        assertEquals("0", opusRequest.getOption("--audio-quality"))
         assertTrue(opusRequest.hasOption("-x"))
         assertTrue(opusRequest.hasOption("--embed-thumbnail"))
         assertEquals("*65.5-180", opusRequest.getOption("--download-sections"))
+        assertFalse(opusRequest.hasOption("--force-keyframes-at-cuts"))
 
         val mp3OpenEnd = builder.buildDownloadRequest(
             DownloadRequest(
@@ -201,6 +230,7 @@ class YtDlpRequestBuilderTest {
         assertEquals("mp3", mp3OpenEnd.getOption("--audio-format"))
         assertEquals("0", mp3OpenEnd.getOption("--audio-quality"))
         assertEquals("*12-inf", mp3OpenEnd.getOption("--download-sections"))
+        assertFalse(mp3OpenEnd.hasOption("--force-keyframes-at-cuts"))
     }
 
     @Test
@@ -288,6 +318,37 @@ class YtDlpRequestBuilderTest {
         assertEquals("@Owner", comments[0].author)
         assertEquals(42, comments[0].likeCount)
         assertTrue(comments[0].isPinned)
+    }
+
+    @Test
+    fun `YtDlpJsonParser extracts selected audio stream fields acodec abr tbr asr and format_id`() {
+        val json = SliceSegmentsSerializer.defaultJson
+        val audioOnlyJson = """
+            {
+              "id": "abc123def45",
+              "title": "High Fidelity Track",
+              "duration": 240.0,
+              "acodec": "opus",
+              "vcodec": "none",
+              "abr": 156.4,
+              "tbr": 158.0,
+              "asr": 48000,
+              "format_id": "251"
+            }
+        """.trimIndent()
+
+        val parsed = YtDlpJsonParser.parseVideoInfo(
+            rawJson = audioOnlyJson,
+            fallbackCanonicalUrl = "https://www.youtube.com/watch?v=abc123def45",
+            fallbackYoutubeId = "abc123def45",
+            json = json
+        )
+        assertEquals("opus", parsed.selectedAudioCodec)
+        assertEquals(156.4, parsed.selectedAudioBitrateKbps!!, 0.01)
+        assertEquals(158.0, parsed.selectedTotalBitrateKbps!!, 0.01)
+        assertEquals(48_000, parsed.selectedAudioSampleRateHz)
+        assertEquals("251", parsed.selectedFormatId)
+        assertEquals("none", parsed.selectedVideoCodec)
     }
 
     @Test

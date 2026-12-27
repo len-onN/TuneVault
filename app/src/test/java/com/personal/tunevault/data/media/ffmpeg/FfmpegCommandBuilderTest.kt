@@ -63,8 +63,9 @@ class FfmpegCommandBuilderTest {
         assertEquals("3.500", args[ssIndex + 1])
         assertEquals("71.000", args[toIndex + 1])
 
-        // Lossless audio copy + cover stream copy + faststart.
+        // Lossless audio copy + avoid_negative_ts + cover stream copy + faststart.
         assertEquals("copy", args[args.indexOf("-c:a") + 1])
+        assertEquals("make_zero", args[args.indexOf("-avoid_negative_ts") + 1])
         assertEquals("0:a:0", args[args.indexOf("-map") + 1])
         assertTrue(args.contains("1:v:0"))
         assertEquals("copy", args[args.indexOf("-c:v") + 1])
@@ -96,12 +97,14 @@ class FfmpegCommandBuilderTest {
         )
 
         assertEquals("libmp3lame", args[args.indexOf("-c:a") + 1])
+        assertEquals("0", args[args.indexOf("-q:a") + 1])
         assertEquals("3", args[args.indexOf("-id3v2_version") + 1])
         assertFalse(args.contains("-movflags"))
+        assertFalse(args.contains("-avoid_negative_ts"))
     }
 
     @Test
-    fun `buildTrackSliceArgs skips attached_pic video map for Opus container`() {
+    fun `buildTrackSliceArgs skips attached_pic video map and emits Vorbis stream-level tags for Opus container`() {
         val segment = SliceSegment("seg_1", 1, "Intro", 0L, 60_000L)
 
         val args = builder.buildTrackSliceArgs(
@@ -110,18 +113,32 @@ class FfmpegCommandBuilderTest {
             segment = segment,
             totalTracks = 5,
             albumTitle = "Live",
+            artistName = "Pink Floyd",
             coverArtPath = "/cache/slices/cover.jpg",
             requestedFormat = null
         )
 
         assertEquals("copy", args[args.indexOf("-c:a") + 1])
+        assertEquals("make_zero", args[args.indexOf("-avoid_negative_ts") + 1])
         assertTrue(args.contains("-vn"))
         assertFalse(args.contains("1:v:0"))
         assertFalse(args.contains("-disposition:v:0"))
+
+        val streamTagPairs = args.windowed(2).filter { it[0] == "-metadata:s:a:0" }.map { it[1] }
+        assertEquals(
+            listOf(
+                "title=Intro",
+                "artist=Pink Floyd",
+                "album_artist=Pink Floyd",
+                "album=Live",
+                "track=1/5"
+            ),
+            streamTagPairs
+        )
     }
 
     @Test
-    fun `buildTrackSliceArgs forces re-encode when requested despite matching source extension`() {
+    fun `buildTrackSliceArgs forces high-fidelity 256k AAC re-encode when requested despite matching source extension`() {
         val segment = SliceSegment("seg_1", 1, "Intro", 0L, 60_000L)
 
         val args = builder.buildTrackSliceArgs(
@@ -134,15 +151,57 @@ class FfmpegCommandBuilderTest {
         )
 
         assertEquals("aac", args[args.indexOf("-c:a") + 1])
-        assertEquals("192k", args[args.indexOf("-b:a") + 1])
+        assertEquals("256k", args[args.indexOf("-b:a") + 1])
+        assertFalse(args.contains("-avoid_negative_ts"))
     }
 
     @Test
-    fun `resolveOutputSpec handles webm and mkv sources cleanly`() {
+    fun `buildTrackSliceArgs transcodes cover via mjpeg when cover jpg on disk actually contains WebP bytes`() {
+        val tempDir = java.nio.file.Files.createTempDirectory("tunevault_ffmpeg_webp_cover").toFile()
+        try {
+            val webpNamedJpg = java.io.File(tempDir, "cover.jpg").apply {
+                writeBytes(
+                    byteArrayOf(
+                        0x52, 0x49, 0x46, 0x46,
+                        0x10, 0x00, 0x00, 0x00,
+                        0x57, 0x45, 0x42, 0x50
+                    )
+                )
+            }
+            val segment = SliceSegment("seg_1", 1, "Time", 0L, 60_000L)
+            val args = builder.buildTrackSliceArgs(
+                sourceFilePath = "/files/album_sources/raw.m4a",
+                tempOutputFilePath = "/cache/slices/slice_1.m4a",
+                segment = segment,
+                totalTracks = 2,
+                albumTitle = "Dark Side",
+                coverArtPath = webpNamedJpg.absolutePath,
+                requestedFormat = AudioFormat.AUTO
+            )
+
+            assertEquals("copy", args[args.indexOf("-c:a") + 1])
+            assertEquals("mjpeg", args[args.indexOf("-c:v") + 1])
+        } finally {
+            tempDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `resolveOutputSpec treats AUTO identically to null lossless copy and handles webm and mkv sources`() {
         val webmSpec = builder.resolveOutputSpec("/tmp/set.webm", requestedFormat = null)
         assertEquals("opus", webmSpec.extension)
         assertTrue(webmSpec.streamCopy)
         assertFalse(webmSpec.supportsEmbeddedCoverStream)
+
+        val autoOpusSpec = builder.resolveOutputSpec("/tmp/set.opus", requestedFormat = AudioFormat.AUTO)
+        assertEquals("opus", autoOpusSpec.extension)
+        assertTrue(autoOpusSpec.streamCopy)
+        assertFalse(autoOpusSpec.supportsEmbeddedCoverStream)
+
+        val autoM4aSpec = builder.resolveOutputSpec("/tmp/set.m4a", requestedFormat = AudioFormat.AUTO)
+        assertEquals("m4a", autoM4aSpec.extension)
+        assertTrue(autoM4aSpec.streamCopy)
+        assertTrue(autoM4aSpec.supportsEmbeddedCoverStream)
 
         val mkvSpec = builder.resolveOutputSpec("/tmp/concert.mkv", requestedFormat = null)
         assertEquals("m4a", mkvSpec.extension)
@@ -193,5 +252,26 @@ class FfmpegCommandBuilderTest {
         assertTrue(mp3Args.containsAll(listOf("-c", "copy", "-id3v2_version", "3")))
         assertTrue(mp3Args.contains("track=6"))
         assertFalse(mp3Args.contains("-movflags"))
+
+        val opusArgs = builder.buildMetadataRemuxArgs(
+            inputFilePath = "/cache/dl/track.opus",
+            tempOutputFilePath = "/cache/dl/track.tagged.opus",
+            title = "Money",
+            artist = "Pink Floyd",
+            album = "Dark Side",
+            trackNumber = 6,
+            trackTotal = 10
+        )
+        val opusStreamTags = opusArgs.windowed(2).filter { it[0] == "-metadata:s:a:0" }.map { it[1] }
+        assertEquals(
+            listOf(
+                "title=Money",
+                "artist=Pink Floyd",
+                "album_artist=Pink Floyd",
+                "album=Dark Side",
+                "track=6/10"
+            ),
+            opusStreamTags
+        )
     }
 }

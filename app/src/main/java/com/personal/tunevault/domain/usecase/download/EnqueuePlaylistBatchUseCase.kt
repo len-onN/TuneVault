@@ -25,7 +25,7 @@ data class EnqueuePlaylistBatchParams(
     val createLocalPlaylistForBatch: Boolean = false,
     val applyTrackNumberingAndMetadata: Boolean = true,
     val videoQuality: VideoQuality = VideoQuality.P720,
-    val audioFormat: AudioFormat = AudioFormat.M4A
+    val audioFormat: AudioFormat = AudioFormat.AUTO
 )
 
 data class EnqueuePlaylistBatchResult(

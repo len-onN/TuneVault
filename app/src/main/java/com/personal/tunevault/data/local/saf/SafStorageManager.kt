@@ -15,6 +15,7 @@ import com.personal.tunevault.domain.model.MonitoredRoot
 import com.personal.tunevault.domain.model.SafFileEntry
 import com.personal.tunevault.domain.model.SubfolderInspection
 import com.personal.tunevault.domain.service.StorageGateway
+import com.personal.tunevault.domain.util.AudioQualityClassifier
 import com.personal.tunevault.domain.util.FolderPathUtils
 import dagger.hilt.android.qualifiers.ApplicationContext
 import java.io.BufferedInputStream
@@ -25,6 +26,7 @@ import java.io.FileOutputStream
 import java.io.IOException
 import javax.inject.Inject
 import javax.inject.Singleton
+import kotlin.math.roundToInt
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.withContext
 
@@ -327,8 +329,23 @@ class SafStorageManager @Inject constructor(
             throw e
         }
 
-        val actualFileName = createdDoc.name?.takeIf { it.isNotBlank() } ?: safeFileName
-        val actualSize = createdDoc.length().takeIf { it > 0L } ?: localFile.length()
+        var actualDocUri = createdDoc.uri
+        var actualFileName = createdDoc.name?.takeIf { it.isNotBlank() } ?: safeFileName
+        if (needsDuplicateExtensionRename(expectedFileName = safeFileName, createdFileName = actualFileName)) {
+            val renamedUri = runCatching {
+                DocumentsContract.renameDocument(context.contentResolver, actualDocUri, safeFileName)
+            }.getOrNull()
+            if (renamedUri != null) {
+                actualDocUri = renamedUri
+                val refreshedName = runCatching {
+                    DocumentFile.fromSingleUri(context, renamedUri)?.name
+                }.getOrNull()?.takeIf { it.isNotBlank() }
+                actualFileName = refreshedName ?: safeFileName
+            }
+        }
+        val actualSize = runCatching {
+            DocumentFile.fromSingleUri(context, actualDocUri)?.length()
+        }.getOrNull()?.takeIf { it > 0L } ?: localFile.length()
         val mediaType = SupportedMediaFormats.mediaTypeForFileName(actualFileName)
             ?: SupportedMediaFormats.mediaTypeForFileName(safeFileName)
             ?: if (resolvedMime.startsWith("video/", ignoreCase = true)) {
@@ -339,7 +356,7 @@ class SafStorageManager @Inject constructor(
 
         AppResult.Success(
             SafFileEntry(
-                documentUri = createdDoc.uri.toString(),
+                documentUri = actualDocUri.toString(),
                 relativePath = normalizedPath,
                 fileName = actualFileName,
                 fileSizeBytes = actualSize,
@@ -437,10 +454,18 @@ class SafStorageManager @Inject constructor(
             )
         }
 
+        val isUri = documentUri.contains("://")
         val retriever = MediaMetadataRetriever()
         try {
-            if (documentUri.contains("://")) {
-                retriever.setDataSource(context, Uri.parse(documentUri))
+            var fileNameHint: String? = null
+            var fileSizeBytes = 0L
+
+            if (isUri) {
+                val parsedUri = Uri.parse(documentUri)
+                retriever.setDataSource(context, parsedUri)
+                val singleDoc = runCatching { DocumentFile.fromSingleUri(context, parsedUri) }.getOrNull()
+                fileNameHint = singleDoc?.name ?: Uri.decode(documentUri).substringAfterLast('/')
+                fileSizeBytes = singleDoc?.length()?.coerceAtLeast(0L) ?: 0L
             } else {
                 val localFile = File(documentUri)
                 if (!localFile.exists() || !localFile.isFile) {
@@ -449,6 +474,8 @@ class SafStorageManager @Inject constructor(
                     )
                 }
                 retriever.setDataSource(documentUri)
+                fileNameHint = localFile.name
+                fileSizeBytes = localFile.length().coerceAtLeast(0L)
             }
 
             val title = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_TITLE)
@@ -471,6 +498,25 @@ class SafStorageManager @Inject constructor(
                 ?.toLongOrNull()
                 ?.coerceAtLeast(0L)
                 ?: 0L
+            val mimeType = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_MIMETYPE)
+                ?.trim()
+                ?.takeIf { it.isNotEmpty() }
+            val hasVideo = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_HAS_VIDEO)
+                ?.equals("yes", ignoreCase = true) == true
+            val rawBitrateKbps = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_BITRATE)
+                ?.trim()
+                ?.toLongOrNull()
+                ?.let { bitsPerSec -> (bitsPerSec / 1_000.0).roundToInt() }
+                ?.takeIf { it in MIN_VALID_BITRATE_KBPS..MAX_VALID_BITRATE_KBPS }
+
+            val (audioCodec, audioBitrateKbps) = resolveExtractedAudioQuality(
+                fileName = fileNameHint,
+                mimeType = mimeType,
+                hasVideo = hasVideo,
+                retrieverBitrateKbps = rawBitrateKbps,
+                durationMs = durationMs,
+                fileSizeBytes = fileSizeBytes
+            )
 
             AppResult.Success(
                 LocalMediaMetadata(
@@ -478,7 +524,9 @@ class SafStorageManager @Inject constructor(
                     artist = artist,
                     album = album,
                     trackNumber = trackNumber,
-                    durationMs = durationMs
+                    durationMs = durationMs,
+                    audioCodec = audioCodec,
+                    audioBitrateKbps = audioBitrateKbps
                 )
             )
         } finally {
@@ -1004,6 +1052,9 @@ class SafStorageManager @Inject constructor(
 
     companion object {
         private const val COPY_BUFFER_SIZE_BYTES: Int = 65_536
+        private const val MIN_VALID_BITRATE_KBPS: Int = 16
+        private const val MAX_VALID_BITRATE_KBPS: Int = 5_000
+        private val COVERLESS_AUDIO_EXTENSIONS = setOf("opus", "ogg", "wav", "aac")
 
         private val CHILD_PROJECTION: Array<String> = arrayOf(
             DocumentsContract.Document.COLUMN_DOCUMENT_ID,
@@ -1011,6 +1062,73 @@ class SafStorageManager @Inject constructor(
             DocumentsContract.Document.COLUMN_MIME_TYPE,
             DocumentsContract.Document.COLUMN_SIZE
         )
+
+        /**
+         * Detects OEM SAF provider double-extension mangling such as `"01 - Track.opus.ogg"`
+         * when creating `"01 - Track.opus"` (ADR-07 Part B.4), without matching collision suffixes
+         * like `"01 - Track (1).opus"`.
+         */
+        internal fun needsDuplicateExtensionRename(
+            expectedFileName: String,
+            createdFileName: String
+        ): Boolean {
+            val expected = expectedFileName.trim()
+            val created = createdFileName.trim()
+            if (expected.isEmpty() || created.isEmpty()) return false
+            if (created.equals(expected, ignoreCase = true)) return false
+            return created.startsWith("$expected.", ignoreCase = true)
+        }
+
+        /**
+         * Resolves `(audioCodec, audioBitrateKbps)` from `MediaMetadataRetriever` output while
+         * preventing video total bitrate (`METADATA_KEY_BITRATE` on `.mp4`) or embedded cover art
+         * on `.m4a`/`.mp3` from being reported as audio bitrate (ADR-07 Part C.3).
+         */
+        internal fun resolveExtractedAudioQuality(
+            fileName: String?,
+            mimeType: String?,
+            hasVideo: Boolean,
+            retrieverBitrateKbps: Int?,
+            durationMs: Long,
+            fileSizeBytes: Long
+        ): Pair<String?, Int?> {
+            val ext = fileName?.let(SupportedMediaFormats::extractExtension)
+            val isVideo = hasVideo ||
+                mimeType?.startsWith("video/", ignoreCase = true) == true ||
+                (fileName != null && SupportedMediaFormats.mediaTypeForFileName(fileName) == MediaType.VIDEO)
+
+            if (isVideo) {
+                val derivedVideoAudioCodec = when (ext) {
+                    "mp4" -> "AAC"
+                    "webm" -> "OPUS"
+                    else -> null
+                }
+                return derivedVideoAudioCodec to null
+            }
+
+            val extCodec = AudioQualityClassifier.codecFromExtension(ext)
+            val mimeCodec = mimeType
+                ?.takeUnless { it.startsWith("video/", ignoreCase = true) }
+                ?.let(AudioQualityClassifier::normalizeCodec)
+            val audioCodec = if (mimeCodec == "HE-AAC") "HE-AAC" else extCodec ?: mimeCodec
+
+            val safeRetrieverBitrate = retrieverBitrateKbps
+                ?.takeIf { it in MIN_VALID_BITRATE_KBPS..MAX_VALID_BITRATE_KBPS }
+            val fallbackMathBitrate = if (
+                safeRetrieverBitrate == null &&
+                ext in COVERLESS_AUDIO_EXTENSIONS &&
+                durationMs >= 1_000L &&
+                fileSizeBytes > 0L
+            ) {
+                ((fileSizeBytes * 8L) / durationMs)
+                    .toInt()
+                    .takeIf { it in MIN_VALID_BITRATE_KBPS..MAX_VALID_BITRATE_KBPS }
+            } else {
+                null
+            }
+
+            return audioCodec to (safeRetrieverBitrate ?: fallbackMathBitrate)
+        }
 
         internal fun deriveDisplayNameFromTreeUri(treeUri: String): String {
             val decoded = Uri.decode(treeUri)

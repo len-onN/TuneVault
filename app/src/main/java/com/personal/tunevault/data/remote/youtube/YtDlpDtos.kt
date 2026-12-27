@@ -24,6 +24,13 @@ data class YtDlpVideoInfoDto(
     val duration: Double? = null,
     val thumbnail: String? = null,
     val description: String? = null,
+    val acodec: String? = null,
+    val vcodec: String? = null,
+    val abr: Double? = null,
+    val tbr: Double? = null,
+    val asr: Int? = null,
+    @SerialName("format_id") val formatId: String? = null,
+    @SerialName("requested_formats") val requestedFormats: List<YtDlpFormatDto>? = null,
     val formats: List<YtDlpFormatDto> = emptyList(),
     val chapters: List<YtDlpChapterDto>? = null,
     val comments: List<YtDlpCommentDto>? = null
@@ -32,7 +39,12 @@ data class YtDlpVideoInfoDto(
 @Serializable
 data class YtDlpFormatDto(
     val height: Int? = null,
-    val vcodec: String? = null
+    val vcodec: String? = null,
+    val acodec: String? = null,
+    val abr: Double? = null,
+    val tbr: Double? = null,
+    val asr: Int? = null,
+    @SerialName("format_id") val formatId: String? = null
 )
 
 @Serializable
@@ -151,6 +163,23 @@ object YtDlpJsonParser {
             }
             .sortedBy { it.startMs }
 
+        val requestedAudioFormat = dto.requestedFormats
+            ?.firstOrNull { format ->
+                val codec = format.acodec?.trim()
+                !codec.isNullOrEmpty() && !codec.equals("none", ignoreCase = true)
+            }
+        val selectedAudioCodec = dto.acodec?.trim()?.takeIf { it.isNotEmpty() && !it.equals("none", ignoreCase = true) }
+            ?: requestedAudioFormat?.acodec?.trim()?.takeIf { it.isNotEmpty() && !it.equals("none", ignoreCase = true) }
+        val selectedAudioBitrateKbps = dto.abr?.takeIf { it > 0.0 }
+            ?: requestedAudioFormat?.abr?.takeIf { it > 0.0 }
+            ?: requestedAudioFormat?.takeIf { it.vcodec.equals("none", ignoreCase = true) }?.tbr?.takeIf { it > 0.0 }
+        val selectedTotalBitrateKbps = dto.tbr?.takeIf { it > 0.0 }
+        val selectedAudioSampleRateHz = dto.asr?.takeIf { it > 0 }
+            ?: requestedAudioFormat?.asr?.takeIf { it > 0 }
+        val selectedFormatId = dto.formatId?.trim()?.takeIf { it.isNotEmpty() }
+            ?: requestedAudioFormat?.formatId?.trim()?.takeIf { it.isNotEmpty() }
+        val selectedVideoCodec = dto.vcodec?.trim()?.takeIf { it.isNotEmpty() }
+
         return VideoInfo(
             youtubeId = youtubeId,
             canonicalUrl = canonicalUrl,
@@ -160,7 +189,13 @@ object YtDlpJsonParser {
             thumbnailUrl = dto.thumbnail?.trim()?.takeIf { it.isNotEmpty() },
             description = dto.description?.takeIf { it.isNotBlank() },
             availableHeights = availableHeights,
-            chapters = chapters
+            chapters = chapters,
+            selectedAudioCodec = selectedAudioCodec,
+            selectedAudioBitrateKbps = selectedAudioBitrateKbps,
+            selectedTotalBitrateKbps = selectedTotalBitrateKbps,
+            selectedAudioSampleRateHz = selectedAudioSampleRateHz,
+            selectedFormatId = selectedFormatId,
+            selectedVideoCodec = selectedVideoCodec
         )
     }
 

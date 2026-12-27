@@ -36,10 +36,44 @@ enum class VideoQuality(val heightPx: Int, val label: String) {
     P360(360, "360p")
 }
 
-enum class AudioFormat(val extension: String, val label: String) {
-    M4A("m4a", "M4A / AAC"),
-    OPUS("opus", "Opus"),
-    MP3("mp3", "MP3")
+enum class AudioFormat(
+    val extension: String,
+    val label: String,
+    val shortHint: String,
+    val isExplicitTargetContainer: Boolean = true
+) {
+    AUTO(
+        extension = "auto",
+        label = "Melhor Nativo",
+        shortHint = "Opus ~160k / AAC 128k • Sem re-encode",
+        isExplicitTargetContainer = false
+    ),
+    OPUS(
+        extension = "opus",
+        label = "Opus",
+        shortHint = "~160 kbps VBR • Alta eficiência"
+    ),
+    M4A(
+        extension = "m4a",
+        label = "M4A / AAC",
+        shortHint = "128 kbps AAC • Alta compatibilidade"
+    ),
+    MP3(
+        extension = "mp3",
+        label = "MP3",
+        shortHint = "VBR V0 (~245 kbps) • Convertido"
+    );
+
+    companion object {
+        val explicitFormats: List<AudioFormat> = entries.filter { it.isExplicitTargetContainer }
+    }
+}
+
+enum class AudioQualityTier {
+    HIGH,
+    STANDARD,
+    LOW,
+    UNKNOWN
 }
 
 enum class RepeatMode {

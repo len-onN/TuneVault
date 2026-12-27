@@ -133,7 +133,9 @@ class YtDlpRequestBuilder @Inject constructor() {
         val height = quality.heightPx
         addOption(
             "-f",
-            "bestvideo[height<=$height][ext=mp4]+bestaudio[ext=m4a]/" +
+            "bestvideo[height<=$height][ext=mp4]+bestaudio[ext=m4a][abr>=96][format_id!*=-drc]/" +
+                "bestvideo[height<=$height][ext=mp4]+bestaudio[ext=m4a]$NO_LOW_OR_DRC/" +
+                "bestvideo[height<=$height]+bestaudio$NO_LOW_OR_DRC/" +
                 "bestvideo[height<=$height]+bestaudio/" +
                 "best[height<=$height]/best"
         )
@@ -144,24 +146,7 @@ class YtDlpRequestBuilder @Inject constructor() {
     }
 
     private fun YoutubeDLRequest.configureSingleAudioOptions(format: AudioFormat) {
-        when (format) {
-            AudioFormat.M4A -> {
-                addOption("-f", "bestaudio[ext=m4a]/bestaudio/best")
-                addOption("-x")
-                addOption("--audio-format", "m4a")
-            }
-            AudioFormat.OPUS -> {
-                addOption("-f", "bestaudio[acodec=opus]/bestaudio/best")
-                addOption("-x")
-                addOption("--audio-format", "opus")
-            }
-            AudioFormat.MP3 -> {
-                addOption("-f", "bestaudio/best")
-                addOption("-x")
-                addOption("--audio-format", "mp3")
-                addOption("--audio-quality", "0")
-            }
-        }
+        configureAudioExtractionOptions(format)
         addOption("--embed-metadata")
         addOption("--embed-thumbnail")
         addOption("--write-thumbnail")
@@ -169,27 +154,39 @@ class YtDlpRequestBuilder @Inject constructor() {
     }
 
     private fun YoutubeDLRequest.configureAlbumAudioOptions(format: AudioFormat) {
+        configureAudioExtractionOptions(format)
+        addOption("--embed-metadata")
+        addOption("--write-thumbnail")
+        addOption("--convert-thumbnails", "jpg")
+    }
+
+    private fun YoutubeDLRequest.configureAudioExtractionOptions(format: AudioFormat) {
         when (format) {
-            AudioFormat.M4A -> {
-                addOption("-f", "bestaudio[ext=m4a]/bestaudio/best")
+            AudioFormat.AUTO -> {
+                addOption("-f", AUDIO_BEST_NATIVE_SELECTOR)
                 addOption("-x")
-                addOption("--audio-format", "m4a")
+                addOption("--audio-format", "best")
+                addOption("--audio-quality", "0")
             }
             AudioFormat.OPUS -> {
-                addOption("-f", "bestaudio[acodec=opus]/bestaudio/best")
+                addOption("-f", AUDIO_BEST_NATIVE_SELECTOR)
                 addOption("-x")
                 addOption("--audio-format", "opus")
+                addOption("--audio-quality", "0")
+            }
+            AudioFormat.M4A -> {
+                addOption("-f", AUDIO_M4A_SELECTOR)
+                addOption("-x")
+                addOption("--audio-format", "m4a")
+                addOption("--audio-quality", "0")
             }
             AudioFormat.MP3 -> {
-                addOption("-f", "bestaudio/best")
+                addOption("-f", AUDIO_BEST_NATIVE_SELECTOR)
                 addOption("-x")
                 addOption("--audio-format", "mp3")
                 addOption("--audio-quality", "0")
             }
         }
-        addOption("--embed-metadata")
-        addOption("--write-thumbnail")
-        addOption("--convert-thumbnails", "jpg")
     }
 
     private fun sanitizeUrl(rawUrl: String): String {
@@ -204,6 +201,21 @@ class YtDlpRequestBuilder @Inject constructor() {
         const val MAX_ALLOWED_PLAYLIST_ENTRIES = 500
         const val CONCURRENT_FRAGMENTS = 4
         const val OUTPUT_TEMPLATE = "%(title).120B [%(id)s].%(ext)s"
+        internal const val NO_LOW_OR_DRC =
+            "[format_id!=139][format_id!*=139-][format_id!=233][format_id!*=233-][format_id!*=-drc]"
+        internal const val AUDIO_BEST_NATIVE_SELECTOR =
+            "bestaudio[acodec=opus][abr>=96][format_id!*=-drc]/" +
+                "bestaudio[ext=m4a][abr>=96][format_id!*=-drc]/" +
+                "bestaudio[acodec=opus]$NO_LOW_OR_DRC/" +
+                "bestaudio[ext=m4a]$NO_LOW_OR_DRC/" +
+                "bestaudio$NO_LOW_OR_DRC/" +
+                "bestaudio/best"
+        internal const val AUDIO_M4A_SELECTOR =
+            "bestaudio[ext=m4a][abr>=96][format_id!*=-drc]/" +
+                "bestaudio[ext=m4a]$NO_LOW_OR_DRC/" +
+                "bestaudio[acodec=opus][abr>=96][format_id!*=-drc]/" +
+                "bestaudio$NO_LOW_OR_DRC/" +
+                "bestaudio/best"
 
         internal fun formatSeconds(millis: Long): String {
             val safeMs = millis.coerceAtLeast(0L)

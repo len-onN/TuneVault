@@ -49,7 +49,8 @@ class FfmpegCommandBuilder @Inject constructor() {
             .substringAfterLast('.', missingDelimiterValue = "")
             .lowercase()
 
-        if (requestedFormat == null) {
+        val isLosslessAuto = requestedFormat == null || requestedFormat == AudioFormat.AUTO
+        if (isLosslessAuto) {
             return when (sourceExt) {
                 "m4a", "mp4", "aac" -> SliceOutputSpec(
                     extension = "m4a",
@@ -90,6 +91,7 @@ class FfmpegCommandBuilder @Inject constructor() {
         }
 
         return when (requestedFormat) {
+            AudioFormat.AUTO -> error("Handled by lossless auto branch above")
             AudioFormat.M4A -> SliceOutputSpec(
                 extension = "m4a",
                 streamCopy = sourceExt in setOf("m4a", "aac", "mp4"),
@@ -155,13 +157,15 @@ class FfmpegCommandBuilder @Inject constructor() {
             if (effectiveStreamCopy) {
                 add("-c:a")
                 add("copy")
+                add("-avoid_negative_ts")
+                add("make_zero")
             } else {
                 when (spec.extension) {
                     "mp3" -> {
                         add("-c:a")
                         add("libmp3lame")
                         add("-q:a")
-                        add("2")
+                        add("0")
                     }
                     "opus", "ogg" -> {
                         add("-c:a")
@@ -173,15 +177,15 @@ class FfmpegCommandBuilder @Inject constructor() {
                         add("-c:a")
                         add("aac")
                         add("-b:a")
-                        add("192k")
+                        add("256k")
                     }
                 }
             }
 
             if (embedCover) {
-                val coverExt = coverArtPath.substringAfterLast('.', missingDelimiterValue = "").lowercase()
+                val realCoverFormat = ImageFormatSniffer.detectExtensionForPath(coverArtPath)
                 add("-c:v")
-                add(if (coverExt in setOf("jpg", "jpeg", "png")) "copy" else "mjpeg")
+                add(if (ImageFormatSniffer.isStreamCopySafeImage(realCoverFormat)) "copy" else "mjpeg")
                 add("-disposition:v:0")
                 add("attached_pic")
                 if (spec.extension == "mp3") {
@@ -190,21 +194,17 @@ class FfmpegCommandBuilder @Inject constructor() {
                 }
             }
 
-            add("-metadata")
-            add("title=${segment.title.trim()}")
+            val writeVorbisStreamMetadata = spec.extension == "opus" || spec.extension == "ogg"
+            addTrackMetadata("title", segment.title.trim(), writeVorbisStreamMetadata)
             if (!artistName.isNullOrBlank()) {
                 val cleanArtist = artistName.trim()
-                add("-metadata")
-                add("artist=$cleanArtist")
-                add("-metadata")
-                add("album_artist=$cleanArtist")
+                addTrackMetadata("artist", cleanArtist, writeVorbisStreamMetadata)
+                addTrackMetadata("album_artist", cleanArtist, writeVorbisStreamMetadata)
             }
             if (albumTitle.isNotBlank()) {
-                add("-metadata")
-                add("album=${albumTitle.trim()}")
+                addTrackMetadata("album", albumTitle.trim(), writeVorbisStreamMetadata)
             }
-            add("-metadata")
-            add("track=${segment.trackNumber}/$totalTracks")
+            addTrackMetadata("track", "${segment.trackNumber}/$totalTracks", writeVorbisStreamMetadata)
 
             if (spec.extension == "m4a") {
                 add("-movflags")
@@ -232,6 +232,7 @@ class FfmpegCommandBuilder @Inject constructor() {
             .substringAfterLast('\\')
             .substringAfterLast('.', missingDelimiterValue = "")
             .lowercase()
+        val writeVorbisStreamMetadata = ext == "opus" || ext == "ogg"
 
         return buildList {
             add("-y")
@@ -246,19 +247,15 @@ class FfmpegCommandBuilder @Inject constructor() {
             add("copy")
 
             if (title.isNotBlank()) {
-                add("-metadata")
-                add("title=${title.trim()}")
+                addTrackMetadata("title", title.trim(), writeVorbisStreamMetadata)
             }
             if (!artist.isNullOrBlank()) {
                 val cleanArtist = artist.trim()
-                add("-metadata")
-                add("artist=$cleanArtist")
-                add("-metadata")
-                add("album_artist=$cleanArtist")
+                addTrackMetadata("artist", cleanArtist, writeVorbisStreamMetadata)
+                addTrackMetadata("album_artist", cleanArtist, writeVorbisStreamMetadata)
             }
             if (!album.isNullOrBlank()) {
-                add("-metadata")
-                add("album=${album.trim()}")
+                addTrackMetadata("album", album.trim(), writeVorbisStreamMetadata)
             }
             if (trackNumber != null && trackNumber >= 1) {
                 val trackValue = if (trackTotal != null && trackTotal >= trackNumber) {
@@ -266,8 +263,7 @@ class FfmpegCommandBuilder @Inject constructor() {
                 } else {
                     trackNumber.toString()
                 }
-                add("-metadata")
-                add("track=$trackValue")
+                addTrackMetadata("track", trackValue, writeVorbisStreamMetadata)
             }
             if (ext == "m4a" || ext == "mp4") {
                 add("-movflags")
@@ -278,6 +274,19 @@ class FfmpegCommandBuilder @Inject constructor() {
                 add("3")
             }
             add(tempOutputFilePath)
+        }
+    }
+
+    private fun MutableList<String>.addTrackMetadata(
+        key: String,
+        value: String,
+        includeVorbisAudioStreamTag: Boolean
+    ) {
+        add("-metadata")
+        add("$key=$value")
+        if (includeVorbisAudioStreamTag) {
+            add("-metadata:s:a:0")
+            add("$key=$value")
         }
     }
 

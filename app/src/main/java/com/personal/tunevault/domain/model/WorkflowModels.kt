@@ -105,7 +105,7 @@ data class ReconciliationReport(
 
 data class UserPreferences(
     val defaultVideoQuality: VideoQuality = VideoQuality.P720,
-    val defaultAudioFormat: AudioFormat = AudioFormat.M4A,
+    val defaultAudioFormat: AudioFormat = AudioFormat.AUTO,
     val onboardingCompleted: Boolean = false,
     val primaryRootUri: String? = null,
     val ytDlpVersion: String? = null

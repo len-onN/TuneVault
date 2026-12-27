@@ -140,7 +140,7 @@ data class DownloadConfigState(
     val applyBatchNumberingAndMetadata: Boolean = true,
     val selectedMode: DownloadMode = DownloadMode.SINGLE_AUDIO,
     val selectedVideoQuality: VideoQuality = VideoQuality.P720,
-    val selectedAudioFormat: AudioFormat = AudioFormat.M4A,
+    val selectedAudioFormat: AudioFormat = AudioFormat.AUTO,
     val trimEnabled: Boolean = false,
     val trimStartText: String = "",
     val trimEndText: String = "",

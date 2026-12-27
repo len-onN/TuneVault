@@ -77,7 +77,7 @@ class UserPreferencesDataStore @Inject constructor(
             ?: VideoQuality.P720
         val audioFormat = prefs[KEY_DEFAULT_AUDIO_FORMAT]
             ?.let { raw -> AudioFormat.entries.firstOrNull { it.name == raw } }
-            ?: AudioFormat.M4A
+            ?: AudioFormat.AUTO
 
         return UserPreferences(
             defaultVideoQuality = videoQuality,

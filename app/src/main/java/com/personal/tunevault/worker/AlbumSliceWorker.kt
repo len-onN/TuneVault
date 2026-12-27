@@ -12,6 +12,7 @@ import androidx.work.WorkManager
 import androidx.work.WorkerParameters
 import androidx.work.workDataOf
 import com.personal.tunevault.core.common.AppResult
+import com.personal.tunevault.data.media.ffmpeg.ImageFormatSniffer
 import com.personal.tunevault.data.remote.musicbrainz.MusicBrainzApiClient
 import com.personal.tunevault.data.remote.musicbrainz.MusicBrainzHttpClient
 import com.personal.tunevault.domain.model.AudioFormat
@@ -282,7 +283,8 @@ class AlbumSliceWorker @AssistedInject constructor(
             if (bytes.isEmpty()) return raw
             val thumbsDir = File(applicationContext.filesDir, "thumbnails")
             thumbsDir.mkdirs()
-            val target = File(thumbsDir, "cover_draft_${draftId}.jpg")
+            val detectedExt = ImageFormatSniffer.detectExtension(bytes, raw)
+            val target = File(thumbsDir, "cover_draft_${draftId}.$detectedExt")
             target.writeBytes(bytes)
             target.absolutePath
         } catch (e: CancellationException) {

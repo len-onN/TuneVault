@@ -46,7 +46,7 @@ data class SettingsUiState(
     val monitoredRoots: List<MonitoredRoot> = emptyList(),
     val primaryRootUri: String? = null,
     val defaultVideoQuality: VideoQuality = VideoQuality.P720,
-    val defaultAudioFormat: AudioFormat = AudioFormat.M4A,
+    val defaultAudioFormat: AudioFormat = AudioFormat.AUTO,
     val ytDlpVersion: String? = null,
     val isScanning: Boolean = false,
     val lastReconciliationReport: ReconciliationReport? = null,

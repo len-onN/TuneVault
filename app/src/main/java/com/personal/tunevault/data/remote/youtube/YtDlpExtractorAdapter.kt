@@ -8,6 +8,7 @@ import com.personal.tunevault.core.common.DomainError
 import com.personal.tunevault.core.common.map
 import com.personal.tunevault.data.local.saf.SupportedMediaFormats
 import com.personal.tunevault.data.media.NativeBinaryInitializer
+import com.personal.tunevault.domain.model.AudioStreamProbe
 import com.personal.tunevault.domain.model.DiagnosticCategory
 import com.personal.tunevault.domain.model.DiagnosticLogEntry
 import com.personal.tunevault.domain.model.DiagnosticSeverity
@@ -24,6 +25,7 @@ import com.personal.tunevault.domain.repository.PreferencesRepository
 import com.personal.tunevault.domain.service.DiagnosticLogger
 import com.personal.tunevault.domain.service.NoOpDiagnosticLogger
 import com.personal.tunevault.domain.service.VideoExtractorGateway
+import com.personal.tunevault.domain.util.AudioQualityClassifier
 import com.personal.tunevault.domain.util.SanitizedYoutubeTarget
 import com.personal.tunevault.domain.util.YoutubeUrlSanitizer
 import com.yausername.youtubedl_android.YoutubeDL
@@ -69,6 +71,8 @@ class YtDlpExtractorAdapter @Inject constructor(
     internal var lastAutoUpdateAttemptMs: Long = Long.MIN_VALUE / 2
 
     internal var clock: () -> Long = { System.currentTimeMillis() }
+
+    internal var localMediaProber: (File) -> LocalFileProbe = ::probeLocalMediaFile
 
     internal val inspectionCache = InspectionMetadataCache(clock = { clock() })
     internal val workingClientCache = WorkingPlayerClientCache(clock = { clock() })
@@ -601,6 +605,7 @@ class YtDlpExtractorAdapter @Inject constructor(
                     sanitizedCanonicalUrl = sanitized?.canonicalUrl ?: effectiveRequest.url,
                     sanitizedVideoId = sanitized?.videoId.orEmpty(),
                     clientsOverride = stickyClient,
+                    fromStickyCache = true,
                     onProgress = progressEmitter
                 )
                 if (stickyOutcome is AttemptOutcome.Failed && effectiveRequest.processId !in cancelledProcessIds) {
@@ -630,6 +635,7 @@ class YtDlpExtractorAdapter @Inject constructor(
                     sanitizedCanonicalUrl = sanitized?.canonicalUrl ?: effectiveRequest.url,
                     sanitizedVideoId = sanitized?.videoId.orEmpty(),
                     clientsOverride = null,
+                    fromStickyCache = false,
                     onProgress = progressEmitter
                 )
                 if (outcome is AttemptOutcome.Failed && effectiveRequest.processId !in cancelledProcessIds) {
@@ -671,6 +677,7 @@ class YtDlpExtractorAdapter @Inject constructor(
                         sanitizedCanonicalUrl = sanitized?.canonicalUrl ?: effectiveRequest.url,
                         sanitizedVideoId = sanitized?.videoId.orEmpty(),
                         clientsOverride = null,
+                        fromStickyCache = false,
                         onProgress = progressEmitter
                     )
                     if (outcome is AttemptOutcome.Failed && effectiveRequest.processId !in cancelledProcessIds) {
@@ -705,23 +712,18 @@ class YtDlpExtractorAdapter @Inject constructor(
                     sanitizedCanonicalUrl = sanitized?.canonicalUrl ?: effectiveRequest.url,
                     sanitizedVideoId = sanitized?.videoId.orEmpty(),
                     clientsOverride = FALLBACK_CLIENTS_PRIMARY,
+                    fromStickyCache = false,
                     onProgress = progressEmitter
                 )
                 outcome = stageB
-                when (stageB) {
-                    is AttemptOutcome.Completed -> workingClientCache.recordSuccess(FALLBACK_CLIENTS_PRIMARY)
-                    is AttemptOutcome.Failed -> {
-                        if (effectiveRequest.processId !in cancelledProcessIds) {
-                            appendStageFailure(
-                                stageLabel = "StageB($FALLBACK_CLIENTS_PRIMARY)",
-                                message = stageB.message,
-                                cause = stageB.cause,
-                                stageTrail = stageTrail,
-                                stageDetails = stageDetails
-                            )
-                        }
-                    }
-                    AttemptOutcome.Cancelled -> Unit
+                if (stageB is AttemptOutcome.Failed && effectiveRequest.processId !in cancelledProcessIds) {
+                    appendStageFailure(
+                        stageLabel = "StageB($FALLBACK_CLIENTS_PRIMARY)",
+                        message = stageB.message,
+                        cause = stageB.cause,
+                        stageTrail = stageTrail,
+                        stageDetails = stageDetails
+                    )
                 }
             }
 
@@ -745,28 +747,31 @@ class YtDlpExtractorAdapter @Inject constructor(
                     sanitizedCanonicalUrl = sanitized?.canonicalUrl ?: effectiveRequest.url,
                     sanitizedVideoId = sanitized?.videoId.orEmpty(),
                     clientsOverride = FALLBACK_CLIENTS_SECONDARY,
+                    fromStickyCache = false,
                     onProgress = progressEmitter
                 )
                 outcome = stageC
-                when (stageC) {
-                    is AttemptOutcome.Completed -> workingClientCache.recordSuccess(FALLBACK_CLIENTS_SECONDARY)
-                    is AttemptOutcome.Failed -> {
-                        if (effectiveRequest.processId !in cancelledProcessIds) {
-                            appendStageFailure(
-                                stageLabel = "StageC($FALLBACK_CLIENTS_SECONDARY)",
-                                message = stageC.message,
-                                cause = stageC.cause,
-                                stageTrail = stageTrail,
-                                stageDetails = stageDetails
-                            )
-                        }
-                    }
-                    AttemptOutcome.Cancelled -> Unit
+                if (stageC is AttemptOutcome.Failed && effectiveRequest.processId !in cancelledProcessIds) {
+                    appendStageFailure(
+                        stageLabel = "StageC($FALLBACK_CLIENTS_SECONDARY)",
+                        message = stageC.message,
+                        cause = stageC.cause,
+                        stageTrail = stageTrail,
+                        stageDetails = stageDetails
+                    )
                 }
             }
 
             when (val finalOutcome = outcome ?: AttemptOutcome.Cancelled) {
-                is AttemptOutcome.Completed -> send(DownloadProgress.Completed(finalOutcome.result))
+                is AttemptOutcome.Completed -> {
+                    handleCompletedDownloadQualityGuard(
+                        request = effectiveRequest,
+                        result = finalOutcome.result,
+                        clientsOverride = finalOutcome.clientsOverride,
+                        fromStickyCache = finalOutcome.fromStickyCache
+                    )
+                    send(DownloadProgress.Completed(finalOutcome.result))
+                }
                 AttemptOutcome.Cancelled -> send(DownloadProgress.Cancelled)
                 is AttemptOutcome.Failed -> {
                     if (effectiveRequest.processId in cancelledProcessIds) {
@@ -801,6 +806,7 @@ class YtDlpExtractorAdapter @Inject constructor(
         sanitizedCanonicalUrl: String,
         sanitizedVideoId: String,
         clientsOverride: String?,
+        fromStickyCache: Boolean,
         onProgress: (Int, Long?, String?) -> Unit
     ): AttemptOutcome {
         val ytRequest = try {
@@ -855,20 +861,33 @@ class YtDlpExtractorAdapter @Inject constructor(
                         } else {
                             MediaType.AUDIO
                         }
-                    val durationMs = extractDurationMs(downloadedFile)
+                    val localProbe = localMediaProber(downloadedFile)
+                    val durationMs = localProbe.durationMs
                         .takeIf { it > 0L }
                         ?: videoInfo?.durationMs
                         ?: 0L
+                    val fileSizeBytes = downloadedFile.length().coerceAtLeast(0L)
+                    val audioProbe = resolveAudioStreamProbe(
+                        downloadedFileName = downloadedFile.name,
+                        mediaType = resolvedMediaType,
+                        durationMs = durationMs,
+                        fileSizeBytes = fileSizeBytes,
+                        localBitrateKbps = localProbe.bitrateKbps,
+                        videoInfo = videoInfo
+                    )
 
                     AttemptOutcome.Completed(
-                        DownloadResult(
+                        result = DownloadResult(
                             outputFilePath = downloadedFile.absolutePath,
                             fileName = downloadedFile.name,
                             mediaType = resolvedMediaType,
                             durationMs = durationMs,
-                            fileSizeBytes = downloadedFile.length().coerceAtLeast(0L),
-                            videoInfo = videoInfo
-                        )
+                            fileSizeBytes = fileSizeBytes,
+                            videoInfo = videoInfo,
+                            audioProbe = audioProbe
+                        ),
+                        clientsOverride = clientsOverride,
+                        fromStickyCache = fromStickyCache
                     )
                 } catch (e: YoutubeDL.CanceledException) {
                     AttemptOutcome.Cancelled
@@ -1065,17 +1084,71 @@ class YtDlpExtractorAdapter @Inject constructor(
         }.getOrNull()
     }
 
-    private fun extractDurationMs(file: File): Long {
+    private suspend fun handleCompletedDownloadQualityGuard(
+        request: DownloadRequest,
+        result: DownloadResult,
+        clientsOverride: String?,
+        fromStickyCache: Boolean
+    ) {
+        val probe = result.audioProbe
+        val isDegraded = AudioQualityClassifier.isDegradedDownload(probe)
+        if (isDegraded) {
+            if (fromStickyCache) {
+                workingClientCache.clear()
+            }
+            val clientLabel = clientsOverride ?: STAGE_DEFAULT_LABEL
+            val codecLabel = probe.audioCodec ?: "desconhecido"
+            val bitrateLabel = probe.audioBitrateKbps?.let { "$it kbps" } ?: "bitrate desconhecido"
+            val formatLabel = probe.sourceFormatId ?: "n/a"
+            val summary = "Download concluído com áudio degradado ($codecLabel • $bitrateLabel • itag=$formatLabel)."
+            val details = buildString {
+                appendLine("qualityTier=${AudioQualityClassifier.classify(probe)}")
+                appendLine("audioCodec=$codecLabel")
+                appendLine("audioBitrateKbps=${probe.audioBitrateKbps}")
+                appendLine("sourceFormatId=$formatLabel")
+                appendLine("wasReencoded=${probe.wasReencoded}")
+                appendLine("playerClient=$clientLabel")
+                appendLine("fromStickyCache=$fromStickyCache")
+                appendLine("mode=${request.mode.name}")
+                appendLine("requestedFormat=${request.audioFormat.name}")
+                append("fileName=${result.fileName}")
+            }
+            recordFailure(
+                category = DiagnosticCategory.DOWNLOAD_EXTRACTOR,
+                operation = "download_low_quality_fallback",
+                summaryMessage = summary,
+                targetUrlOrPath = request.url,
+                stageTrail = clientLabel,
+                technicalDetails = details,
+                taskId = request.processId,
+                contextTitle = result.videoInfo?.title?.takeIf { it.isNotBlank() } ?: result.fileName,
+                severity = DiagnosticSeverity.WARNING
+            )
+        } else if (clientsOverride != null && !fromStickyCache) {
+            workingClientCache.recordSuccess(clientsOverride)
+        }
+    }
+
+    private fun probeLocalMediaFile(file: File): LocalFileProbe {
         val retriever = MediaMetadataRetriever()
         return try {
             retriever.setDataSource(file.absolutePath)
-            retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)
+            val durationMs = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)
                 ?.trim()
                 ?.toLongOrNull()
                 ?.coerceAtLeast(0L)
                 ?: 0L
+            val bitrateKbps = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_BITRATE)
+                ?.trim()
+                ?.toLongOrNull()
+                ?.let { bitsPerSec -> (bitsPerSec / 1_000.0).roundToInt() }
+                ?.takeIf { it in MIN_VALID_BITRATE_KBPS..MAX_VALID_BITRATE_KBPS }
+            LocalFileProbe(
+                durationMs = durationMs,
+                bitrateKbps = bitrateKbps
+            )
         } catch (_: Exception) {
-            0L
+            LocalFileProbe()
         } finally {
             runCatching { retriever.release() }
         }
@@ -1148,8 +1221,17 @@ class YtDlpExtractorAdapter @Inject constructor(
         }
     }
 
+    internal data class LocalFileProbe(
+        val durationMs: Long = 0L,
+        val bitrateKbps: Int? = null
+    )
+
     private sealed interface AttemptOutcome {
-        data class Completed(val result: DownloadResult) : AttemptOutcome
+        data class Completed(
+            val result: DownloadResult,
+            val clientsOverride: String? = null,
+            val fromStickyCache: Boolean = false
+        ) : AttemptOutcome
         data object Cancelled : AttemptOutcome
         data class Failed(val message: String, val cause: Throwable?) : AttemptOutcome
     }
@@ -1160,8 +1242,105 @@ class YtDlpExtractorAdapter @Inject constructor(
         internal const val FALLBACK_CLIENTS_PRIMARY = "android_vr,web_safari,web_embedded"
         internal const val FALLBACK_CLIENTS_SECONDARY = "web_safari,mweb,tv"
         internal const val AUTO_UPDATE_COOLDOWN_MS = 15L * 60L * 1_000L
+        internal const val MIN_VALID_BITRATE_KBPS = 16
+        internal const val MAX_VALID_BITRATE_KBPS = 5_000
 
+        private val COVERLESS_AUDIO_EXTENSIONS = setOf("opus", "ogg", "wav", "aac")
+        private val HE_AAC_ITAG_IDS = setOf("139", "233")
         private val IGNORED_SIDE_EXTENSIONS = setOf("jpg", "jpeg", "png", "webp", "json", "txt", "vtt", "srt")
+
+        /**
+         * Resolves final [AudioStreamProbe] strictly following ADR-07 Part A.3:
+         * - Never reports total video+audio bitrate as audio bitrate for [MediaType.VIDEO].
+         * - Detects post-download transcoding (e.g. Opus -> MP3/M4A) so codec and bitrate match the final file.
+         * - Only applies `(fileSizeBytes * 8) / durationMs` math fallback on coverless audio containers.
+         */
+        internal fun resolveAudioStreamProbe(
+            downloadedFileName: String,
+            mediaType: MediaType,
+            durationMs: Long,
+            fileSizeBytes: Long,
+            localBitrateKbps: Int?,
+            videoInfo: VideoInfo?
+        ): AudioStreamProbe {
+            val ext = downloadedFileName.substringAfterLast('.', missingDelimiterValue = "").lowercase()
+            val containerCodec = AudioQualityClassifier.codecFromExtension(ext)
+            val formatId = videoInfo?.selectedFormatId?.trim()?.takeIf { it.isNotEmpty() }
+
+            val isHeAacFormatId = formatId != null && formatId.lowercase().split('+').any { token ->
+                val clean = token.trim()
+                HE_AAC_ITAG_IDS.any { id -> clean == id || clean.startsWith("$id-") }
+            }
+            val sourceCodecFromInfo = when {
+                isHeAacFormatId -> "HE-AAC"
+                else -> AudioQualityClassifier.normalizeCodec(videoInfo?.selectedAudioCodec)
+            }
+
+            val wasReencoded = mediaType == MediaType.AUDIO &&
+                sourceCodecFromInfo != null &&
+                containerCodec != null &&
+                !isCompatibleWithoutReencode(sourceCodec = sourceCodecFromInfo, containerCodec = containerCodec)
+
+            val resolvedCodec = if (wasReencoded) {
+                containerCodec
+            } else {
+                sourceCodecFromInfo ?: containerCodec
+            }
+
+            val safeLocalBitrate = localBitrateKbps?.takeIf { it in MIN_VALID_BITRATE_KBPS..MAX_VALID_BITRATE_KBPS }
+            val infoAbrKbps = videoInfo?.selectedAudioBitrateKbps
+                ?.roundToInt()
+                ?.takeIf { it in MIN_VALID_BITRATE_KBPS..MAX_VALID_BITRATE_KBPS }
+            val infoAudioOnlyTbrKbps = if (videoInfo?.selectedVideoCodec.equals("none", ignoreCase = true)) {
+                videoInfo?.selectedTotalBitrateKbps
+                    ?.roundToInt()
+                    ?.takeIf { it in MIN_VALID_BITRATE_KBPS..MAX_VALID_BITRATE_KBPS }
+            } else {
+                null
+            }
+
+            val resolvedBitrateKbps = when (mediaType) {
+                MediaType.VIDEO -> infoAbrKbps
+                MediaType.AUDIO -> {
+                    val primary = if (wasReencoded) {
+                        safeLocalBitrate
+                    } else {
+                        safeLocalBitrate ?: infoAbrKbps ?: infoAudioOnlyTbrKbps
+                    }
+                    primary ?: computeCoverlessMathBitrateKbps(
+                        extension = ext,
+                        durationMs = durationMs,
+                        fileSizeBytes = fileSizeBytes
+                    )
+                }
+            }
+
+            return AudioStreamProbe(
+                audioCodec = resolvedCodec,
+                audioBitrateKbps = resolvedBitrateKbps,
+                sourceFormatId = formatId,
+                wasReencoded = wasReencoded
+            )
+        }
+
+        private fun isCompatibleWithoutReencode(sourceCodec: String, containerCodec: String): Boolean =
+            when (containerCodec) {
+                "AAC" -> sourceCodec == "AAC" || sourceCodec == "HE-AAC"
+                "OPUS" -> sourceCodec == "OPUS" || sourceCodec == "VORBIS"
+                else -> sourceCodec == containerCodec
+            }
+
+        private fun computeCoverlessMathBitrateKbps(
+            extension: String,
+            durationMs: Long,
+            fileSizeBytes: Long
+        ): Int? {
+            if (extension !in COVERLESS_AUDIO_EXTENSIONS) return null
+            if (durationMs < 1_000L || fileSizeBytes <= 0L) return null
+            return ((fileSizeBytes * 8L) / durationMs)
+                .toInt()
+                .takeIf { it in MIN_VALID_BITRATE_KBPS..MAX_VALID_BITRATE_KBPS }
+        }
 
         private val RECOVERABLE_MARKERS = listOf(
             "http error 403",

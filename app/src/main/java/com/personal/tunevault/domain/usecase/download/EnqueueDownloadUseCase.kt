@@ -19,7 +19,7 @@ data class EnqueueDownloadParams(
     val targetRelativePath: String = "",
     val targetPlaylistId: Long? = null,
     val videoQuality: VideoQuality = VideoQuality.P720,
-    val audioFormat: AudioFormat = AudioFormat.M4A,
+    val audioFormat: AudioFormat = AudioFormat.AUTO,
     val trimStartMs: Long? = null,
     val trimEndMs: Long? = null,
     val knownDurationMs: Long? = null

@@ -564,6 +564,181 @@ class YtDlpExtractorAdapterTest {
         assertEquals(null, engine.executedRequests[1].getOption("--extractor-args"))
     }
 
+    @Test(timeout = 15_000L)
+    fun `download parses acodec abr and format_id from companion info json into audioProbe`() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val prefsRepo = InMemoryPreferencesRepository()
+        val dir = File(tempDir, "probe_opus").apply { mkdirs() }
+        val engine = FakeYtDlpEngine(
+            onlineUpdateCompleted = true,
+            installedVersion = "2026.03.21",
+            executeHandler = { request, _, _ ->
+                val outDir = File(request.getOption("-o")!!).parentFile!!.apply { mkdirs() }
+                File(outDir, "Song [abc123def45].opus").writeBytes(ByteArray(4096) { 2 })
+                File(outDir, "Song [abc123def45].info.json").writeText(
+                    """
+                    {
+                      "id": "abc123def45",
+                      "title": "High Fidelity Song",
+                      "duration": 180.0,
+                      "acodec": "opus",
+                      "vcodec": "none",
+                      "abr": 156.2,
+                      "format_id": "251"
+                    }
+                    """.trimIndent()
+                )
+                YtDlpRawResponse(out = "", err = "", exitCode = 0)
+            }
+        )
+        val adapter = createAdapter(engine, prefsRepo, dispatcher).also {
+            it.localMediaProber = { YtDlpExtractorAdapter.LocalFileProbe(durationMs = 180_000L, bitrateKbps = null) }
+        }
+
+        val events = adapter.download(
+            DownloadRequest("p_opus", "https://www.youtube.com/watch?v=abc123def45", DownloadMode.SINGLE_AUDIO, dir.absolutePath)
+        ).toList()
+
+        val completed = events.last() as DownloadProgress.Completed
+        assertEquals("OPUS", completed.result.audioProbe.audioCodec)
+        assertEquals(156, completed.result.audioProbe.audioBitrateKbps)
+        assertEquals("251", completed.result.audioProbe.sourceFormatId)
+        assertFalse(completed.result.audioProbe.wasReencoded)
+    }
+
+    @Test(timeout = 15_000L)
+    fun `degraded itag 139 fallback emits WARNING and is NOT promoted to WorkingPlayerClientCache`() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val prefsRepo = InMemoryPreferencesRepository()
+        val logger = RecordingDiagnosticLogger()
+        val dir = File(tempDir, "degraded_139").apply { mkdirs() }
+
+        var calls = 0
+        val engine = FakeYtDlpEngine(
+            onlineUpdateCompleted = true,
+            installedVersion = "2026.03.21",
+            updateHandler = { YtDlpRawUpdateStatus.ALREADY_UP_TO_DATE to "2026.03.21" },
+            executeHandler = { request, _, _ ->
+                calls++
+                if (calls == 1) {
+                    throw YoutubeDLException("ERROR: HTTP Error 403: Forbidden")
+                }
+                val outDir = File(request.getOption("-o")!!).parentFile!!.apply { mkdirs() }
+                File(outDir, "Low Song [abc123def45].m4a").writeBytes(ByteArray(1024) { 1 })
+                File(outDir, "Low Song [abc123def45].info.json").writeText(
+                    """
+                    {
+                      "id": "abc123def45",
+                      "title": "Low Quality Fallback",
+                      "duration": 180.0,
+                      "acodec": "mp4a.40.5",
+                      "vcodec": "none",
+                      "abr": 48.0,
+                      "format_id": "139"
+                    }
+                    """.trimIndent()
+                )
+                YtDlpRawResponse(out = "", err = "", exitCode = 0)
+            }
+        )
+        val adapter = createAdapter(engine, prefsRepo, dispatcher, logger).also {
+            it.localMediaProber = { YtDlpExtractorAdapter.LocalFileProbe(durationMs = 180_000L, bitrateKbps = 48) }
+        }
+
+        val events = adapter.download(
+            DownloadRequest("p_low", "https://www.youtube.com/watch?v=abc123def45", DownloadMode.SINGLE_AUDIO, dir.absolutePath)
+        ).toList()
+
+        val completed = events.last() as DownloadProgress.Completed
+        assertEquals("HE-AAC", completed.result.audioProbe.audioCodec)
+        assertEquals(48, completed.result.audioProbe.audioBitrateKbps)
+        assertEquals("139", completed.result.audioProbe.sourceFormatId)
+        assertEquals(
+            "Degraded fallback client must NOT be promoted to sticky cache",
+            null,
+            adapter.workingClientCache.getValidClient()
+        )
+        assertEquals(1, logger.entries.size)
+        val warning = logger.entries.single()
+        assertEquals(DiagnosticSeverity.WARNING, warning.severity)
+        assertEquals(DiagnosticCategory.DOWNLOAD_EXTRACTOR, warning.category)
+        assertEquals("download_low_quality_fallback", warning.operation)
+        assertTrue(warning.technicalDetails.contains("139"))
+        assertTrue(warning.technicalDetails.contains("48"))
+    }
+
+    @Test(timeout = 15_000L)
+    fun `sticky client delivering degraded quality is cleared from WorkingPlayerClientCache`() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val prefsRepo = InMemoryPreferencesRepository()
+        val logger = RecordingDiagnosticLogger()
+        val dir = File(tempDir, "sticky_degraded").apply { mkdirs() }
+
+        val engine = FakeYtDlpEngine(
+            onlineUpdateCompleted = true,
+            installedVersion = "2026.03.21",
+            executeHandler = { request, _, _ ->
+                val outDir = File(request.getOption("-o")!!).parentFile!!.apply { mkdirs() }
+                File(outDir, "Muxed [abc123def45].mp4").writeBytes(ByteArray(1024) { 1 })
+                File(outDir, "Muxed [abc123def45].info.json").writeText(
+                    """
+                    {
+                      "id": "abc123def45",
+                      "title": "Degraded Muxed",
+                      "duration": 180.0,
+                      "acodec": "mp4a.40.2",
+                      "vcodec": "avc1",
+                      "abr": 96.0,
+                      "format_id": "18"
+                    }
+                    """.trimIndent()
+                )
+                YtDlpRawResponse(out = "", err = "", exitCode = 0)
+            }
+        )
+        val adapter = createAdapter(engine, prefsRepo, dispatcher, logger).also {
+            it.workingClientCache.recordSuccess(YtDlpExtractorAdapter.FALLBACK_CLIENTS_PRIMARY)
+            // Simulated combined video+audio bitrate of 2500 kbps must NOT be reported as audioBitrateKbps!
+            it.localMediaProber = { YtDlpExtractorAdapter.LocalFileProbe(durationMs = 180_000L, bitrateKbps = 2500) }
+        }
+
+        val events = adapter.download(sampleVideoRequest(dir)).toList()
+
+        val completed = events.last() as DownloadProgress.Completed
+        assertEquals(96, completed.result.audioProbe.audioBitrateKbps)
+        assertEquals("18", completed.result.audioProbe.sourceFormatId)
+        assertEquals(null, adapter.workingClientCache.getValidClient())
+        assertEquals(1, logger.entries.size)
+        assertEquals(DiagnosticSeverity.WARNING, logger.entries.single().severity)
+    }
+
+    @Test
+    fun `resolveAudioStreamProbe avoids cover inflation on m4a and uses math fallback only on coverless containers`() {
+        // M4A with no retriever bitrate and no info.json abr -> must NOT use fileSize*8/duration (could include cover art).
+        val m4aProbe = YtDlpExtractorAdapter.resolveAudioStreamProbe(
+            downloadedFileName = "track.m4a",
+            mediaType = com.personal.tunevault.domain.model.MediaType.AUDIO,
+            durationMs = 10_000L,
+            fileSizeBytes = 600_000L,
+            localBitrateKbps = null,
+            videoInfo = null
+        )
+        assertEquals("AAC", m4aProbe.audioCodec)
+        assertEquals(null, m4aProbe.audioBitrateKbps)
+
+        // Opus (coverless) with no retriever bitrate and no info.json abr -> safe math fallback: 200_000 * 8 / 10_000 = 160 kbps.
+        val opusProbe = YtDlpExtractorAdapter.resolveAudioStreamProbe(
+            downloadedFileName = "track.opus",
+            mediaType = com.personal.tunevault.domain.model.MediaType.AUDIO,
+            durationMs = 10_000L,
+            fileSizeBytes = 200_000L,
+            localBitrateKbps = null,
+            videoInfo = null
+        )
+        assertEquals("OPUS", opusProbe.audioCodec)
+        assertEquals(160, opusProbe.audioBitrateKbps)
+    }
+
     private fun createAdapter(
         engine: FakeYtDlpEngine,
         prefsRepo: InMemoryPreferencesRepository,

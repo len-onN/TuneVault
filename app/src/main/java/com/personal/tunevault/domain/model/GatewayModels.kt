@@ -96,7 +96,13 @@ data class VideoInfo(
     val description: String? = null,
     val availableHeights: List<Int> = emptyList(),
     val chapters: List<VideoChapterInfo> = emptyList(),
-    val isPartialPreview: Boolean = false
+    val isPartialPreview: Boolean = false,
+    val selectedAudioCodec: String? = null,
+    val selectedAudioBitrateKbps: Double? = null,
+    val selectedTotalBitrateKbps: Double? = null,
+    val selectedAudioSampleRateHz: Int? = null,
+    val selectedFormatId: String? = null,
+    val selectedVideoCodec: String? = null
 )
 
 /**
@@ -160,13 +166,20 @@ data class VideoComment(
     val isPinned: Boolean = false
 )
 
+data class AudioStreamProbe(
+    val audioCodec: String? = null,
+    val audioBitrateKbps: Int? = null,
+    val sourceFormatId: String? = null,
+    val wasReencoded: Boolean = false
+)
+
 data class DownloadRequest(
     val processId: String,
     val url: String,
     val mode: DownloadMode,
     val outputDirectoryPath: String,
     val videoQuality: VideoQuality? = null,
-    val audioFormat: AudioFormat = AudioFormat.M4A,
+    val audioFormat: AudioFormat = AudioFormat.AUTO,
     val trimStartMs: Long? = null,
     val trimEndMs: Long? = null
 )
@@ -191,7 +204,8 @@ data class DownloadResult(
     val mediaType: MediaType,
     val durationMs: Long,
     val fileSizeBytes: Long,
-    val videoInfo: VideoInfo? = null
+    val videoInfo: VideoInfo? = null,
+    val audioProbe: AudioStreamProbe = AudioStreamProbe()
 )
 
 data class ExtractorUpdateStatus(
@@ -230,7 +244,8 @@ sealed interface SliceProgress {
 data class SlicedTrackOutput(
     val segment: SliceSegment,
     val safEntry: SafFileEntry,
-    val partialHashHex: String
+    val partialHashHex: String,
+    val audioProbe: AudioStreamProbe = AudioStreamProbe()
 )
 
 data class SafFileEntry(
@@ -257,7 +272,9 @@ data class LocalMediaMetadata(
     val artist: String?,
     val album: String?,
     val trackNumber: Int?,
-    val durationMs: Long
+    val durationMs: Long,
+    val audioCodec: String? = null,
+    val audioBitrateKbps: Int? = null
 )
 
 data class PlaybackState(

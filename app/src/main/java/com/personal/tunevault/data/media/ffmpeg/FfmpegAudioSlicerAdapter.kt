@@ -1,6 +1,7 @@
 package com.personal.tunevault.data.media.ffmpeg
 
 import android.content.Context
+import android.media.MediaMetadataRetriever
 import com.personal.tunevault.core.common.AppResult
 import com.personal.tunevault.core.common.DispatcherProvider
 import com.personal.tunevault.core.common.DomainError
@@ -10,6 +11,7 @@ import com.personal.tunevault.data.media.NativeBinaryEnvironment
 import com.personal.tunevault.data.media.NativeBinaryInitializer
 import com.personal.tunevault.data.remote.musicbrainz.MusicBrainzApiClient
 import com.personal.tunevault.data.remote.musicbrainz.MusicBrainzHttpClient
+import com.personal.tunevault.domain.model.AudioStreamProbe
 import com.personal.tunevault.domain.model.DiagnosticCategory
 import com.personal.tunevault.domain.model.DiagnosticLogEntry
 import com.personal.tunevault.domain.model.DiagnosticSeverity
@@ -20,6 +22,7 @@ import com.personal.tunevault.domain.service.AudioSlicerGateway
 import com.personal.tunevault.domain.service.DiagnosticLogger
 import com.personal.tunevault.domain.service.NoOpDiagnosticLogger
 import com.personal.tunevault.domain.service.StorageGateway
+import com.personal.tunevault.domain.util.AudioQualityClassifier
 import dagger.hilt.android.qualifiers.ApplicationContext
 import io.ktor.client.HttpClient
 import io.ktor.client.request.get
@@ -31,6 +34,7 @@ import java.io.File
 import java.util.concurrent.ConcurrentHashMap
 import javax.inject.Inject
 import javax.inject.Singleton
+import kotlin.math.roundToInt
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flow
@@ -57,6 +61,14 @@ class FfmpegAudioSlicerAdapter @Inject constructor(
     private val cancelledProcessIds = ConcurrentHashMap.newKeySet<String>()
 
     internal var clock: () -> Long = { System.currentTimeMillis() }
+
+    internal var processRunner: suspend (
+        processId: String?,
+        env: NativeBinaryEnvironment,
+        args: List<String>
+    ) -> FfmpegProcessResult = ::runFfmpegProcess
+
+    internal var localAudioProber: (File, Boolean) -> AudioStreamProbe = ::probeSlicedTrackFile
 
     override suspend fun detectSilences(
         inputFilePath: String,
@@ -97,11 +109,7 @@ class FfmpegAudioSlicerAdapter @Inject constructor(
                 minDurationSec = minDurationSec
             )
 
-            val result = runFfmpegProcess(
-                processId = null,
-                env = env,
-                args = args
-            )
+            val result = processRunner(null, env, args)
             if (result.exitCode != 0) {
                 val summary = "FFmpeg silencedetect falhou (código ${result.exitCode}): ${result.output.takeLast(MAX_ERROR_CHARS)}"
                 diagnosticLogger.record(
@@ -204,19 +212,23 @@ class FfmpegAudioSlicerAdapter @Inject constructor(
                 val tempSliceFile = File(workDir, "slice_${index + 1}.${spec.extension}")
                 createdTempFiles += tempSliceFile
 
-                val sliceResult = executeSliceWithFallback(
+                val sliceExecution = executeSliceWithFallback(
                     processId = request.processId,
                     env = env,
                     sourceFilePath = sourceFile.absolutePath,
                     tempOutputFile = tempSliceFile,
                     segment = segment,
+                    trackIndex = index + 1,
                     totalTracks = totalTracks,
                     albumTitle = request.albumTitle,
                     artistName = request.artistName,
+                    targetRelativePath = request.targetRelativePath,
                     coverArtPath = localCoverFile?.absolutePath,
                     requestedFormat = request.outputFormat,
-                    canCopyInitially = spec.streamCopy
+                    canCopyInitially = spec.streamCopy,
+                    supportsEmbeddedCoverStream = spec.supportsEmbeddedCoverStream
                 )
+                val sliceResult = sliceExecution.processResult
 
                 if (request.processId in cancelledProcessIds) {
                     emit(SliceProgress.Cancelled)
@@ -243,6 +255,8 @@ class FfmpegAudioSlicerAdapter @Inject constructor(
                     emit(SliceProgress.Failed(failureMessage))
                     return@flow
                 }
+
+                val audioProbe = localAudioProber(tempSliceFile, sliceExecution.wasReencoded)
 
                 val targetFileName = commandBuilder.buildTargetSafFileName(
                     trackNumber = segment.trackNumber,
@@ -300,7 +314,8 @@ class FfmpegAudioSlicerAdapter @Inject constructor(
                 outputs += SlicedTrackOutput(
                     segment = segment,
                     safEntry = safEntry,
-                    partialHashHex = hashHex
+                    partialHashHex = hashHex,
+                    audioProbe = audioProbe
                 )
             }
 
@@ -376,11 +391,7 @@ class FfmpegAudioSlicerAdapter @Inject constructor(
             trackTotal = trackTotal
         )
 
-        val result = runFfmpegProcess(
-            processId = null,
-            env = env,
-            args = args
-        )
+        val result = processRunner(null, env, args)
 
         if (result.exitCode != 0 || !tempOutput.exists() || tempOutput.length() == 0L) {
             runCatching { tempOutput.delete() }
@@ -435,39 +446,94 @@ class FfmpegAudioSlicerAdapter @Inject constructor(
         killProcess(processId)
     }
 
+    /**
+     * 4-stage Lossless-First FFmpeg slicing ladder (ADR-07 Part B.2):
+     * - Stage 1: `-c:a copy` + embedded cover art
+     * - Stage 2: `-c:a copy` WITHOUT cover art (+ WARNING) — preserves 100% original audio
+     * - Stage 3: high-quality re-encode + embedded cover art (+ WARNING when copy failed)
+     * - Stage 4: high-quality re-encode WITHOUT cover art (+ WARNING)
+     */
     private suspend fun executeSliceWithFallback(
         processId: String,
         env: NativeBinaryEnvironment,
         sourceFilePath: String,
         tempOutputFile: File,
         segment: com.personal.tunevault.domain.model.SliceSegment,
+        trackIndex: Int,
         totalTracks: Int,
         albumTitle: String,
         artistName: String?,
+        targetRelativePath: String,
         coverArtPath: String?,
         requestedFormat: com.personal.tunevault.domain.model.AudioFormat?,
-        canCopyInitially: Boolean
-    ): FfmpegProcessResult {
-        val primaryArgs = commandBuilder.buildTrackSliceArgs(
-            sourceFilePath = sourceFilePath,
-            tempOutputFilePath = tempOutputFile.absolutePath,
-            segment = segment,
-            totalTracks = totalTracks,
-            albumTitle = albumTitle,
-            artistName = artistName,
-            coverArtPath = coverArtPath,
-            requestedFormat = requestedFormat,
-            forceReencode = false
-        )
-        val primaryResult = runFfmpegProcess(processId, env, primaryArgs)
-        if (primaryResult.exitCode == 0 && tempOutputFile.exists() && tempOutputFile.length() > 0L) {
-            return primaryResult
-        }
-        if (processId in cancelledProcessIds) return primaryResult
+        canCopyInitially: Boolean,
+        supportsEmbeddedCoverStream: Boolean
+    ): SliceExecutionResult {
+        val hasEmbeddableCover = !coverArtPath.isNullOrBlank() && supportsEmbeddedCoverStream
+        val stageOutputs = mutableListOf<String>()
+
+        fun isSucceeded(result: FfmpegProcessResult): Boolean =
+            result.exitCode == 0 && tempOutputFile.exists() && tempOutputFile.length() > 0L
 
         if (canCopyInitially) {
+            // Stage 1 (Ideal): lossless stream copy + cover art (when applicable).
+            val stage1Args = commandBuilder.buildTrackSliceArgs(
+                sourceFilePath = sourceFilePath,
+                tempOutputFilePath = tempOutputFile.absolutePath,
+                segment = segment,
+                totalTracks = totalTracks,
+                albumTitle = albumTitle,
+                artistName = artistName,
+                coverArtPath = coverArtPath,
+                requestedFormat = requestedFormat,
+                forceReencode = false
+            )
+            val stage1Result = processRunner(processId, env, stage1Args)
+            if (isSucceeded(stage1Result) || processId in cancelledProcessIds) {
+                return SliceExecutionResult(stage1Result, wasReencoded = false)
+            }
+            stageOutputs += "=== Stage1(copy+cover, exit=${stage1Result.exitCode}) ===\n${stage1Result.output.trim()}"
+
+            // Stage 2 (Lossless Audio Preservation): stream copy WITHOUT cover art before ever re-encoding.
+            if (hasEmbeddableCover) {
+                runCatching { tempOutputFile.delete() }
+                val stage2Args = commandBuilder.buildTrackSliceArgs(
+                    sourceFilePath = sourceFilePath,
+                    tempOutputFilePath = tempOutputFile.absolutePath,
+                    segment = segment,
+                    totalTracks = totalTracks,
+                    albumTitle = albumTitle,
+                    artistName = artistName,
+                    coverArtPath = null,
+                    requestedFormat = requestedFormat,
+                    forceReencode = false
+                )
+                val stage2Result = processRunner(processId, env, stage2Args)
+                if (isSucceeded(stage2Result)) {
+                    diagnosticLogger.record(
+                        DiagnosticLogEntry(
+                            timestampEpochMs = clock(),
+                            severity = DiagnosticSeverity.WARNING,
+                            category = DiagnosticCategory.FFMPEG_PROCESSING,
+                            operation = "sliceAlbum.losslessCoverFallback",
+                            summaryMessage = "Capa não embutida no container de '${segment.title}'; áudio preservado 100% lossless (-c:a copy).",
+                            technicalDetails = stageOutputs.joinToString("\n\n"),
+                            targetUrlOrPath = targetRelativePath.ifBlank { sourceFilePath },
+                            contextTitle = "$albumTitle — ${segment.title}",
+                            stageOrAttempt = "track=$trackIndex/$totalTracks, Stage1(copy+cover) -> Stage2(copy_no_cover)"
+                        )
+                    )
+                    return SliceExecutionResult(stage2Result, wasReencoded = false)
+                }
+                if (processId in cancelledProcessIds) {
+                    return SliceExecutionResult(stage2Result, wasReencoded = false)
+                }
+                stageOutputs += "=== Stage2(copy_no_cover, exit=${stage2Result.exitCode}) ===\n${stage2Result.output.trim()}"
+            }
+
+            // Stage 3 (Contingency): re-encode + cover art (only reached if lossless -c:a copy failed).
             runCatching { tempOutputFile.delete() }
-            val reencodeArgs = commandBuilder.buildTrackSliceArgs(
+            val stage3Args = commandBuilder.buildTrackSliceArgs(
                 sourceFilePath = sourceFilePath,
                 tempOutputFilePath = tempOutputFile.absolutePath,
                 segment = segment,
@@ -478,16 +544,85 @@ class FfmpegAudioSlicerAdapter @Inject constructor(
                 requestedFormat = requestedFormat,
                 forceReencode = true
             )
-            val reencodeResult = runFfmpegProcess(processId, env, reencodeArgs)
-            if (reencodeResult.exitCode == 0 && tempOutputFile.exists() && tempOutputFile.length() > 0L) {
-                return reencodeResult
+            val stage3Result = processRunner(processId, env, stage3Args)
+            if (isSucceeded(stage3Result)) {
+                diagnosticLogger.record(
+                    DiagnosticLogEntry(
+                        timestampEpochMs = clock(),
+                        severity = DiagnosticSeverity.WARNING,
+                        category = DiagnosticCategory.FFMPEG_PROCESSING,
+                        operation = "sliceAlbum.reencodeFallback",
+                        summaryMessage = "Cópia direta (-c:a copy) falhou em '${segment.title}'; faixa exportada via re-encode de alta fidelidade.",
+                        technicalDetails = stageOutputs.joinToString("\n\n"),
+                        targetUrlOrPath = targetRelativePath.ifBlank { sourceFilePath },
+                        contextTitle = "$albumTitle — ${segment.title}",
+                        stageOrAttempt = "track=$trackIndex/$totalTracks, Stage3(reencode+cover)"
+                    )
+                )
+                return SliceExecutionResult(stage3Result, wasReencoded = true)
             }
-            if (processId in cancelledProcessIds) return reencodeResult
+            if (processId in cancelledProcessIds) {
+                return SliceExecutionResult(stage3Result, wasReencoded = true)
+            }
+            stageOutputs += "=== Stage3(reencode+cover, exit=${stage3Result.exitCode}) ===\n${stage3Result.output.trim()}"
+
+            // Stage 4 (Last Resort): re-encode WITHOUT cover art.
+            if (hasEmbeddableCover) {
+                runCatching { tempOutputFile.delete() }
+                val stage4Args = commandBuilder.buildTrackSliceArgs(
+                    sourceFilePath = sourceFilePath,
+                    tempOutputFilePath = tempOutputFile.absolutePath,
+                    segment = segment,
+                    totalTracks = totalTracks,
+                    albumTitle = albumTitle,
+                    artistName = artistName,
+                    coverArtPath = null,
+                    requestedFormat = requestedFormat,
+                    forceReencode = true
+                )
+                val stage4Result = processRunner(processId, env, stage4Args)
+                if (isSucceeded(stage4Result)) {
+                    diagnosticLogger.record(
+                        DiagnosticLogEntry(
+                            timestampEpochMs = clock(),
+                            severity = DiagnosticSeverity.WARNING,
+                            category = DiagnosticCategory.FFMPEG_PROCESSING,
+                            operation = "sliceAlbum.reencodeNoCoverFallback",
+                            summaryMessage = "Faixa '${segment.title}' exportada via re-encode sem capa embutida após falhas nos estágios anteriores.",
+                            technicalDetails = stageOutputs.joinToString("\n\n"),
+                            targetUrlOrPath = targetRelativePath.ifBlank { sourceFilePath },
+                            contextTitle = "$albumTitle — ${segment.title}",
+                            stageOrAttempt = "track=$trackIndex/$totalTracks, Stage4(reencode_no_cover)"
+                        )
+                    )
+                }
+                return SliceExecutionResult(stage4Result, wasReencoded = true)
+            }
+
+            return SliceExecutionResult(stage3Result, wasReencoded = true)
         }
 
-        if (!coverArtPath.isNullOrBlank()) {
+        // Explicit conversion requested (canCopyInitially == false): Stage 3 -> Stage 4.
+        val stage3Args = commandBuilder.buildTrackSliceArgs(
+            sourceFilePath = sourceFilePath,
+            tempOutputFilePath = tempOutputFile.absolutePath,
+            segment = segment,
+            totalTracks = totalTracks,
+            albumTitle = albumTitle,
+            artistName = artistName,
+            coverArtPath = coverArtPath,
+            requestedFormat = requestedFormat,
+            forceReencode = true
+        )
+        val stage3Result = processRunner(processId, env, stage3Args)
+        if (isSucceeded(stage3Result) || processId in cancelledProcessIds) {
+            return SliceExecutionResult(stage3Result, wasReencoded = true)
+        }
+        stageOutputs += "=== Stage3(reencode+cover, exit=${stage3Result.exitCode}) ===\n${stage3Result.output.trim()}"
+
+        if (hasEmbeddableCover) {
             runCatching { tempOutputFile.delete() }
-            val noCoverArgs = commandBuilder.buildTrackSliceArgs(
+            val stage4Args = commandBuilder.buildTrackSliceArgs(
                 sourceFilePath = sourceFilePath,
                 tempOutputFilePath = tempOutputFile.absolutePath,
                 segment = segment,
@@ -498,10 +633,72 @@ class FfmpegAudioSlicerAdapter @Inject constructor(
                 requestedFormat = requestedFormat,
                 forceReencode = true
             )
-            return runFfmpegProcess(processId, env, noCoverArgs)
+            val stage4Result = processRunner(processId, env, stage4Args)
+            if (isSucceeded(stage4Result)) {
+                diagnosticLogger.record(
+                    DiagnosticLogEntry(
+                        timestampEpochMs = clock(),
+                        severity = DiagnosticSeverity.WARNING,
+                        category = DiagnosticCategory.FFMPEG_PROCESSING,
+                        operation = "sliceAlbum.reencodeNoCoverFallback",
+                        summaryMessage = "Capa não embutida no container convertido de '${segment.title}'; faixa exportada sem stream de capa.",
+                        technicalDetails = stageOutputs.joinToString("\n\n"),
+                        targetUrlOrPath = targetRelativePath.ifBlank { sourceFilePath },
+                        contextTitle = "$albumTitle — ${segment.title}",
+                        stageOrAttempt = "track=$trackIndex/$totalTracks, Stage3(reencode+cover) -> Stage4(reencode_no_cover)"
+                    )
+                )
+            }
+            return SliceExecutionResult(stage4Result, wasReencoded = true)
         }
 
-        return primaryResult
+        return SliceExecutionResult(stage3Result, wasReencoded = true)
+    }
+
+    private fun probeSlicedTrackFile(file: File, wasReencoded: Boolean): AudioStreamProbe {
+        val ext = file.extension.lowercase()
+        val retriever = MediaMetadataRetriever()
+        return try {
+            retriever.setDataSource(file.absolutePath)
+            val durationMs = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)
+                ?.trim()
+                ?.toLongOrNull()
+                ?.coerceAtLeast(0L)
+                ?: 0L
+            val retrieverBitrate = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_BITRATE)
+                ?.trim()
+                ?.toLongOrNull()
+                ?.let { bitsPerSec -> (bitsPerSec / 1_000.0).roundToInt() }
+                ?.takeIf { it in MIN_VALID_BITRATE_KBPS..MAX_VALID_BITRATE_KBPS }
+            val mimeType = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_MIMETYPE)
+            val codec = AudioQualityClassifier.codecFromExtension(ext)
+                ?: AudioQualityClassifier.normalizeCodec(mimeType)
+            val mathFallbackBitrate = if (
+                retrieverBitrate == null &&
+                ext in COVERLESS_AUDIO_EXTENSIONS &&
+                durationMs >= 1_000L &&
+                file.length() > 0L
+            ) {
+                ((file.length() * 8L) / durationMs)
+                    .toInt()
+                    .takeIf { it in MIN_VALID_BITRATE_KBPS..MAX_VALID_BITRATE_KBPS }
+            } else {
+                null
+            }
+            AudioStreamProbe(
+                audioCodec = codec,
+                audioBitrateKbps = retrieverBitrate ?: mathFallbackBitrate,
+                wasReencoded = wasReencoded
+            )
+        } catch (_: Exception) {
+            AudioStreamProbe(
+                audioCodec = AudioQualityClassifier.codecFromExtension(ext),
+                audioBitrateKbps = null,
+                wasReencoded = wasReencoded
+            )
+        } finally {
+            runCatching { retriever.release() }
+        }
     }
 
     private suspend fun resolveCoverArtFile(
@@ -519,7 +716,8 @@ class FfmpegAudioSlicerAdapter @Inject constructor(
                 if (!response.status.isSuccess()) return null
                 val bytes = response.readRawBytes()
                 if (bytes.isEmpty()) return null
-                val target = File(workDir, "cover_download.jpg")
+                val detectedExt = ImageFormatSniffer.detectExtension(bytes, raw)
+                val target = File(workDir, "cover_download.$detectedExt")
                 target.writeBytes(bytes)
                 target
             } catch (e: CancellationException) {
@@ -605,13 +803,21 @@ class FfmpegAudioSlicerAdapter @Inject constructor(
         }
     }
 
-    private data class FfmpegProcessResult(
+    internal data class FfmpegProcessResult(
         val exitCode: Int,
         val output: String
+    )
+
+    private data class SliceExecutionResult(
+        val processResult: FfmpegProcessResult,
+        val wasReencoded: Boolean
     )
 
     companion object {
         private const val MAX_CAPTURED_OUTPUT_CHARS = 256_000
         private const val MAX_ERROR_CHARS = 400
+        private const val MIN_VALID_BITRATE_KBPS = 16
+        private const val MAX_VALID_BITRATE_KBPS = 5_000
+        private val COVERLESS_AUDIO_EXTENSIONS = setOf("opus", "ogg", "wav", "aac")
     }
 }

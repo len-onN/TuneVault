@@ -23,7 +23,20 @@ class UserPreferencesDataStoreTest {
     fun `returns defaults when preferences file is empty`() = runTest {
         val prefs = UserPreferencesDataStore(InMemoryPreferencesDataStore())
 
-        assertEquals(UserPreferences(), prefs.getPreferences())
+        val result = prefs.getPreferences()
+        assertEquals(UserPreferences(), result)
+        assertEquals(AudioFormat.AUTO, result.defaultAudioFormat)
+    }
+
+    @Test
+    fun `preserves explicitly persisted legacy M4A preference`() = runTest {
+        val dataStore = InMemoryPreferencesDataStore()
+        dataStore.edit { mutable ->
+            mutable[stringPreferencesKey("default_audio_format")] = "M4A"
+        }
+
+        val prefs = UserPreferencesDataStore(dataStore).getPreferences()
+        assertEquals(AudioFormat.M4A, prefs.defaultAudioFormat)
     }
 
     @Test
@@ -66,7 +79,7 @@ class UserPreferencesDataStoreTest {
         val prefs = UserPreferencesDataStore(dataStore).getPreferences()
 
         assertEquals(VideoQuality.P720, prefs.defaultVideoQuality)
-        assertEquals(AudioFormat.M4A, prefs.defaultAudioFormat)
+        assertEquals(AudioFormat.AUTO, prefs.defaultAudioFormat)
     }
 
     private class InMemoryPreferencesDataStore(
