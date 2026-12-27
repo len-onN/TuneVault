@@ -181,6 +181,76 @@ class DrainDownloadQueueUseCaseTest {
         assertEquals(DownloadStatus.CANCELLED, taskRepo.getTaskById("t2")?.status)
     }
 
+    @Test
+    fun `uses 650ms default delay and does not add extra delay after skipped cancelled task`() = runTest {
+        assertEquals(650L, DrainDownloadQueueUseCase.DEFAULT_INTER_TASK_DELAY_MS)
+
+        val taskRepo = InMemoryDownloadTaskRepository()
+        val executionOrder = mutableListOf<String>()
+        val recordedDelays = mutableListOf<Long>()
+
+        taskRepo.upsertTasks(
+            listOf(
+                DownloadTask("t1", "https://www.youtube.com/watch?v=vid00000001", "Track 1", DownloadMode.SINGLE_AUDIO, createdAtEpochMs = 1L),
+                DownloadTask("t2", "https://www.youtube.com/watch?v=vid00000002", "Track 2", DownloadMode.SINGLE_AUDIO, createdAtEpochMs = 2L),
+                DownloadTask("t3", "https://www.youtube.com/watch?v=vid00000003", "Track 3", DownloadMode.SINGLE_AUDIO, createdAtEpochMs = 3L)
+            )
+        )
+
+        val extractor = object : VideoExtractorGateway {
+            override suspend fun ensureInitialized() = AppResult.Success(Unit)
+            override suspend fun fetchVideoInfo(url: String) = AppResult.Failure(DomainError.NotFound("unused"))
+            override suspend fun fetchTopComments(url: String, maxComments: Int) = AppResult.Success(emptyList<VideoComment>())
+            override fun download(request: DownloadRequest): Flow<DownloadProgress> {
+                executionOrder += request.processId
+                return flowOf(
+                    DownloadProgress.Completed(
+                        DownloadResult(
+                            outputFilePath = "/cache/${request.processId}.m4a",
+                            fileName = "${request.processId}.m4a",
+                            mediaType = MediaType.AUDIO,
+                            durationMs = 60_000L,
+                            fileSizeBytes = 500L
+                        )
+                    )
+                )
+            }
+            override suspend fun cancelProcess(processId: String) = Unit
+            override suspend fun updateExtractor() = AppResult.Success(ExtractorUpdateStatus(false, message = "ok"))
+            override suspend fun getExtractorVersion(): String? = null
+        }
+
+        val runner = RunDownloadTaskUseCase(
+            videoExtractorGateway = extractor,
+            storageGateway = NoOpStorageGateway(),
+            downloadTaskRepository = taskRepo,
+            mediaRepository = NoOpMediaRepository(),
+            chapterRepository = NoOpChapterRepository(),
+            playlistRepository = NoOpPlaylistRepository(),
+            slicingDraftRepository = NoOpDraftRepository(),
+            preferencesRepository = ConstantPrefsRepository(UserPreferences(primaryRootUri = "content://tree/root"))
+        )
+
+        val drainer = DrainDownloadQueueUseCase(
+            downloadTaskRepository = taskRepo,
+            runDownloadTaskUseCase = runner,
+            delayFn = { ms ->
+                recordedDelays += ms
+                if (recordedDelays.size == 1) {
+                    // Cancel t2 during the pause after t1; t3 should run next without a second pause.
+                    taskRepo.updateProgress("t2", DownloadStatus.CANCELLED, 0, null)
+                }
+            }
+        )
+
+        val summary = drainer(outputDirectoryProvider = { "/cache/${it.id}" })
+
+        assertEquals(listOf("t1", "t3"), executionOrder)
+        assertEquals(listOf(650L), recordedDelays)
+        assertEquals(2, summary.succeededCount)
+        assertEquals(DownloadStatus.CANCELLED, taskRepo.getTaskById("t2")?.status)
+    }
+
     private class NoOpStorageGateway : StorageGateway {
         override suspend fun persistTreePermission(treeUri: String) = AppResult.Success(MonitoredRoot(1L, treeUri, "Root", true))
         override suspend fun listSubfolders(treeUri: String) = AppResult.Success(emptyList<String>())

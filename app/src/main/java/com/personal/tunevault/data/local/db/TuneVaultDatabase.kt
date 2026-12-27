@@ -4,12 +4,14 @@ import androidx.room.Database
 import androidx.room.RoomDatabase
 import androidx.room.migration.Migration
 import androidx.sqlite.db.SupportSQLiteDatabase
+import com.personal.tunevault.data.local.db.dao.DiagnosticLogDao
 import com.personal.tunevault.data.local.db.dao.DownloadTaskDao
 import com.personal.tunevault.data.local.db.dao.MediaChapterDao
 import com.personal.tunevault.data.local.db.dao.MediaItemDao
 import com.personal.tunevault.data.local.db.dao.MonitoredRootDao
 import com.personal.tunevault.data.local.db.dao.PlaylistDao
 import com.personal.tunevault.data.local.db.dao.SlicingDraftDao
+import com.personal.tunevault.data.local.db.entity.DiagnosticLogEntity
 import com.personal.tunevault.data.local.db.entity.DownloadTaskEntity
 import com.personal.tunevault.data.local.db.entity.MediaChapterEntity
 import com.personal.tunevault.data.local.db.entity.MediaItemEntity
@@ -26,9 +28,10 @@ import com.personal.tunevault.data.local.db.entity.SlicingDraftEntity
         PlaylistEntity::class,
         PlaylistEntryEntity::class,
         DownloadTaskEntity::class,
-        SlicingDraftEntity::class
+        SlicingDraftEntity::class,
+        DiagnosticLogEntity::class
     ],
-    version = 2,
+    version = 3,
     exportSchema = true
 )
 abstract class TuneVaultDatabase : RoomDatabase() {
@@ -38,6 +41,7 @@ abstract class TuneVaultDatabase : RoomDatabase() {
     abstract fun playlistDao(): PlaylistDao
     abstract fun downloadTaskDao(): DownloadTaskDao
     abstract fun slicingDraftDao(): SlicingDraftDao
+    abstract fun diagnosticLogDao(): DiagnosticLogDao
 
     companion object {
         const val DATABASE_NAME = "tunevault.db"
@@ -57,6 +61,44 @@ abstract class TuneVaultDatabase : RoomDatabase() {
                 db.execSQL("ALTER TABLE download_tasks ADD COLUMN trackTotal INTEGER")
                 db.execSQL(
                     "CREATE INDEX IF NOT EXISTS `index_download_tasks_batchId` ON `download_tasks` (`batchId`)"
+                )
+            }
+        }
+
+        /**
+         * Non-destructive migration adding the `diagnostic_logs` ring-buffer table and its
+         * lookup indices for timestamp ordering and task/batch correlation (Session 18, ADR-06).
+         */
+        val MIGRATION_2_3: Migration = object : Migration(2, 3) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `diagnostic_logs` (
+                        `id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        `timestampEpochMs` INTEGER NOT NULL,
+                        `severity` TEXT NOT NULL,
+                        `category` TEXT NOT NULL,
+                        `operation` TEXT NOT NULL,
+                        `summaryMessage` TEXT NOT NULL,
+                        `technicalDetails` TEXT NOT NULL,
+                        `targetUrlOrPath` TEXT,
+                        `contextTitle` TEXT,
+                        `taskId` TEXT,
+                        `batchId` TEXT,
+                        `stageOrAttempt` TEXT,
+                        `extractorVersion` TEXT,
+                        `appVersion` TEXT NOT NULL
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `index_diagnostic_logs_timestampEpochMs` ON `diagnostic_logs` (`timestampEpochMs`)"
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `index_diagnostic_logs_taskId` ON `diagnostic_logs` (`taskId`)"
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `index_diagnostic_logs_batchId` ON `diagnostic_logs` (`batchId`)"
                 )
             }
         }

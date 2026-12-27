@@ -4,6 +4,9 @@ import app.cash.turbine.test
 import com.personal.tunevault.core.common.AppResult
 import com.personal.tunevault.core.common.DomainError
 import com.personal.tunevault.domain.model.AudioFormat
+import com.personal.tunevault.domain.model.DiagnosticCategory
+import com.personal.tunevault.domain.model.DiagnosticLogEntry
+import com.personal.tunevault.domain.model.DiagnosticSeverity
 import com.personal.tunevault.domain.model.DownloadMode
 import com.personal.tunevault.domain.model.DownloadProgress
 import com.personal.tunevault.domain.model.DownloadRequest
@@ -27,6 +30,8 @@ import com.personal.tunevault.domain.model.VideoChapterInfo
 import com.personal.tunevault.domain.model.VideoComment
 import com.personal.tunevault.domain.model.VideoInfo
 import com.personal.tunevault.domain.model.VideoQuality
+import com.personal.tunevault.domain.model.VideoQuickPreview
+import com.personal.tunevault.domain.repository.DiagnosticLogRepository
 import com.personal.tunevault.domain.repository.MediaRepository
 import com.personal.tunevault.domain.repository.PlaylistRepository
 import com.personal.tunevault.domain.repository.SlicingDraftRepository
@@ -37,6 +42,7 @@ import com.personal.tunevault.domain.service.EnqueueAlbumSliceParams
 import com.personal.tunevault.domain.service.LibraryScannerGateway
 import com.personal.tunevault.domain.service.StorageGateway
 import com.personal.tunevault.domain.service.VideoExtractorGateway
+import com.personal.tunevault.domain.service.YoutubeQuickPreviewGateway
 import com.personal.tunevault.domain.usecase.ReconcileLibraryUseCase
 import com.personal.tunevault.domain.usecase.download.EnqueueDownloadUseCase
 import com.personal.tunevault.domain.usecase.download.EnqueuePlaylistBatchUseCase
@@ -50,6 +56,8 @@ import com.personal.tunevault.domain.usecase.storage.RenameFolderUseCase
 import com.personal.tunevault.domain.util.FolderPathUtils
 import com.personal.tunevault.domain.model.ReconciliationReport
 import com.personal.tunevault.testing.MainDispatcherRule
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -57,6 +65,7 @@ import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.test.advanceUntilIdle
+import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -128,7 +137,8 @@ class DownloadViewModelTest {
             ),
             downloadTaskRepository = taskRepo,
             downloadScheduler = scheduler,
-            slicingDraftRepository = drafts
+            slicingDraftRepository = drafts,
+            diagnosticLogRepository = FakeDiagnosticLogRepository()
         )
         advanceUntilIdle()
 
@@ -244,7 +254,8 @@ class DownloadViewModelTest {
             ),
             downloadTaskRepository = taskRepo,
             downloadScheduler = scheduler,
-            slicingDraftRepository = drafts
+            slicingDraftRepository = drafts,
+            diagnosticLogRepository = FakeDiagnosticLogRepository()
         )
         advanceUntilIdle()
 
@@ -314,7 +325,8 @@ class DownloadViewModelTest {
             ),
             downloadTaskRepository = taskRepo,
             downloadScheduler = scheduler,
-            slicingDraftRepository = drafts
+            slicingDraftRepository = drafts,
+            diagnosticLogRepository = FakeDiagnosticLogRepository()
         )
         advanceUntilIdle()
 
@@ -388,7 +400,8 @@ class DownloadViewModelTest {
             ),
             downloadTaskRepository = taskRepo,
             downloadScheduler = scheduler,
-            slicingDraftRepository = drafts
+            slicingDraftRepository = drafts,
+            diagnosticLogRepository = FakeDiagnosticLogRepository()
         )
         advanceUntilIdle()
 
@@ -508,7 +521,8 @@ class DownloadViewModelTest {
             ),
             downloadTaskRepository = taskRepo,
             downloadScheduler = scheduler,
-            slicingDraftRepository = drafts
+            slicingDraftRepository = drafts,
+            diagnosticLogRepository = FakeDiagnosticLogRepository()
         )
         advanceUntilIdle()
 
@@ -647,7 +661,8 @@ class DownloadViewModelTest {
             ),
             downloadTaskRepository = taskRepo,
             downloadScheduler = scheduler,
-            slicingDraftRepository = drafts
+            slicingDraftRepository = drafts,
+            diagnosticLogRepository = FakeDiagnosticLogRepository()
         )
         advanceUntilIdle()
 
@@ -736,7 +751,8 @@ class DownloadViewModelTest {
             ),
             downloadTaskRepository = taskRepo,
             downloadScheduler = scheduler,
-            slicingDraftRepository = drafts
+            slicingDraftRepository = drafts,
+            diagnosticLogRepository = FakeDiagnosticLogRepository()
         )
         advanceUntilIdle()
 
@@ -827,7 +843,8 @@ class DownloadViewModelTest {
             ),
             downloadTaskRepository = taskRepo,
             downloadScheduler = scheduler,
-            slicingDraftRepository = drafts
+            slicingDraftRepository = drafts,
+            diagnosticLogRepository = FakeDiagnosticLogRepository()
         )
         advanceUntilIdle()
 
@@ -866,6 +883,441 @@ class DownloadViewModelTest {
         viewModel.onCancelBatch(batch.batchId)
         advanceUntilIdle()
         assertTrue(taskRepo.getTasksByBatchId(batch.batchId).all { it.status == DownloadStatus.CANCELLED })
+    }
+
+    @Test
+    fun `viewing task and batch diagnostics resolves persisted logs and falls back to errorMessage`() = runTest {
+        val prefsRepo = InMemoryPreferencesRepository(
+            UserPreferences(onboardingCompleted = true, primaryRootUri = "content://tree/TuneVault")
+        )
+        val taskRepo = InMemoryDownloadTaskRepository()
+        val scheduler = RecordingDownloadScheduler()
+        val storage = FakeDownloadStorageGateway()
+        val mediaRepo = FakeDownloadMediaRepository()
+        val drafts = FakeSlicingDraftRepository()
+        val playlists = FakePlaylistRepository()
+        val extractor = FakeDownloadExtractorGateway()
+        val idleSliceScheduler = object : AlbumSliceScheduler {
+            override fun enqueue(params: EnqueueAlbumSliceParams, replaceExisting: Boolean) = Unit
+            override fun cancel(draftId: Long) = Unit
+            override fun observeWorkState(draftId: Long): Flow<AlbumSliceWorkState> = flowOf(AlbumSliceWorkState.Idle)
+        }
+        val reconcile = ReconcileLibraryUseCase(object : LibraryScannerGateway {
+            override suspend fun scanAndReconcile() = AppResult.Success(ReconciliationReport(0, 0, 0, 0, 0))
+        })
+
+        val failedTrack1 = DownloadTask(
+            id = "bt1",
+            youtubeUrl = "https://www.youtube.com/watch?v=trk00000001",
+            title = "Faixa 1",
+            mode = DownloadMode.SINGLE_AUDIO,
+            status = DownloadStatus.FAILED,
+            errorMessage = "HTTP 403",
+            batchId = "batch-diag",
+            batchTitle = "Álbum Diag",
+            trackNumber = 1
+        )
+        val failedTrack2 = DownloadTask(
+            id = "bt2",
+            youtubeUrl = "https://www.youtube.com/watch?v=trk00000002",
+            title = "Faixa 2",
+            mode = DownloadMode.SINGLE_AUDIO,
+            status = DownloadStatus.FAILED,
+            errorMessage = "SAF negado",
+            batchId = "batch-diag",
+            batchTitle = "Álbum Diag",
+            trackNumber = 2
+        )
+        val legacyFailedTask = DownloadTask(
+            id = "legacy-fail",
+            youtubeUrl = "https://www.youtube.com/watch?v=trk00000003",
+            title = "Legado",
+            mode = DownloadMode.VIDEO,
+            status = DownloadStatus.FAILED,
+            errorMessage = "Erro legado de rede"
+        )
+        taskRepo.upsertTasks(listOf(failedTrack1, failedTrack2, legacyFailedTask))
+
+        val diagRepo = FakeDiagnosticLogRepository(
+            listOf(
+                DiagnosticLogEntry(
+                    id = 10L,
+                    timestampEpochMs = 2_000L,
+                    severity = DiagnosticSeverity.ERROR,
+                    category = DiagnosticCategory.DOWNLOAD_EXTRACTOR,
+                    operation = "download(SINGLE_AUDIO)",
+                    summaryMessage = "HTTP 403 persistido",
+                    technicalDetails = "Stage0 -> StageB -> ERROR: HTTP Error 403",
+                    taskId = "bt1",
+                    stageOrAttempt = "Stage0(default): HTTP 403"
+                ),
+                DiagnosticLogEntry(
+                    id = 11L,
+                    timestampEpochMs = 3_000L,
+                    severity = DiagnosticSeverity.ERROR,
+                    category = DiagnosticCategory.SAF_STORAGE,
+                    operation = "copyLocalFileToSaf",
+                    summaryMessage = "Permissão SAF revogada",
+                    technicalDetails = "SecurityException",
+                    taskId = "bt2",
+                    batchId = "batch-diag"
+                )
+            )
+        )
+
+        val viewModel = DownloadViewModel(
+            inspectYoutubeUrlUseCase = InspectYoutubeUrlUseCase(extractor),
+            inspectYoutubePlaylistUseCase = InspectYoutubePlaylistUseCase(extractor, mediaRepo),
+            enqueueDownloadUseCase = EnqueueDownloadUseCase(taskRepo, scheduler),
+            enqueuePlaylistBatchUseCase = EnqueuePlaylistBatchUseCase(taskRepo, playlists, scheduler),
+            storageGateway = storage,
+            mediaRepository = mediaRepo,
+            playlistRepository = playlists,
+            preferencesRepository = prefsRepo,
+            renameFolderUseCase = RenameFolderUseCase(
+                prefsRepo, storage, mediaRepo, drafts, taskRepo, idleSliceScheduler, reconcile
+            ),
+            deleteFolderUseCase = DeleteFolderUseCase(
+                prefsRepo, storage, mediaRepo, drafts, taskRepo, idleSliceScheduler, reconcile
+            ),
+            downloadTaskRepository = taskRepo,
+            downloadScheduler = scheduler,
+            slicingDraftRepository = drafts,
+            diagnosticLogRepository = diagRepo
+        )
+        advanceUntilIdle()
+
+        val batch = viewModel.uiState.value.queueItems.filterIsInstance<DownloadQueueItem.BatchGroup>().single()
+        assertTrue(batch.aggregatedFailureSummary.orEmpty().contains("2 faixas falharam"))
+
+        viewModel.onViewBatchDiagnostic(batch)
+        advanceUntilIdle()
+        val batchDialog = viewModel.uiState.value.activeDiagnostic
+        assertNotNull(batchDialog)
+        assertEquals(2, batchDialog!!.relatedEntries.size)
+        assertEquals(11L, batchDialog.selectedEntry.id)
+        assertEquals("Faixa 2", batchDialog.selectedEntry.contextTitle)
+
+        // Switching entry updates selectedEntry; bt1 is enriched with task title and batchId.
+        val track1Log = batchDialog.relatedEntries.last()
+        assertEquals("Faixa 1", track1Log.contextTitle)
+        assertEquals("batch-diag", track1Log.batchId)
+        viewModel.onSelectDiagnosticEntry(track1Log)
+        assertEquals(10L, viewModel.uiState.value.activeDiagnostic?.selectedEntry?.id)
+
+        // Legacy task without DB log falls back gracefully to task.errorMessage.
+        viewModel.onViewTaskDiagnostic(legacyFailedTask)
+        advanceUntilIdle()
+        assertEquals("Erro legado de rede", viewModel.uiState.value.activeDiagnostic?.selectedEntry?.summaryMessage)
+
+        viewModel.onDiagnosticCopied()
+        assertNotNull(viewModel.uiState.value.snackbarMessage)
+
+        viewModel.onDismissDiagnosticDialog()
+        assertNull(viewModel.uiState.value.activeDiagnostic)
+    }
+
+    @Test
+    fun `progressive inspection displays fast oEmbed preview first then enriches with full yt-dlp metadata`() = runTest {
+        val quickDeferred = CompletableDeferred<AppResult<VideoQuickPreview, DomainError>>()
+        val fullDeferred = CompletableDeferred<AppResult<VideoInfo, DomainError>>()
+        val (viewModel, _, _) = createProgressiveViewModel(quickDeferred, fullDeferred)
+        advanceUntilIdle()
+
+        viewModel.onSubmitUrl("https://www.youtube.com/watch?v=abc123def45")
+        runCurrent()
+        assertTrue(viewModel.uiState.value.configState.isInspecting)
+        assertNull(viewModel.uiState.value.configState.videoInfo)
+
+        // Fast oEmbed arrives first (~200ms): unlocks real title, thumbnail & folder suggestion.
+        quickDeferred.complete(
+            AppResult.Success(
+                VideoQuickPreview(
+                    youtubeId = "abc123def45",
+                    canonicalUrl = "https://www.youtube.com/watch?v=abc123def45",
+                    title = "Pink Floyd - Time",
+                    uploader = "Pink Floyd",
+                    thumbnailUrl = "https://i.ytimg.com/vi/abc123def45/hqdefault.jpg"
+                )
+            )
+        )
+        runCurrent()
+
+        val partialState = viewModel.uiState.value.configState
+        assertFalse(partialState.isInspecting)
+        assertTrue(partialState.isRefiningMetadata)
+        assertEquals("Pink Floyd - Time", partialState.videoInfo?.title)
+        assertEquals(true, partialState.videoInfo?.isPartialPreview)
+        assertEquals("Pink Floyd/Time", partialState.suggestedFolderPath)
+
+        // Full yt-dlp completes later: enriches duration, availableHeights & chapters.
+        fullDeferred.complete(
+            AppResult.Success(
+                VideoInfo(
+                    youtubeId = "abc123def45",
+                    canonicalUrl = "https://www.youtube.com/watch?v=abc123def45",
+                    title = "Pink Floyd - Time (Remastered)",
+                    uploader = "Pink Floyd",
+                    durationMs = 413_000L,
+                    thumbnailUrl = "https://i.ytimg.com/vi/abc123def45/maxresdefault.jpg",
+                    availableHeights = listOf(1080, 720, 480),
+                    chapters = listOf(
+                        VideoChapterInfo("Clocks Intro", 0L, 120_000L),
+                        VideoChapterInfo("Main Verse", 120_000L, 413_000L)
+                    )
+                )
+            )
+        )
+        advanceUntilIdle()
+
+        val fullState = viewModel.uiState.value.configState
+        assertFalse(fullState.isInspecting)
+        assertFalse(fullState.isRefiningMetadata)
+        assertEquals(false, fullState.videoInfo?.isPartialPreview)
+        assertEquals(413_000L, fullState.videoInfo?.durationMs)
+        assertEquals(2, fullState.videoInfo?.chapters?.size)
+        assertEquals(listOf(1080, 720, 480), fullState.videoInfo?.availableHeights)
+    }
+
+    @Test
+    fun `monotonic merge guard ensures late oEmbed never overwrites full VideoInfo`() = runTest {
+        val quickDeferred = CompletableDeferred<AppResult<VideoQuickPreview, DomainError>>()
+        val fullDeferred = CompletableDeferred<AppResult<VideoInfo, DomainError>>()
+        val (viewModel, _, _) = createProgressiveViewModel(quickDeferred, fullDeferred)
+        advanceUntilIdle()
+
+        viewModel.onSubmitUrl("https://www.youtube.com/watch?v=abc123def45")
+        runCurrent()
+
+        // Full inspect completes BEFORE quickPreview (e.g. cache hit).
+        fullDeferred.complete(
+            AppResult.Success(
+                VideoInfo(
+                    youtubeId = "abc123def45",
+                    canonicalUrl = "https://www.youtube.com/watch?v=abc123def45",
+                    title = "Full Cached Title",
+                    uploader = "Channel",
+                    durationMs = 320_000L,
+                    availableHeights = listOf(1080, 720),
+                    chapters = listOf(VideoChapterInfo("Part 1", 0L, 320_000L))
+                )
+            )
+        )
+        runCurrent()
+
+        // Late quickPreview finishes afterwards: must never regress chapters/duration.
+        quickDeferred.complete(
+            AppResult.Success(
+                VideoQuickPreview(
+                    youtubeId = "abc123def45",
+                    canonicalUrl = "https://www.youtube.com/watch?v=abc123def45",
+                    title = "Stale Partial Title",
+                    uploader = "Channel"
+                )
+            )
+        )
+        advanceUntilIdle()
+
+        val state = viewModel.uiState.value.configState
+        assertEquals("Full Cached Title", state.videoInfo?.title)
+        assertEquals(320_000L, state.videoInfo?.durationMs)
+        assertEquals(1, state.videoInfo?.chapters?.size)
+        assertEquals(false, state.videoInfo?.isPartialPreview)
+        assertFalse(state.isRefiningMetadata)
+    }
+
+    @Test
+    fun `confirming download after quickPreview cancels in-flight fullInspect and uses real oEmbed title`() = runTest {
+        val quickDeferred = CompletableDeferred<AppResult<VideoQuickPreview, DomainError>>()
+        val fullDeferred = CompletableDeferred<AppResult<VideoInfo, DomainError>>()
+        var fullInspectCancelled = false
+        val (viewModel, taskRepo, _) = createProgressiveViewModel(
+            quickDeferred = quickDeferred,
+            fullDeferred = fullDeferred,
+            onFullCancelled = { fullInspectCancelled = true }
+        )
+        advanceUntilIdle()
+
+        viewModel.onSubmitUrl("https://www.youtube.com/watch?v=abc123def45")
+        runCurrent()
+
+        quickDeferred.complete(
+            AppResult.Success(
+                VideoQuickPreview(
+                    youtubeId = "abc123def45",
+                    canonicalUrl = "https://www.youtube.com/watch?v=abc123def45",
+                    title = "Real oEmbed Title",
+                    uploader = "Artist"
+                )
+            )
+        )
+        runCurrent()
+        assertTrue(viewModel.uiState.value.configState.isRefiningMetadata)
+
+        // User confirms immediately before Python yt-dlp finishes!
+        viewModel.onConfirmDownload()
+        advanceUntilIdle()
+
+        assertTrue("In-flight Python inspection must be cancelled on enqueue()", fullInspectCancelled)
+        val savedTask = taskRepo.getTaskById("prog-job-1")
+        assertNotNull(savedTask)
+        assertEquals("Real oEmbed Title", savedTask?.title)
+        assertFalse(viewModel.uiState.value.configState.isRefiningMetadata)
+    }
+
+    @Test
+    fun `fullInspect failure after quickPreview preserves partial title and folder suggestion and allows enqueue`() = runTest {
+        val quickDeferred = CompletableDeferred<AppResult<VideoQuickPreview, DomainError>>()
+        val fullDeferred = CompletableDeferred<AppResult<VideoInfo, DomainError>>()
+        val (viewModel, taskRepo, _) = createProgressiveViewModel(quickDeferred, fullDeferred)
+        advanceUntilIdle()
+
+        viewModel.onSubmitUrl("https://www.youtube.com/watch?v=abc123def45")
+        runCurrent()
+
+        quickDeferred.complete(
+            AppResult.Success(
+                VideoQuickPreview(
+                    youtubeId = "abc123def45",
+                    canonicalUrl = "https://www.youtube.com/watch?v=abc123def45",
+                    title = "Pink Floyd - Money",
+                    uploader = "Pink Floyd"
+                )
+            )
+        )
+        runCurrent()
+
+        fullDeferred.complete(AppResult.Failure(DomainError.Extraction("yt-dlp timeout")))
+        advanceUntilIdle()
+
+        val state = viewModel.uiState.value.configState
+        assertFalse(state.isInspecting)
+        assertFalse(state.isRefiningMetadata)
+        assertNull("Must not pollute card with fatal error when quickPreview already succeeded", state.inspectError)
+        assertEquals("Pink Floyd - Money", state.videoInfo?.title)
+        assertEquals("Pink Floyd/Money", state.suggestedFolderPath)
+        assertTrue(state.canConfirm)
+
+        viewModel.onConfirmDownload()
+        advanceUntilIdle()
+        assertEquals("Pink Floyd - Money", taskRepo.getTaskById("prog-job-1")?.title)
+    }
+
+    @Test
+    fun `dismissing config sheet cancels active inspection job immediately`() = runTest {
+        val quickDeferred = CompletableDeferred<AppResult<VideoQuickPreview, DomainError>>()
+        val fullDeferred = CompletableDeferred<AppResult<VideoInfo, DomainError>>()
+        var fullInspectCancelled = false
+        val (viewModel, _, _) = createProgressiveViewModel(
+            quickDeferred = quickDeferred,
+            fullDeferred = fullDeferred,
+            onFullCancelled = { fullInspectCancelled = true }
+        )
+        advanceUntilIdle()
+
+        viewModel.onSubmitUrl("https://www.youtube.com/watch?v=abc123def45")
+        runCurrent()
+        assertTrue(viewModel.uiState.value.showConfigSheet)
+        assertTrue(viewModel.uiState.value.configState.isInspecting)
+
+        viewModel.onDismissConfigSheet()
+        advanceUntilIdle()
+
+        assertTrue("Dismissing config sheet must cancel orphan Python inspection", fullInspectCancelled)
+        assertFalse(viewModel.uiState.value.showConfigSheet)
+        assertFalse(viewModel.uiState.value.configState.isInspecting)
+        assertFalse(viewModel.uiState.value.configState.isRefiningMetadata)
+    }
+
+    private fun createProgressiveViewModel(
+        quickDeferred: CompletableDeferred<AppResult<VideoQuickPreview, DomainError>>,
+        fullDeferred: CompletableDeferred<AppResult<VideoInfo, DomainError>>,
+        onFullCancelled: () -> Unit = {}
+    ): Triple<DownloadViewModel, InMemoryDownloadTaskRepository, RecordingDownloadScheduler> {
+        val prefsRepo = InMemoryPreferencesRepository(
+            UserPreferences(
+                defaultVideoQuality = VideoQuality.P720,
+                onboardingCompleted = true,
+                primaryRootUri = "content://tree/TuneVault"
+            )
+        )
+        val taskRepo = InMemoryDownloadTaskRepository()
+        val scheduler = RecordingDownloadScheduler()
+        val storage = FakeDownloadStorageGateway()
+        val mediaRepo = FakeDownloadMediaRepository()
+        val playlists = FakePlaylistRepository()
+        val drafts = FakeSlicingDraftRepository()
+        val idleSliceScheduler = object : AlbumSliceScheduler {
+            override fun enqueue(params: EnqueueAlbumSliceParams, replaceExisting: Boolean) = Unit
+            override fun cancel(draftId: Long) = Unit
+            override fun observeWorkState(draftId: Long): Flow<AlbumSliceWorkState> = flowOf(AlbumSliceWorkState.Idle)
+        }
+        val reconcile = ReconcileLibraryUseCase(object : LibraryScannerGateway {
+            override suspend fun scanAndReconcile() = AppResult.Success(ReconciliationReport(0, 0, 0, 0, 0))
+        })
+
+        val suspendedExtractor = object : VideoExtractorGateway {
+            override suspend fun ensureInitialized() = AppResult.Success(Unit)
+            override suspend fun fetchVideoInfo(url: String): AppResult<VideoInfo, DomainError> = try {
+                fullDeferred.await()
+            } catch (e: CancellationException) {
+                onFullCancelled()
+                throw e
+            }
+            override suspend fun fetchTopComments(url: String, maxComments: Int) = AppResult.Success(emptyList<VideoComment>())
+            override fun download(request: DownloadRequest): Flow<DownloadProgress> = emptyFlow()
+            override suspend fun cancelProcess(processId: String) = Unit
+            override suspend fun updateExtractor() = AppResult.Success(ExtractorUpdateStatus(false, message = "ok"))
+            override suspend fun getExtractorVersion(): String? = null
+        }
+
+        val quickGateway = object : YoutubeQuickPreviewGateway {
+            override suspend fun fetchQuickPreview(canonicalVideoUrl: String): AppResult<VideoQuickPreview, DomainError> =
+                quickDeferred.await()
+        }
+
+        val vm = DownloadViewModel(
+            inspectYoutubeUrlUseCase = InspectYoutubeUrlUseCase(suspendedExtractor),
+            inspectYoutubePlaylistUseCase = InspectYoutubePlaylistUseCase(suspendedExtractor, mediaRepo),
+            enqueueDownloadUseCase = EnqueueDownloadUseCase(taskRepo, scheduler, idGenerator = { "prog-job-1" }),
+            enqueuePlaylistBatchUseCase = EnqueuePlaylistBatchUseCase(taskRepo, playlists, scheduler),
+            storageGateway = storage,
+            mediaRepository = mediaRepo,
+            playlistRepository = playlists,
+            preferencesRepository = prefsRepo,
+            renameFolderUseCase = RenameFolderUseCase(
+                prefsRepo, storage, mediaRepo, drafts, taskRepo, idleSliceScheduler, reconcile
+            ),
+            deleteFolderUseCase = DeleteFolderUseCase(
+                prefsRepo, storage, mediaRepo, drafts, taskRepo, idleSliceScheduler, reconcile
+            ),
+            downloadTaskRepository = taskRepo,
+            downloadScheduler = scheduler,
+            slicingDraftRepository = drafts,
+            diagnosticLogRepository = FakeDiagnosticLogRepository(),
+            youtubeQuickPreviewGateway = quickGateway
+        )
+        return Triple(vm, taskRepo, scheduler)
+    }
+}
+
+internal class FakeDiagnosticLogRepository(
+    initial: List<DiagnosticLogEntry> = emptyList()
+) : DiagnosticLogRepository {
+    private val logs = MutableStateFlow(initial)
+
+    override fun observeLogs(category: DiagnosticCategory?): Flow<List<DiagnosticLogEntry>> = logs
+
+    override suspend fun getLatestForTask(taskId: String): DiagnosticLogEntry? =
+        logs.value.filter { it.taskId == taskId }.maxByOrNull { it.timestampEpochMs }
+
+    override suspend fun getLogsForBatch(batchId: String): List<DiagnosticLogEntry> =
+        logs.value.filter { it.batchId == batchId }.sortedByDescending { it.timestampEpochMs }
+
+    override suspend fun getAllSnapshot(): List<DiagnosticLogEntry> = logs.value
+
+    override suspend fun clearAll() {
+        logs.value = emptyList()
     }
 }
 

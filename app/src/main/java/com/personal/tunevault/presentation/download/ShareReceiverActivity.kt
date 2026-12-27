@@ -74,7 +74,10 @@ class ShareReceiverActivity : ComponentActivity() {
                 }
 
                 ModalBottomSheet(
-                    onDismissRequest = { finish() },
+                    onDismissRequest = {
+                        viewModel.onDismiss()
+                        finish()
+                    },
                     sheetState = sheetState
                 ) {
                     val invalidMessage = uiState.invalidUrlMessage
@@ -134,6 +137,7 @@ class ShareReceiverActivity : ComponentActivity() {
                             onRetryInspection = viewModel::onRetryInspection,
                             onConfirmDownload = viewModel::onConfirmDownload,
                             onOpenSettingsForStorage = {
+                                viewModel.onDismiss()
                                 val launchIntent = Intent(
                                     this@ShareReceiverActivity,
                                     MainActivity::class.java
@@ -141,7 +145,10 @@ class ShareReceiverActivity : ComponentActivity() {
                                 startActivity(launchIntent)
                                 finish()
                             },
-                            onDismiss = { finish() }
+                            onDismiss = {
+                                viewModel.onDismiss()
+                                finish()
+                            }
                         )
                     }
                 }

@@ -103,6 +103,7 @@ class YtDlpRequestBuilder @Inject constructor() {
             addOption("--no-warnings")
             addOption("--retries", "3")
             addOption("--fragment-retries", "3")
+            addOption("--concurrent-fragments", CONCURRENT_FRAGMENTS.toString())
             addOption("--write-info-json")
             addOption("-o", "$cleanOutputDir/$OUTPUT_TEMPLATE")
             applyPlayerClientsOverride(youtubePlayerClientsOverride)
@@ -201,6 +202,7 @@ class YtDlpRequestBuilder @Inject constructor() {
         const val DEFAULT_MAX_COMMENTS = 30
         const val MAX_ALLOWED_COMMENTS = 100
         const val MAX_ALLOWED_PLAYLIST_ENTRIES = 500
+        const val CONCURRENT_FRAGMENTS = 4
         const val OUTPUT_TEMPLATE = "%(title).120B [%(id)s].%(ext)s"
 
         internal fun formatSeconds(millis: Long): String {

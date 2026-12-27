@@ -25,6 +25,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 
 /**
@@ -102,6 +103,7 @@ fun TuneVaultStatusBanner(
     tone: BannerTone,
     modifier: Modifier = Modifier,
     title: String? = null,
+    messageMaxLines: Int = Int.MAX_VALUE,
     onDismiss: (() -> Unit)? = null
 ) {
     val containerColor = when (tone) {
@@ -149,7 +151,9 @@ fun TuneVaultStatusBanner(
                 Text(
                     text = message,
                     style = MaterialTheme.typography.bodyMedium,
-                    color = contentColor
+                    color = contentColor,
+                    maxLines = messageMaxLines,
+                    overflow = if (messageMaxLines < Int.MAX_VALUE) TextOverflow.Ellipsis else TextOverflow.Clip
                 )
             }
             if (onDismiss != null) {

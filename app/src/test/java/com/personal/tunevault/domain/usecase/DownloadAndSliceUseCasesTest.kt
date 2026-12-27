@@ -3,6 +3,8 @@ package com.personal.tunevault.domain.usecase
 import com.personal.tunevault.core.common.AppResult
 import com.personal.tunevault.core.common.DomainError
 import com.personal.tunevault.domain.model.AudioFormat
+import com.personal.tunevault.domain.model.DiagnosticCategory
+import com.personal.tunevault.domain.model.DiagnosticLogEntry
 import com.personal.tunevault.domain.model.DownloadMode
 import com.personal.tunevault.domain.model.DownloadProgress
 import com.personal.tunevault.domain.model.DownloadRequest
@@ -38,6 +40,7 @@ import com.personal.tunevault.domain.repository.PlaylistRepository
 import com.personal.tunevault.domain.repository.PreferencesRepository
 import com.personal.tunevault.domain.repository.SlicingDraftRepository
 import com.personal.tunevault.domain.service.AudioSlicerGateway
+import com.personal.tunevault.domain.service.DiagnosticLogger
 import com.personal.tunevault.domain.service.StorageGateway
 import com.personal.tunevault.domain.service.VideoExtractorGateway
 import com.personal.tunevault.domain.usecase.download.RunDownloadTaskUseCase
@@ -129,6 +132,68 @@ class DownloadAndSliceUseCasesTest {
         assertEquals("Intro", savedChapters[0].title)
         assertEquals(listOf(mediaId), playlistRepo.entriesByPlaylist[playlistId])
         assertEquals(DownloadStatus.COMPLETED, taskRepo.getTaskById("task_1")?.status)
+        assertEquals(
+            "ADR-06 Part B.5: must skip redundant SAF extractLocalMetadata when VideoInfo and duration are already known",
+            0,
+            storage.extractLocalMetadataCalls
+        )
+    }
+
+    @Test
+    fun `RunDownloadTaskUseCase falls back to extractLocalMetadata when videoInfo is null`() = runTest {
+        val taskRepo = FakeDownloadTaskRepository()
+        val mediaRepo = FakeMediaRepository()
+        val prefsRepo = FakePreferencesRepository(
+            UserPreferences(primaryRootUri = "content://tree/root")
+        )
+        val storage = FakeStorageGateway(
+            localMetadata = LocalMediaMetadata(
+                title = "Metadata From File",
+                artist = "Local Artist",
+                album = "Local Album",
+                trackNumber = 4,
+                durationMs = 240_000L
+            )
+        )
+        val extractor = FakeExtractorGateway(
+            downloadResult = DownloadResult(
+                outputFilePath = "/cache/dl/audio.m4a",
+                fileName = "audio.m4a",
+                mediaType = MediaType.AUDIO,
+                durationMs = 0L,
+                fileSizeBytes = 3_000_000L,
+                videoInfo = null
+            )
+        )
+        taskRepo.upsertTask(
+            DownloadTask(
+                id = "task_fallback_meta",
+                youtubeUrl = "https://www.youtube.com/watch?v=abc123def45",
+                title = "Fallback Title",
+                mode = DownloadMode.SINGLE_AUDIO,
+                targetRelativePath = ""
+            )
+        )
+
+        val useCase = RunDownloadTaskUseCase(
+            videoExtractorGateway = extractor,
+            storageGateway = storage,
+            downloadTaskRepository = taskRepo,
+            mediaRepository = mediaRepo,
+            chapterRepository = FakeChapterRepository(),
+            playlistRepository = FakePlaylistRepository(),
+            slicingDraftRepository = FakeSlicingDraftRepository(),
+            preferencesRepository = prefsRepo,
+            clock = { 4_000L }
+        )
+
+        val outcome = useCase(taskId = "task_fallback_meta", outputDirectoryPath = "/cache/dl")
+        assertTrue(outcome is AppResult.Success)
+        assertEquals(1, storage.extractLocalMetadataCalls)
+        val saved = requireNotNull(mediaRepo.getMediaById(requireNotNull((outcome as AppResult.Success).data.mediaId)))
+        assertEquals("Metadata From File", saved.title)
+        assertEquals("Local Artist", saved.artist)
+        assertEquals(240_000L, saved.durationMs)
     }
 
     @Test
@@ -381,6 +446,106 @@ class DownloadAndSliceUseCasesTest {
         assertEquals(listOf("content://doc/source"), storage.deletedUris)
     }
 
+    @Test
+    fun `RunDownloadTaskUseCase logs SAF_STORAGE failure with taskId and batchId and skips extractor re-log`() = runTest {
+        val taskRepo = FakeDownloadTaskRepository()
+        val logged = mutableListOf<DiagnosticLogEntry>()
+        val logger = object : DiagnosticLogger {
+            override suspend fun record(entry: DiagnosticLogEntry) {
+                logged += entry
+            }
+        }
+        val failingCopyStorage = object : StorageGateway by FakeStorageGateway() {
+            override suspend fun copyLocalFileToSaf(
+                localFilePath: String,
+                treeUri: String,
+                relativePath: String,
+                targetFileName: String,
+                mimeType: String
+            ): AppResult<SafFileEntry, DomainError> =
+                AppResult.Failure(DomainError.Storage("Permissão SAF revogada"))
+        }
+        val extractor = FakeExtractorGateway(
+            downloadResult = DownloadResult(
+                outputFilePath = "/cache/dl/song.m4a",
+                fileName = "song.m4a",
+                mediaType = MediaType.AUDIO,
+                durationMs = 120_000L,
+                fileSizeBytes = 1_500_000L
+            )
+        )
+        taskRepo.upsertTask(
+            DownloadTask(
+                id = "t_saf_fail",
+                youtubeUrl = "https://www.youtube.com/watch?v=abc123def45",
+                title = "Faixa SAF",
+                mode = DownloadMode.SINGLE_AUDIO,
+                targetRelativePath = "Rock/Album",
+                batchId = "batch_99"
+            )
+        )
+
+        val useCase = RunDownloadTaskUseCase(
+            videoExtractorGateway = extractor,
+            storageGateway = failingCopyStorage,
+            downloadTaskRepository = taskRepo,
+            mediaRepository = FakeMediaRepository(),
+            chapterRepository = FakeChapterRepository(),
+            playlistRepository = FakePlaylistRepository(),
+            slicingDraftRepository = FakeSlicingDraftRepository(),
+            preferencesRepository = FakePreferencesRepository(
+                UserPreferences(primaryRootUri = "content://tree/root")
+            ),
+            clock = { 4_000L },
+            diagnosticLogger = logger
+        )
+
+        val res = useCase(taskId = "t_saf_fail", outputDirectoryPath = "/cache/dl")
+        assertTrue(res is AppResult.Failure)
+        assertEquals(1, logged.size)
+        assertEquals(DiagnosticCategory.SAF_STORAGE, logged.single().category)
+        assertEquals("copyLocalFileToSaf", logged.single().operation)
+        assertEquals("t_saf_fail", logged.single().taskId)
+        assertEquals("batch_99", logged.single().batchId)
+
+        // Extraction failure must NOT be re-logged by RunDownloadTaskUseCase (already logged by adapter).
+        logged.clear()
+        val failingExtractor = object : VideoExtractorGateway {
+            override suspend fun ensureInitialized() = AppResult.Success(Unit)
+            override suspend fun fetchVideoInfo(url: String) = AppResult.Failure(DomainError.NotFound("x"))
+            override suspend fun fetchTopComments(url: String, maxComments: Int) = AppResult.Success(emptyList<VideoComment>())
+            override fun download(request: DownloadRequest): Flow<DownloadProgress> =
+                flowOf(DownloadProgress.Failed("HTTP 403"))
+            override suspend fun cancelProcess(processId: String) = Unit
+            override suspend fun updateExtractor() = AppResult.Success(ExtractorUpdateStatus(false, null, "ok"))
+            override suspend fun getExtractorVersion(): String? = null
+        }
+        taskRepo.upsertTask(
+            DownloadTask(
+                id = "t_ext_fail",
+                youtubeUrl = "https://www.youtube.com/watch?v=abc123def45",
+                title = "Faixa Ext",
+                mode = DownloadMode.SINGLE_AUDIO
+            )
+        )
+        val extUseCase = RunDownloadTaskUseCase(
+            videoExtractorGateway = failingExtractor,
+            storageGateway = FakeStorageGateway(),
+            downloadTaskRepository = taskRepo,
+            mediaRepository = FakeMediaRepository(),
+            chapterRepository = FakeChapterRepository(),
+            playlistRepository = FakePlaylistRepository(),
+            slicingDraftRepository = FakeSlicingDraftRepository(),
+            preferencesRepository = FakePreferencesRepository(
+                UserPreferences(primaryRootUri = "content://tree/root")
+            ),
+            clock = { 5_000L },
+            diagnosticLogger = logger
+        )
+        assertTrue(extUseCase(taskId = "t_ext_fail", outputDirectoryPath = "/cache/dl") is AppResult.Failure)
+        assertTrue("Extraction failure must not be duplicated by use case", logged.isEmpty())
+    }
+
     private class FakeExtractorGateway(
         private val downloadResult: DownloadResult
     ) : VideoExtractorGateway {
@@ -399,8 +564,11 @@ class DownloadAndSliceUseCasesTest {
         override suspend fun getExtractorVersion(): String? = "2026.12.01"
     }
 
-    private class FakeStorageGateway : StorageGateway {
+    private class FakeStorageGateway(
+        private val localMetadata: LocalMediaMetadata = LocalMediaMetadata(null, null, null, null, 0L)
+    ) : StorageGateway {
         val deletedUris = mutableListOf<String>()
+        var extractLocalMetadataCalls: Int = 0
 
         override suspend fun persistTreePermission(treeUri: String): AppResult<MonitoredRoot, DomainError> =
             AppResult.Success(MonitoredRoot(1L, treeUri, "Root", true))
@@ -439,8 +607,10 @@ class DownloadAndSliceUseCasesTest {
         }
         override suspend fun computeFastContentHash(documentUri: String, fileSizeBytes: Long): AppResult<String, DomainError> =
             AppResult.Success("abcdef0123456789")
-        override suspend fun extractLocalMetadata(documentUri: String): AppResult<LocalMediaMetadata, DomainError> =
-            AppResult.Success(LocalMediaMetadata(null, null, null, null, 0L))
+        override suspend fun extractLocalMetadata(documentUri: String): AppResult<LocalMediaMetadata, DomainError> {
+            extractLocalMetadataCalls++
+            return AppResult.Success(localMetadata)
+        }
     }
 
     private class FakeDownloadTaskRepository : DownloadTaskRepository {

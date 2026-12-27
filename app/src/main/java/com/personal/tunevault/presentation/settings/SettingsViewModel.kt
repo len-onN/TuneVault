@@ -4,13 +4,16 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.personal.tunevault.core.common.AppResult
 import com.personal.tunevault.domain.model.AudioFormat
+import com.personal.tunevault.domain.model.DiagnosticLogEntry
 import com.personal.tunevault.domain.model.VideoQuality
+import com.personal.tunevault.domain.repository.DiagnosticLogRepository
 import com.personal.tunevault.domain.repository.MediaRepository
 import com.personal.tunevault.domain.repository.PreferencesRepository
 import com.personal.tunevault.domain.service.VideoExtractorGateway
 import com.personal.tunevault.domain.usecase.ReconcileLibraryUseCase
 import com.personal.tunevault.domain.usecase.download.UpdateExtractorUseCase
 import com.personal.tunevault.domain.usecase.storage.ConfigureMonitoredRootUseCase
+import com.personal.tunevault.domain.util.DiagnosticReportFormatter
 import dagger.hilt.android.lifecycle.HiltViewModel
 import javax.inject.Inject
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -29,7 +32,8 @@ class SettingsViewModel @Inject constructor(
     private val configureMonitoredRootUseCase: ConfigureMonitoredRootUseCase,
     private val reconcileLibraryUseCase: ReconcileLibraryUseCase,
     private val updateExtractorUseCase: UpdateExtractorUseCase,
-    private val videoExtractorGateway: VideoExtractorGateway
+    private val videoExtractorGateway: VideoExtractorGateway,
+    private val diagnosticLogRepository: DiagnosticLogRepository
 ) : ViewModel() {
 
     private val _uiState = MutableStateFlow(SettingsUiState())
@@ -52,6 +56,12 @@ class SettingsViewModel @Inject constructor(
                         ytDlpVersion = prefs.ytDlpVersion ?: state.ytDlpVersion
                     )
                 }
+            }
+            .launchIn(viewModelScope)
+
+        diagnosticLogRepository.observeLogs(category = null)
+            .onEach { logs ->
+                _uiState.update { state -> state.copy(diagnosticLogs = logs) }
             }
             .launchIn(viewModelScope)
 
@@ -278,5 +288,57 @@ class SettingsViewModel @Inject constructor(
                 extractorErrorMessage = null
             )
         }
+    }
+
+    fun onSelectDiagnosticFilter(filter: DiagnosticFilter) {
+        _uiState.update { it.copy(selectedDiagnosticFilter = filter) }
+    }
+
+    fun onOpenDiagnosticDetail(entry: DiagnosticLogEntry) {
+        _uiState.update { it.copy(selectedDiagnosticEntry = entry) }
+    }
+
+    fun onDismissDiagnosticDetail() {
+        _uiState.update { it.copy(selectedDiagnosticEntry = null) }
+    }
+
+    fun formatDiagnosticReport(
+        appVersion: String,
+        sdkInt: Int,
+        timestampFormatter: (Long) -> String = DiagnosticReportFormatter::formatUtcTimestamp
+    ): String {
+        val state = _uiState.value
+        return DiagnosticReportFormatter.formatReport(
+            entries = state.filteredDiagnosticLogs,
+            appVersion = appVersion,
+            sdkInt = sdkInt,
+            extractorVersion = state.ytDlpVersion,
+            hasPrimaryRoot = !state.primaryRootUri.isNullOrBlank(),
+            timestampFormatter = timestampFormatter
+        )
+    }
+
+    fun onDiagnosticReportCopied() {
+        _uiState.update { it.copy(diagnosticInfoMessage = "Relatório de diagnóstico copiado.") }
+    }
+
+    fun onDiagnosticDetailCopied() {
+        _uiState.update { it.copy(diagnosticInfoMessage = "Diagnóstico copiado.") }
+    }
+
+    fun onClearDiagnosticLogs() {
+        viewModelScope.launch {
+            diagnosticLogRepository.clearAll()
+            _uiState.update {
+                it.copy(
+                    selectedDiagnosticEntry = null,
+                    diagnosticInfoMessage = "Histórico de diagnóstico limpo."
+                )
+            }
+        }
+    }
+
+    fun onDismissDiagnosticInfo() {
+        _uiState.update { it.copy(diagnosticInfoMessage = null) }
     }
 }

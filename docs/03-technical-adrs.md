@@ -288,3 +288,123 @@ Em dispositivos reais (Android 13–16), dois problemas degradam a experiência 
    * Adicionar `--concurrent-fragments 4` em `YtDlpRequestBuilder.buildDownloadRequest` (acelera streams DASH/HLS fragmentados em `2x–3x` sem dependências extras; no-op seguro em streams contínuos).
    * Em `RunDownloadTaskUseCase.finalizeLibraryMedia`: pular `storageGateway.extractLocalMetadata(safEntry.documentUri)` quando `info != null && (result.durationMs > 0L || info.durationMs > 0L)` (elimina `300–900 ms` de Binder IPC do `MediaMetadataRetriever` sobre SAF por faixa quando o `.info.json` e a duração local já forneceram todos os metadados).
    * Em `DrainDownloadQueueUseCase`: reduzir `DEFAULT_INTER_TASK_DELAY_MS` para `650L` (o boot do processo + escrita SAF já impõe espaçamento natural `> 2s`) e aplicar o delay **apenas** após tarefas que efetivamente executaram chamada ao extrator (nunca após itens pulados/cancelados antes de iniciar).
+
+---
+
+## ADR-07: Pipeline de Fidelidade Máxima de Áudio — Seletores Anti-Degradação (`yt-dlp`), Escada FFmpeg *Lossless-First*, Tags Vorbis Stream-Level e Telemetria Zero-IPC (`Room v4`)
+
+### Contexto e Diagnóstico das Causas-Raiz de Perda de Qualidade
+Auditorias no pipeline de **Playlists**, **Álbum Completo** e **Fatias** revelaram 5 mecanismos silenciosos de degradação acústica que explicam por que arquivos baixados podiam soar abafados, metálicos ou com baixa faixa dinâmica:
+1. **Teto Artificial do Padrão `M4A` (`128 kbps AAC` vs `Opus ~160 kbps VBR`):** Sem cookies de conta YouTube Premium, o melhor stream `ext=m4a` do YouTube é `itag 140` (`AAC-LC ~128 kbps`), enquanto o melhor áudio real do YouTube gratuito é **`itag 251` (`Opus ~140–160 kbps VBR, 48 kHz`)**, cuja qualidade perceptual equivale a `~192–256 kbps AAC/MP3`. Forçar `M4A` como padrão descartava sistematicamente o `Opus 251`.
+2. **Armadilha de `48 kbps` (`itag 139` / HLS `233`) e Compressão Dinâmica (`-drc`):** O seletor legado `bestaudio[ext=m4a]/bestaudio/best` aceitava *qualquer* `ext=m4a`. Quando `itag 140` sofria bloqueio SABR/PO-Token, o filtro casava com **`itag 139` (`HE-AAC 48 kbps`, que também possui `ext=m4a`!)** ou variantes **`140-drc` / `251-drc`** (*Dynamic Range Compression* — som achatado) em vez de subir para o `Opus 251` limpo.
+3. **Transcodificação Silenciosa em Qualidade Média (`--audio-quality 5` default) e Sticky Client Degradado:** Em `M4A` e `OPUS`, a ausência de `--audio-quality 0` fazia qualquer fallback de container acionar o `FFmpegExtractAudioPP` na qualidade default `5` do `yt-dlp` (lossy→lossy degradado). Além disso, clientes de contingência (`web_embedded` entregando apenas `itag 18` `96 kbps AAC`) podiam ser promovidos ao `WorkingPlayerClientCache`, contaminando as faixas seguintes de uma playlist.
+4. **Bug Crítico nas Fatias — WebP Salvo como `.jpg` Disparando Re-encode Silencioso do Álbum Inteiro:** Em `AlbumSliceWorker.resolveOfflineCoverArt` e `FfmpegAudioSlicerAdapter.resolveCoverArtFile`, capas remotas (frequentemente `image/webp` do YouTube) eram gravadas com extensão fixa `.jpg`. O `FfmpegCommandBuilder` via `.jpg` e passava `-c:v copy`; o muxer MP4/M4A (`ipod`) falhava (`muxer does not support codec webp`), e `executeSliceWithFallback` pulava imediatamente para **`forceReencode = true`** (e mesmo na 3ª tentativa sem capa mantinha `forceReencode = true` em `aac 192k` / `mp3 -q:a 2`), re-comprimindo todas as faixas sem nenhum aviso!
+5. **Tags Ogg/Opus Ignoradas em Nível de Stream e Ponto Cego de Telemetria:** No muxer Ogg/Opus do `FFmpeg`, tags residem no **stream de áudio (`0:a:0`)**, não no container global. Passar apenas `-metadata title=...` durante `-c copy` permitia que a tag original do stream (`title="Full Album Video"`) sobrevivesse nas fatias/playlists `.opus`. Por fim, o banco não registrava codec nem bitrate reais, impedindo auditar quais faixas estavam em `160k`, `128k`, `96k` ou `48k`.
+
+### Decisão Obrigatória
+
+#### Parte A — Extração `yt-dlp` de Fidelidade Nativa, Seletores Multi-Tier e Guarda de Sticky Client (`Sessão 20`)
+1. **Evolução Retrocompatível de `AudioFormat` (`AUTO` como Novo Padrão):**
+   * Definir `AudioFormat` em `domain/model/DomainEnums.kt`:
+     * `AUTO(extension = "auto", label = "Melhor Nativo", shortHint = "Opus ~160k / AAC 128k • Sem re-encode", isExplicitTargetContainer = false)`
+     * `OPUS(extension = "opus", label = "Opus", shortHint = "~160 kbps VBR • Alta eficiência")`
+     * `M4A(extension = "m4a", label = "M4A / AAC", shortHint = "128 kbps AAC • Alta compatibilidade")`
+     * `MP3(extension = "mp3", label = "MP3", shortHint = "VBR V0 (~245 kbps) • Convertido")`
+     * Expor `AudioFormat.explicitFormats` (`OPUS`, `M4A`, `MP3`) para uso exclusivo no `SliceExportDialog` (onde `outputFormat == null` já representa `"Sem perda (Copy)"`, evitando duplicar chips equivalentes).
+     * Em `FfmpegCommandBuilder.resolveOutputSpec(sourceFilePath, requestedFormat)`: tratar `requestedFormat == null || requestedFormat == AudioFormat.AUTO` na mesma ramificação *lossless* baseada na extensão do arquivo-fonte.
+     * Alterar o fallback default (quando o usuário ainda não gravou preferência explícita no DataStore) para **`AudioFormat.AUTO`** em `UserPreferencesDataStore`, `UserPreferences`, `DownloadRequest`, `EnqueueDownloadParams`, `EnqueuePlaylistBatchParams`, `DownloadConfigState` e `SettingsUiState`. Qualquer preferência explícita já salva (`"M4A"`, `"OPUS"`, `"MP3"`) continua resolvida intacta.
+2. **Matriz Determinística de Seletores Multi-Tier (`YtDlpRequestBuilder`) — Cuidado Crítico com HLS `abr == null`:**
+   * **Armadilha proibida:** Em manifestos HLS (`web_safari` / `mweb`), o YouTube omite `BANDWIDTH` nas tags `#EXT-X-MEDIA:TYPE=AUDIO`, fazendo o `yt-dlp` preencher `abr = None` tanto para `itag 234` (`128 kbps AAC` de alta qualidade) quanto para `itag 233` (`48 kbps HE-AAC`). Portanto, usar **apenas** `[abr>=96]` descartaria indevidamente o `itag 234` (`128k HLS`) e cairia em `itag 18` (`96k`)!
+   * **Solução Obrigatória (Seletores em Camadas com Filtro Explícito Anti-`139`/`233` e Anti-`-drc`):**
+     * Definir constantes legíveis em `YtDlpRequestBuilder`:
+       * `NO_LOW_OR_DRC = "[format_id!=139][format_id!*=139-][format_id!=233][format_id!*=233-][format_id!*=-drc]"`
+     * **`AudioFormat.AUTO` (*Melhor Nativo — Zero Transcodificação*):**
+       * `-f`: `"bestaudio[acodec=opus][abr>=96][format_id!*=-drc]/bestaudio[ext=m4a][abr>=96][format_id!*=-drc]/bestaudio[acodec=opus]$NO_LOW_OR_DRC/bestaudio[ext=m4a]$NO_LOW_OR_DRC/bestaudio$NO_LOW_OR_DRC/bestaudio/best"`
+       * Pós-processamento: `-x`, `--audio-format`, `"best"`, `--audio-quality`, `"0"`. *(No `yt-dlp`, `--audio-format best` faz remux `-c:a copy` direto para `.opus` quando vier Opus ou `.m4a` quando vier AAC — **0% de re-encode lossy→lossy**!)*
+     * **`AudioFormat.OPUS`:**
+       * `-f`: mesmo seletor multi-tier de `AUTO` (prioriza Opus limpo `≥ 96k`, evitando `139`/`233`/`-drc`).
+       * Pós-processamento: `-x`, `--audio-format`, `"opus"`, `--audio-quality`, `"0"`.
+     * **`AudioFormat.M4A`:**
+       * `-f`: `"bestaudio[ext=m4a][abr>=96][format_id!*=-drc]/bestaudio[ext=m4a]$NO_LOW_OR_DRC/bestaudio[acodec=opus][abr>=96][format_id!*=-drc]/bestaudio$NO_LOW_OR_DRC/bestaudio/best"` *(Pega `itag 140` DASH 128k ou `itag 234` HLS 128k nativos sem re-encode; se o YouTube só tiver `139` 48k em M4A, rejeita os 48k, baixa `Opus 251` 160k e converte na qualidade máxima `0`!)*
+       * Pós-processamento: `-x`, `--audio-format`, `"m4a"`, `--audio-quality`, `"0"`.
+     * **`AudioFormat.MP3`:**
+       * `-f`: mesmo seletor multi-tier de `AUTO` (parte sempre do melhor stream limpo não-DRC `Opus 251` ou `AAC 140`).
+       * Pós-processamento: `-x`, `--audio-format`, `"mp3"`, `--audio-quality`, `"0"`.
+     * **`DownloadMode.VIDEO` (`configureVideoOptions`):**
+       * `-f`: `"bestvideo[height<=$height][ext=mp4]+bestaudio[ext=m4a][abr>=96][format_id!*=-drc]/bestvideo[height<=$height][ext=mp4]+bestaudio[ext=m4a]$NO_LOW_OR_DRC/bestvideo[height<=$height]+bestaudio$NO_LOW_OR_DRC/bestvideo[height<=$height]+bestaudio/best[height<=$height]/best"`
+     * **Regra para `--download-sections` (Recorte Rápido):** **Jamais** adicionar `--force-keyframes-at-cuts` em modos de áudio (`SINGLE_AUDIO`), garantindo que o recorte de trechos continue operando via stream copy rápido (`~20 ms` de granularidade de frame sem re-encode).
+3. **Probe Local Zero-IPC de Codec e Bitrate (`YtDlpExtractorAdapter` + `YtDlpDtos`):**
+   * Estender `YtDlpVideoInfoDto` (leitura do `.info.json` já gravado por `--write-info-json`) para capturar os campos opcionais do stream selecionado: `acodec: String? = null`, `abr: Double? = null`, `tbr: Double? = null`, `asr: Int? = null`, `@SerialName("format_id") val formatId: String? = null` (expondo-os em `VideoInfo` ou DTO interno de download).
+   * Em `YtDlpExtractorAdapter`: substituir `extractDurationMs(downloadedFile)` por `probeLocalMediaFile(downloadedFile)` usando **a mesma instância única** de `MediaMetadataRetriever(downloadedFile.absolutePath)` (POSIX local, **zero SAF Binder IPC**) para ler simultaneamente `METADATA_KEY_DURATION` e `METADATA_KEY_BITRATE` (dividindo bits/s por `1_000` arredondado, aceitando apenas valores em `16..5_000 kbps`).
+   * **Ordem de Resolução Determinística do `AudioStreamProbe` Final:**
+     1. **`audioCodec` canônico (`OPUS`, `AAC`, `HE-AAC`, `MP3`, `FLAC`, `PCM`):**
+        * Se a extensão final do arquivo baixado divergir do `acodec` do `.info.json` por conversão pós-download (ex.: `.mp3` final a partir de `opus`, ou `.m4a` final a partir de `opus`), derivar o codec final pela extensão (`mp3 -> "MP3"`, `m4a/aac -> "AAC"`, `opus/ogg -> "OPUS"`, `flac -> "FLAC"`, `wav -> "PCM"`) e marcar `wasReencoded = true`.
+        * Caso contrário (`wasReencoded = false`), mapear `acodec` do `.info.json`: `mp4a.40.5` / `mp4a.40.29` (ou `formatId` `139`/`233`) -> `"HE-AAC"`; `mp4a*` / `aac*` -> `"AAC"`; `opus*` -> `"OPUS"`; `vorbis*` -> `"VORBIS"`; `mp3*` / `mp4a.69` / `mp4a.6B` -> `"MP3"`; fallback pela extensão final do arquivo.
+     2. **`audioBitrateKbps`:**
+        * Se `wasReencoded == true` ou `mediaType == MediaType.AUDIO`: priorizar `retrieverBitrateKbps` (mede o arquivo final real sem inflar pela capa embutida); se `null` e `!wasReencoded`, usar `info.abr` (ou `info.tbr` quando `vcodec == "none"`).
+        * Se `mediaType == MediaType.VIDEO`: priorizar `info.abr` (pois `METADATA_KEY_BITRATE` em `.mp4` de vídeo retorna a soma `vídeo + áudio`!), nunca usando o bitrate total do container de vídeo como bitrate de áudio.
+        * **Fallback Matemático Seguro (Anti-Inflação por Capa):** Somente quando `audioBitrateKbps` continuar `null`, `mediaType == MediaType.AUDIO`, `durationMs >= 1_000L` e a extensão pertencer a containers **sem stream de vídeo de capa** (`opus`, `ogg`, `wav`, `aac` — ou quando comprovadamente sem capa), calcular `((fileSizeBytes * 8L) / durationMs).toInt()` validado na faixa `16..5_000`.
+4. **Guarda Anti-Envenenamento no `WorkingPlayerClientCache` e Log de Degradação:**
+   * Quando um download concluir com qualidade classificada como **`AudioQualityTier.LOW`** (`audioBitrateKbps < 96` ou `audioCodec == "HE-AAC"` ou `sourceFormatId` contendo `139`, `233`, `18` ou `-drc`):
+     1. **Não promover** o `clientsOverride` usado ao `WorkingPlayerClientCache` (e, se veio de um cliente sticky em cache, invalidá-lo com `clear()`), impedindo que um cliente restrito degrade as demais faixas de uma playlist!
+     2. Registrar `DiagnosticSeverity.WARNING` no `DiagnosticLogger` (`category = DOWNLOAD_EXTRACTOR`, `operation = "download_low_quality_fallback"`) detalhando `codec`, `kbps`, `format_id` e `player_client` para auditoria transparente em *Ajustes*.
+
+#### Parte B — Motor `FFmpeg` *Lossless-First*: Sniffer de Capa por *Magic Bytes*, Escada de 4 Estágios, Tags Stream-Level Opus e Guarda SAF (`Sessão 20`)
+1. **Detecção Real de Imagem por *Magic Bytes* (`ImageFormatSniffer`):**
+   * Criar utilitário puro na JVM (`data/media/ffmpeg/ImageFormatSniffer.kt`) que inspeciona os primeiros `12 bytes` de um `ByteArray` ou `File`:
+     * `FF D8 FF` → `"jpg"`
+     * `89 50 4E 47 0D 0A 1A 0A` → `"png"`
+     * `52 49 46 46` (`"RIFF"`) em `0..3` + `57 45 42 50` (`"WEBP"`) em `8..11` → `"webp"`
+     * Fallback → extensão da URL/caminho ou `"jpg"`.
+   * Aplicar `ImageFormatSniffer` em `AlbumSliceWorker.resolveOfflineCoverArt`, `DownloadWorker.persistThumbnailIfAvailable` (se necessário) e `FfmpegAudioSlicerAdapter.resolveCoverArtFile` (inclusive quando `coverArtPath` já é um arquivo local em disco cujo conteúdo real seja WebP salvo anteriormente com sufixo `.jpg`!): `FfmpegCommandBuilder` deve decidir `-c:v copy` (apenas para `jpg`/`png` reais) vs `-c:v mjpeg` (para `webp` ou desconhecido) com base no formato real detectado, **eliminando na raiz a falha do muxer `ipod`/`mp3`**.
+2. **Escada de Fallback *Lossless-First* em 4 Estágios (`FfmpegAudioSlicerAdapter.executeSliceWithFallback`):**
+   * Quando `canCopyInitially == true`, é **proibido** pular para `forceReencode = true` antes de testar a cópia pura do áudio sem capa! A ordem estrita de execução deve ser:
+     * **Estágio 1 (Ideal):** `forceReencode = false`, `coverArtPath = resolvedCover` *(áudio 100% original + capa embutida no container)*.
+     * **Estágio 2 (Preservação Inegociável do Áudio — somente se `resolvedCover != null` e `supportsEmbeddedCoverStream`):** `forceReencode = false`, `coverArtPath = null` *(mantém `-c:a copy` 100% lossless descartando apenas o stream de vídeo da capa; registra `DiagnosticSeverity.WARNING` em `FFMPEG_PROCESSING` — a capa permanece visível normalmente no app e na notificação Media3 via `MediaItem.thumbnailPath`)*.
+     * **Estágio 3 (Contingência de Pacotes Corrompidos):** `forceReencode = true`, `coverArtPath = resolvedCover` *(acionado apenas se o próprio demux/mux `-c:a copy` do áudio falhou; registra `DiagnosticSeverity.WARNING`)*.
+     * **Estágio 4 (Último Recurso):** `forceReencode = true`, `coverArtPath = null` *(somente se Estágio 3 falhou e havia capa)*.
+   * Quando `canCopyInitially == false` (usuário pediu conversão explícita, ex.: `.opus -> .mp3`): executa Estágio 3 → Estágio 4.
+3. **Higiene de Timestamps, Perfis de Re-encode Transparentes e Tags Stream-Level Ogg/Opus (`FfmpegCommandBuilder`):**
+   * Em `buildTrackSliceArgs`:
+     * Quando `effectiveStreamCopy == true`, adicionar `-avoid_negative_ts`, `"make_zero"` antes do arquivo de saída (evita DTS/PTS negativos em fronteiras de corte `-ss`/`-to`).
+     * Quando `effectiveStreamCopy == false` (re-encode explícito ou Estágio 3/4):
+       * `"mp3"` → `-c:a libmp3lame -q:a 0` *(VBR V0 ~245 kbps, substituindo `-q:a 2`)*;
+       * `"opus"`, `"ogg"` → `-c:a libopus -b:a 160k`;
+       * `"m4a"` (e fallback AAC) → `-c:a aac -b:a 256k` *(substituindo `192k` para compensar perda geracional no encoder `lavc aac`)*.
+   * **Tags Vorbis Stream-Level Obrigatórias para `.opus` e `.ogg`:**
+     * Tanto em `buildTrackSliceArgs` (Fatias) quanto em `buildMetadataRemuxArgs` (Playlists com numeração/tags), sempre que a extensão de saída for `"opus"` ou `"ogg"`, emitir **além** de `-metadata <chave>=<valor>` também **`-metadata:s:a:0 <chave>=<valor>`** para `title`, `artist`, `album_artist`, `album` e `track`. Isso sobrescreve as tags herdadas do stream `0:a:0` do vídeo/álbum original sem apagar `METADATA_BLOCK_PICTURE` existente!
+4. **Guarda Defensiva SAF contra Dupla Extensão `.opus.ogg` em OEMs (`SafStorageManager.copyLocalFileToSaf`):**
+   * Em `MimeTypeMap` de algumas ROMs Android (Samsung/Xiaomi), `audio/opus` ou `audio/ogg` pode levar o `ExternalStorageProvider` a criar `"01 - Faixa.opus.ogg"`. Logo após gravar e fechar o `OutputStream` em `copyLocalFileToSaf`, se `createdDoc.name` divergir de `safeFileName` por sufixo duplicado (ex.: `safeFileName` termina em `.opus` e `createdDoc.name` termina em `.opus.ogg`), executar tentativa *best-effort* (`runCatching`) de `DocumentsContract.renameDocument(contentResolver, createdDoc.uri, safeFileName)` (atualizando `actualDocUri` e `actualFileName` caso retorne nova `Uri`), garantindo extensão `.opus` limpa sem jamais falhar a cópia caso o provedor recuse o rename.
+
+#### Parte C — Classificação Psicoacústica Pura, Persistência `Room v4`, Auditoria Retroativa `O(1)`-Safe e Transparência na UI (`Sessão 21`)
+1. **Classificador Puro de Fidelidade (`AudioQualityClassifier` em `domain/util/`):**
+   * `domain/` 100% Kotlin puro, reconhecendo a eficiência superior do codec Opus frente a AAC-LC e MP3:
+     * **`AudioQualityTier.LOW`:** `codec == "HE-AAC"` **ou** (`bitrateKbps != null && bitrateKbps < 96`).
+     * **`AudioQualityTier.HIGH`:** `codec in setOf("FLAC", "PCM", "WAV", "ALAC")` **ou** (`codec == "OPUS" && bitrateKbps >= 128`) **ou** (`codec in setOf("AAC", "MP3", "VORBIS") && bitrateKbps >= 192`).
+     * **`AudioQualityTier.STANDARD`:** `bitrateKbps != null && bitrateKbps >= 96` que não se enquadre em `HIGH` (ex.: `AAC 128 kbps` `itag 140`, `OPUS 100–127 kbps`, `MP3 128–191 kbps`).
+     * **`AudioQualityTier.UNKNOWN`:** `codec == null && bitrateKbps == null`.
+   * Formatação compacta padronizada (`formatBadge(codec, bitrateKbps, tier)`): ex.: `"OPUS 156k"`, `"AAC 128k"`, `"FLAC 920k"`, `"⚠️ HE-AAC 48k"` ou `"⚠️ AAC 64k"` quando `tier == LOW`.
+2. **Migração Não-Destrutiva `Room v3 -> v4` (`MIGRATION_3_4`):**
+   * Evoluir `TuneVaultDatabase` de `version = 3` (pós-Sessão 18) para `version = 4` (`exportSchema = true`, gerando `4.json`):
+     ```sql
+     ALTER TABLE `media_items` ADD COLUMN `audioCodec` TEXT;
+     ALTER TABLE `media_items` ADD COLUMN `audioBitrateKbps` INTEGER;
+     ```
+   * Adicionar em `MediaItemDao`:
+     * `suspend fun getItemsMissingAudioQuality(limit: Int): List<MediaItemEntity>` (`SELECT * FROM media_items WHERE isMissing = 0 AND audioBitrateKbps IS NULL AND audioCodec IS NULL ORDER BY createdAtEpochMs DESC LIMIT :limit`);
+     * `suspend fun countItemsMissingAudioQuality(): Int` e `fun observeMissingAudioQualityCount(): Flow<Int>`;
+     * `suspend fun updateAudioQuality(mediaId: Long, audioCodec: String?, audioBitrateKbps: Int?)`.
+3. **Invariante Crítica de Eficiência SAF (Preservação Estrita do Fast-Path `< 300 ms` do `ADR-02`):**
+   * **PROIBIDO** invocar `storageGateway.extractLocalMetadata` dentro do **Passo 2 (*Fast-Path Inalterados*)** de `LibraryAutoHealScanner.scanAndReconcile()`! Abrir `MediaMetadataRetriever` via SAF Binder IPC para centenas de músicas inalteradas degradaria a varredura de `< 300 ms` para dezenas de segundos e quebraria o contrato `metadataCallCount == 0` em `LibraryAutoHealScannerTest`.
+   * **Estratégia Dual de População Sem Gargalo:**
+     1. **Caminho Quente (0 ms extra):** Novos downloads (`RunDownloadTaskUseCase` via `DownloadResult.audioProbe`), novas fatias (`SliceAlbumUseCase` via `SlicedTrackOutput.audioProbe`) e arquivos inéditos descobertos no Passo 4 do `LibraryAutoHealScanner` (onde `extractLocalMetadata` já é chamado) gravam `audioCodec` e `audioBitrateKbps` imediatamente no `upsert`.
+     2. **Auditoria Retroativa do Acervo Legado (`AuditLibraryAudioQualityUseCase` + Enriquecimento Lazy):**
+        * Em `SafStorageManager.extractLocalMetadata(documentUri)`: aproveitar o `MediaMetadataRetriever` já aberto para extrair também `METADATA_KEY_BITRATE` (`kbps` em `16..5_000`) e `METADATA_KEY_MIMETYPE`, derivando `audioCodec` + fallback matemático seguro `((fileSizeBytes * 8L) / durationMs)` apenas para `.opus`/`.ogg`/`.wav`/`.aac` quando o retriever omitir bitrate em VBR. *(Importante: para arquivos `VIDEO`, onde `METADATA_KEY_BITRATE` retorna vídeo+áudio somados, gravar apenas `audioCodec` derivado ou `null` para `audioBitrateKbps` no fallback SAF, evitando exibir `2500 kbps` como se fosse áudio!)*
+        * `AuditLibraryAudioQualityUseCase`: processa `getItemsMissingAudioQuality(limit)` item a item em `dispatchers.io`, emitindo progresso `Flow<AudioQualityAuditProgress>` (cooperativo com `ensureActive()` para cancelamento imediato), gravando `updateAudioQuality(...)` (ou marcando codec pelo container quando o bitrate não puder ser lido para não reprocessar infinitamente) e retornando `AudioQualityAuditReport`.
+        * *Lazy Probe Unitário:* Quando o usuário iniciar a reprodução de um `MediaItem` (`AUDIO`) cujo `audioCodec == null && audioBitrateKbps == null` (ou abri-lo no `SlicingStudioViewModel`), disparar em background não-bloqueante a inspeção daquele único arquivo (`~25 ms`) atualizando o `Room` reativamente.
+4. **Diretrizes de UI Adaptativa sem Poluição Visual (Phone `< 600dp` vs Tablet `≥ 840dp`):**
+   * **`LibraryScreen` & `MediaItemRow`:**
+     * Quando `tier` for `HIGH` ou `STANDARD`: incluir rótulo enxuto (`OPUS 156k`, `AAC 128k`) diretamente em `subtitleParts` (zero pills extras competindo com o título no celular).
+     * Quando `tier == AudioQualityTier.LOW`: exibir `TuneVaultBadgePill` de alerta (`⚠️ 48 kbps` / `⚠️ HE-AAC`) e exibir na barra de filtros da Biblioteca o chip condicional **`⚠️ Baixa qualidade (N)`** (oculto quando `N == 0`), permitindo filtrar em 1 toque playlists, álbuns ou fatias antigos que sofreram fallback degradado.
+   * **`ExpandedPlayerScreen` & `SlicingStudioScreen`:** Exibir badge técnico completo (`OPUS • 156 kbps` ou alerta `⚠️ Qualidade baixa • 48 kbps`) abaixo do artista/álbum no Player Expandido e no cabeçalho do arquivo-fonte aberto no Estúdio.
+   * **`DownloadConfigSheetContent` & `SettingsScreen`:** Exibir `format.shortHint` abaixo do seletor de `AudioFormat` e adicionar em `SettingsScreen` o card compacto **"Qualidade e Auditoria de Áudio"** (mostrando quantos itens ainda não foram auditados, botão **"Auditar Acervo Existente"** com progresso e resumo `Alta/Padrão` vs `Baixa < 96 kbps`).

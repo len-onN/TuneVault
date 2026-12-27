@@ -2,12 +2,16 @@ package com.personal.tunevault.data.local.db.mapper
 
 import com.personal.tunevault.data.local.db.dao.MediaItemWithChapterCount
 import com.personal.tunevault.data.local.db.dao.PlaylistWithItemCount
+import com.personal.tunevault.data.local.db.entity.DiagnosticLogEntity
 import com.personal.tunevault.data.local.db.entity.DownloadTaskEntity
 import com.personal.tunevault.data.local.db.entity.MediaChapterEntity
 import com.personal.tunevault.data.local.db.entity.MediaItemEntity
 import com.personal.tunevault.data.local.db.entity.MonitoredRootEntity
 import com.personal.tunevault.data.local.db.entity.PlaylistEntity
 import com.personal.tunevault.data.local.db.entity.SlicingDraftEntity
+import com.personal.tunevault.domain.model.DiagnosticCategory
+import com.personal.tunevault.domain.model.DiagnosticLogEntry
+import com.personal.tunevault.domain.model.DiagnosticSeverity
 import com.personal.tunevault.domain.model.DownloadMode
 import com.personal.tunevault.domain.model.DownloadStatus
 import com.personal.tunevault.domain.model.DownloadTask
@@ -191,6 +195,40 @@ fun SlicingDraft.toEntity(serializer: SliceSegmentsSerializer): SlicingDraftEnti
     createPlaylist = createPlaylist,
     segmentsJson = serializer.encode(segments),
     updatedAtEpochMs = updatedAtEpochMs
+)
+
+fun DiagnosticLogEntity.toDomain(): DiagnosticLogEntry = DiagnosticLogEntry(
+    id = id,
+    timestampEpochMs = timestampEpochMs,
+    severity = enumValueOf<DiagnosticSeverity>(severity),
+    category = enumValueOf<DiagnosticCategory>(category),
+    operation = operation,
+    summaryMessage = summaryMessage,
+    technicalDetails = technicalDetails,
+    targetUrlOrPath = targetUrlOrPath,
+    contextTitle = contextTitle,
+    taskId = taskId,
+    batchId = batchId,
+    stageOrAttempt = stageOrAttempt,
+    extractorVersion = extractorVersion,
+    appVersion = appVersion
+)
+
+fun DiagnosticLogEntry.toEntity(): DiagnosticLogEntity = DiagnosticLogEntity(
+    id = id,
+    timestampEpochMs = timestampEpochMs,
+    severity = severity.name,
+    category = category.name,
+    operation = operation,
+    summaryMessage = summaryMessage,
+    technicalDetails = technicalDetails,
+    targetUrlOrPath = targetUrlOrPath,
+    contextTitle = contextTitle,
+    taskId = taskId,
+    batchId = batchId,
+    stageOrAttempt = stageOrAttempt,
+    extractorVersion = extractorVersion,
+    appVersion = appVersion
 )
 
 /**

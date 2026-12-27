@@ -2,6 +2,9 @@ package com.personal.tunevault.data.local.db.mapper
 
 import com.personal.tunevault.data.local.db.dao.MediaItemWithChapterCount
 import com.personal.tunevault.data.local.db.dao.PlaylistWithItemCount
+import com.personal.tunevault.domain.model.DiagnosticCategory
+import com.personal.tunevault.domain.model.DiagnosticLogEntry
+import com.personal.tunevault.domain.model.DiagnosticSeverity
 import com.personal.tunevault.domain.model.DownloadMode
 import com.personal.tunevault.domain.model.DownloadStatus
 import com.personal.tunevault.domain.model.DownloadTask
@@ -186,5 +189,41 @@ class DbMappersTest {
     fun `escapeSqlLike escapes backslash percent and underscore`() {
         assertEquals("plain text 123", escapeSqlLike("plain text 123"))
         assertEquals("""100\%\_hits\\mix""", escapeSqlLike("""100%_hits\mix"""))
+    }
+
+    @Test
+    fun `diagnostic log entry round-trips cleanly across all categories and severities`() {
+        DiagnosticCategory.entries.forEachIndexed { idx, category ->
+            val severity = if (idx % 2 == 0) DiagnosticSeverity.ERROR else DiagnosticSeverity.WARNING
+            val domain = DiagnosticLogEntry(
+                id = idx + 1L,
+                timestampEpochMs = 1_700_000_000_000L + idx,
+                severity = severity,
+                category = category,
+                operation = "op_${category.name}",
+                summaryMessage = "Resumo $idx",
+                technicalDetails = "Detalhes técnicos $idx",
+                targetUrlOrPath = "https://www.youtube.com/watch?v=abc123def45",
+                contextTitle = "Contexto $idx",
+                taskId = "task_$idx",
+                batchId = "batch_$idx",
+                stageOrAttempt = "Stage0(default): HTTP 403",
+                extractorVersion = "2026.03.21",
+                appVersion = "0.1.0"
+            )
+
+            assertEquals(domain, domain.toEntity().toDomain())
+        }
+    }
+
+    @Test(expected = IllegalArgumentException::class)
+    fun `invalid persisted diagnostic category fails loudly`() {
+        DiagnosticLogEntry(
+            timestampEpochMs = 1L,
+            category = DiagnosticCategory.SAF_STORAGE,
+            operation = "op",
+            summaryMessage = "s",
+            technicalDetails = "d"
+        ).toEntity().copy(category = "UNKNOWN_CAT").toDomain()
     }
 }

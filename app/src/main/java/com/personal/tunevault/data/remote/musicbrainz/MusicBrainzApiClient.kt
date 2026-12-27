@@ -2,6 +2,11 @@ package com.personal.tunevault.data.remote.musicbrainz
 
 import com.personal.tunevault.core.common.AppResult
 import com.personal.tunevault.core.common.DomainError
+import com.personal.tunevault.domain.model.DiagnosticCategory
+import com.personal.tunevault.domain.model.DiagnosticLogEntry
+import com.personal.tunevault.domain.model.DiagnosticSeverity
+import com.personal.tunevault.domain.service.DiagnosticLogger
+import com.personal.tunevault.domain.service.NoOpDiagnosticLogger
 import io.ktor.client.HttpClient
 import io.ktor.client.call.body
 import io.ktor.client.request.get
@@ -55,15 +60,18 @@ class MusicBrainzApiClient internal constructor(
     private val jitterFn: (Long) -> Long = { maxJitterMs ->
         if (maxJitterMs <= 0L) 0L else Random.nextLong(0L, maxJitterMs + 1L)
     },
-    private val cacheTtlMs: Long = CACHE_TTL_MS
+    private val cacheTtlMs: Long = CACHE_TTL_MS,
+    private val diagnosticLogger: DiagnosticLogger = NoOpDiagnosticLogger
 ) {
     @Inject
     constructor(
-        @MusicBrainzHttpClient httpClient: HttpClient
+        @MusicBrainzHttpClient httpClient: HttpClient,
+        diagnosticLogger: DiagnosticLogger
     ) : this(
         httpClient = httpClient,
         clock = { System.currentTimeMillis() },
-        delayFn = { ms -> delay(ms) }
+        delayFn = { ms -> delay(ms) },
+        diagnosticLogger = diagnosticLogger
     )
 
     private val rateLimitMutex = Mutex()
@@ -94,6 +102,8 @@ class MusicBrainzApiClient internal constructor(
         }
 
         return executeRateLimited(
+            operationName = "searchReleases",
+            targetLabel = luceneQuery,
             checkCacheInsideLock = { getCached(searchCache, cacheKey) },
             storeCache = { value -> putCached(searchCache, cacheKey, value) },
             request = {
@@ -124,6 +134,8 @@ class MusicBrainzApiClient internal constructor(
         }
 
         return executeRateLimited(
+            operationName = "getReleaseDetails",
+            targetLabel = cleanMbid,
             checkCacheInsideLock = { getCached(releaseDetailCache, cacheKey) },
             storeCache = { value -> putCached(releaseDetailCache, cacheKey, value) },
             request = {
@@ -214,6 +226,8 @@ class MusicBrainzApiClient internal constructor(
     }
 
     private suspend fun <T> executeRateLimited(
+        operationName: String,
+        targetLabel: String,
         checkCacheInsideLock: suspend () -> T?,
         storeCache: suspend (T) -> Unit,
         request: suspend () -> HttpResponse,
@@ -234,20 +248,42 @@ class MusicBrainzApiClient internal constructor(
                 throw e
             } catch (e: IOException) {
                 lastRequestCompletedAtMs = clock()
-                return@withLock AppResult.Failure(
-                    DomainError.Network(
-                        message = "Sem conexão ou tempo esgotado ao consultar MusicBrainz.",
-                        cause = e
+                val error = DomainError.Network(
+                    message = "Sem conexão ou tempo esgotado ao consultar MusicBrainz.",
+                    cause = e
+                )
+                diagnosticLogger.record(
+                    DiagnosticLogEntry(
+                        timestampEpochMs = clock(),
+                        severity = DiagnosticSeverity.ERROR,
+                        category = DiagnosticCategory.MUSICBRAINZ,
+                        operation = operationName,
+                        summaryMessage = error.message,
+                        technicalDetails = "${e::class.simpleName}: ${e.message ?: "IOException"}\nquery=$targetLabel\nattempts=$attempt",
+                        targetUrlOrPath = targetLabel,
+                        stageOrAttempt = "attempt=$attempt/$MAX_ATTEMPTS, exception=${e::class.simpleName}"
                     )
                 )
+                return@withLock AppResult.Failure(error)
             } catch (e: Exception) {
                 lastRequestCompletedAtMs = clock()
-                return@withLock AppResult.Failure(
-                    DomainError.Network(
-                        message = "Erro ao consultar MusicBrainz: ${e.message ?: "desconhecido"}.",
-                        cause = e
+                val error = DomainError.Network(
+                    message = "Erro ao consultar MusicBrainz: ${e.message ?: "desconhecido"}.",
+                    cause = e
+                )
+                diagnosticLogger.record(
+                    DiagnosticLogEntry(
+                        timestampEpochMs = clock(),
+                        severity = DiagnosticSeverity.ERROR,
+                        category = DiagnosticCategory.MUSICBRAINZ,
+                        operation = operationName,
+                        summaryMessage = error.message,
+                        technicalDetails = "${e::class.simpleName}: ${e.message ?: "desconhecido"}\nquery=$targetLabel\nattempts=$attempt",
+                        targetUrlOrPath = targetLabel,
+                        stageOrAttempt = "attempt=$attempt/$MAX_ATTEMPTS, exception=${e::class.simpleName}"
                     )
                 )
+                return@withLock AppResult.Failure(error)
             }
 
             val status = response.status
@@ -257,19 +293,41 @@ class MusicBrainzApiClient internal constructor(
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: SerializationException) {
-                    AppResult.Failure(
-                        DomainError.Network(
-                            message = "Resposta JSON inválida do MusicBrainz.",
-                            cause = e
+                    val error = DomainError.Network(
+                        message = "Resposta JSON inválida do MusicBrainz.",
+                        cause = e
+                    )
+                    diagnosticLogger.record(
+                        DiagnosticLogEntry(
+                            timestampEpochMs = clock(),
+                            severity = DiagnosticSeverity.ERROR,
+                            category = DiagnosticCategory.MUSICBRAINZ,
+                            operation = operationName,
+                            summaryMessage = error.message,
+                            technicalDetails = "${e::class.simpleName}: ${e.message ?: "SerializationException"}\nquery=$targetLabel",
+                            targetUrlOrPath = targetLabel,
+                            stageOrAttempt = "attempt=$attempt/$MAX_ATTEMPTS, json_parse_error"
                         )
                     )
+                    AppResult.Failure(error)
                 } catch (e: Exception) {
-                    AppResult.Failure(
-                        DomainError.Network(
-                            message = "Erro ao processar resposta do MusicBrainz: ${e.message ?: "desconhecido"}.",
-                            cause = e
+                    val error = DomainError.Network(
+                        message = "Erro ao processar resposta do MusicBrainz: ${e.message ?: "desconhecido"}.",
+                        cause = e
+                    )
+                    diagnosticLogger.record(
+                        DiagnosticLogEntry(
+                            timestampEpochMs = clock(),
+                            severity = DiagnosticSeverity.ERROR,
+                            category = DiagnosticCategory.MUSICBRAINZ,
+                            operation = operationName,
+                            summaryMessage = error.message,
+                            technicalDetails = "${e::class.simpleName}: ${e.message ?: "desconhecido"}\nquery=$targetLabel",
+                            targetUrlOrPath = targetLabel,
+                            stageOrAttempt = "attempt=$attempt/$MAX_ATTEMPTS, response_parse_error"
                         )
                     )
+                    AppResult.Failure(error)
                 } finally {
                     lastRequestCompletedAtMs = clock()
                 }
@@ -298,14 +356,38 @@ class MusicBrainzApiClient internal constructor(
                 continue
             }
 
-            return@withLock AppResult.Failure(
-                buildHttpError(
-                    statusCode = status.value,
-                    rateLimitZone = response.headers[HEADER_RATE_LIMIT_ZONE],
-                    rawBody = rawBody,
-                    attemptsMade = attempt
+            val rateLimitZone = response.headers[HEADER_RATE_LIMIT_ZONE]
+            val retryAfterHeader = response.headers[HttpHeaders.RetryAfter]
+            val error = buildHttpError(
+                statusCode = status.value,
+                rateLimitZone = rateLimitZone,
+                rawBody = rawBody,
+                attemptsMade = attempt
+            )
+            diagnosticLogger.record(
+                DiagnosticLogEntry(
+                    timestampEpochMs = clock(),
+                    severity = DiagnosticSeverity.ERROR,
+                    category = DiagnosticCategory.MUSICBRAINZ,
+                    operation = operationName,
+                    summaryMessage = error.message,
+                    technicalDetails = buildString {
+                        appendLine("HTTP ${status.value} (attempts=$attempt/$MAX_ATTEMPTS)")
+                        appendLine("query=$targetLabel")
+                        appendLine("$HEADER_RATE_LIMIT_ZONE=${rateLimitZone ?: "none"}")
+                        if (!retryAfterHeader.isNullOrBlank()) {
+                            appendLine("Retry-After=$retryAfterHeader")
+                        }
+                        if (!rawBody.isNullOrBlank()) {
+                            appendLine()
+                            append(rawBody.trim())
+                        }
+                    }.trimEnd(),
+                    targetUrlOrPath = targetLabel,
+                    stageOrAttempt = "attempt=$attempt/$MAX_ATTEMPTS, HTTP ${status.value}, zone=${rateLimitZone ?: "none"}"
                 )
             )
+            return@withLock AppResult.Failure(error)
         }
         @Suppress("UNREACHABLE_CODE")
         error("Unreachable")

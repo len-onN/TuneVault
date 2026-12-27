@@ -3,6 +3,9 @@ package com.personal.tunevault.domain.usecase.download
 import com.personal.tunevault.core.common.AppResult
 import com.personal.tunevault.core.common.DomainError
 import com.personal.tunevault.domain.model.AudioFormat
+import com.personal.tunevault.domain.model.DiagnosticCategory
+import com.personal.tunevault.domain.model.DiagnosticLogEntry
+import com.personal.tunevault.domain.model.DiagnosticSeverity
 import com.personal.tunevault.domain.model.DownloadMode
 import com.personal.tunevault.domain.model.DownloadProgress
 import com.personal.tunevault.domain.model.DownloadRequest
@@ -25,6 +28,8 @@ import com.personal.tunevault.domain.repository.PlaylistRepository
 import com.personal.tunevault.domain.repository.PreferencesRepository
 import com.personal.tunevault.domain.repository.SlicingDraftRepository
 import com.personal.tunevault.domain.service.AudioSlicerGateway
+import com.personal.tunevault.domain.service.DiagnosticLogger
+import com.personal.tunevault.domain.service.NoOpDiagnosticLogger
 import com.personal.tunevault.domain.service.StorageGateway
 import com.personal.tunevault.domain.service.VideoExtractorGateway
 import com.personal.tunevault.domain.util.TimestampParser
@@ -57,7 +62,8 @@ class RunDownloadTaskUseCase(
     private val slicingDraftRepository: SlicingDraftRepository,
     private val preferencesRepository: PreferencesRepository,
     private val clock: () -> Long = { System.currentTimeMillis() },
-    private val audioSlicerGateway: AudioSlicerGateway? = null
+    private val audioSlicerGateway: AudioSlicerGateway? = null,
+    private val diagnosticLogger: DiagnosticLogger = NoOpDiagnosticLogger
 ) {
     suspend operator fun invoke(
         taskId: String,
@@ -73,12 +79,27 @@ class RunDownloadTaskUseCase(
         val preferences = preferencesRepository.getPreferences()
         val targetTreeUri = if (task.mode != DownloadMode.ALBUM_TO_SLICE) {
             resolvePrimaryTreeUri(preferences.primaryRootUri)
-                ?: return failTask(
-                    taskId = taskId,
-                    error = DomainError.PermissionDenied(
+                ?: run {
+                    val error = DomainError.PermissionDenied(
                         "Nenhuma pasta raiz SAF configurada para salvar o download."
                     )
-                )
+                    diagnosticLogger.record(
+                        DiagnosticLogEntry(
+                            timestampEpochMs = clock(),
+                            severity = DiagnosticSeverity.ERROR,
+                            category = DiagnosticCategory.SAF_STORAGE,
+                            operation = "resolvePrimaryTreeUri",
+                            summaryMessage = error.message,
+                            technicalDetails = "mode=${task.mode.name}\ntargetRelativePath=${task.targetRelativePath}\npreferredRootUri=${preferences.primaryRootUri ?: "null"}",
+                            targetUrlOrPath = task.targetRelativePath.ifBlank { task.youtubeUrl },
+                            contextTitle = task.title,
+                            taskId = task.id,
+                            batchId = task.batchId,
+                            stageOrAttempt = "primary_root_missing"
+                        )
+                    )
+                    return failTask(taskId = taskId, error = error)
+                }
         } else {
             null
         }
@@ -287,7 +308,27 @@ class RunDownloadTaskUseCase(
             )
         ) {
             is AppResult.Success -> copyResult.data
-            is AppResult.Failure -> return failTask(task.id, copyResult.error)
+            is AppResult.Failure -> {
+                diagnosticLogger.record(
+                    DiagnosticLogEntry(
+                        timestampEpochMs = clock(),
+                        severity = DiagnosticSeverity.ERROR,
+                        category = DiagnosticCategory.SAF_STORAGE,
+                        operation = "copyLocalFileToSaf",
+                        summaryMessage = copyResult.error.message,
+                        technicalDetails = formatSafErrorDetails(
+                            error = copyResult.error,
+                            extraContext = "treeUri=$targetTreeUri\nrelativePath=${task.targetRelativePath}\ntargetFileName=$targetFileName\nmimeType=$mimeType\nlocalFilePath=$effectiveLocalFilePath"
+                        ),
+                        targetUrlOrPath = task.targetRelativePath.ifBlank { targetFileName },
+                        contextTitle = baseTitle,
+                        taskId = task.id,
+                        batchId = task.batchId,
+                        stageOrAttempt = "copy_to_saf"
+                    )
+                )
+                return failTask(task.id, copyResult.error)
+            }
         }
 
         val partialHashHex = when (
@@ -297,14 +338,39 @@ class RunDownloadTaskUseCase(
             )
         ) {
             is AppResult.Success -> hashResult.data
-            is AppResult.Failure -> return failTask(task.id, hashResult.error)
+            is AppResult.Failure -> {
+                diagnosticLogger.record(
+                    DiagnosticLogEntry(
+                        timestampEpochMs = clock(),
+                        severity = DiagnosticSeverity.ERROR,
+                        category = DiagnosticCategory.SAF_STORAGE,
+                        operation = "computeFastContentHash",
+                        summaryMessage = hashResult.error.message,
+                        technicalDetails = formatSafErrorDetails(
+                            error = hashResult.error,
+                            extraContext = "documentUri=${safEntry.documentUri}\nfileSizeBytes=${safEntry.fileSizeBytes}\nrelativePath=${safEntry.relativePath}\nfileName=${safEntry.fileName}"
+                        ),
+                        targetUrlOrPath = safEntry.relativePath.ifBlank { safEntry.fileName },
+                        contextTitle = baseTitle,
+                        taskId = task.id,
+                        batchId = task.batchId,
+                        stageOrAttempt = "fast_content_hash"
+                    )
+                )
+                return failTask(task.id, hashResult.error)
+            }
         }
 
-        val localMeta = when (
-            val metaResult = storageGateway.extractLocalMetadata(safEntry.documentUri)
-        ) {
-            is AppResult.Success -> metaResult.data
-            is AppResult.Failure -> null
+        // ADR-06 Part B.5: skip redundant SAF MediaMetadataRetriever IPC when .info.json and
+        // local POSIX duration already supplied complete metadata.
+        val needsLocalMetadataFallback = info == null || (result.durationMs <= 0L && info.durationMs <= 0L)
+        val localMeta = if (needsLocalMetadataFallback) {
+            when (val metaResult = storageGateway.extractLocalMetadata(safEntry.documentUri)) {
+                is AppResult.Success -> metaResult.data
+                is AppResult.Failure -> null
+            }
+        } else {
+            null
         }
 
         val resolvedYoutubeId = info?.youtubeId?.takeIf { it.isNotBlank() }
@@ -485,6 +551,27 @@ class RunDownloadTaskUseCase(
             )
         }
     }
+
+    private fun formatSafErrorDetails(error: DomainError, extraContext: String): String = buildString {
+        append(error::class.simpleName ?: "DomainError")
+        append(": ")
+        appendLine(error.message)
+        val cause = when (error) {
+            is DomainError.Storage -> error.cause
+            is DomainError.Unexpected -> error.cause
+            else -> null
+        }
+        if (cause != null) {
+            append("Caused by: ")
+            append(cause::class.simpleName ?: "Throwable")
+            cause.message?.takeIf { it.isNotBlank() }?.let {
+                append(": ")
+                appendLine(it)
+            } ?: appendLine()
+        }
+        appendLine()
+        append(extraContext)
+    }.trimEnd()
 
     private fun resolveVideoQuality(raw: String?, fallback: VideoQuality): VideoQuality {
         val token = raw?.trim()?.uppercase().orEmpty()

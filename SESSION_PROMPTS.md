@@ -449,6 +449,56 @@ Vamos executar a **Sessão 19 (Aceleração de Inspeção e Download: Pré-Aquec
 
 ---
 
+## Sessão 20 — Motor de Fidelidade de Áudio: Formato `Melhor Nativo`, Seletores Anti-48k/DRC, Escada FFmpeg *Lossless-First*, Sniffer de Capa e Probe Local
+- **Modelo para selecionar:** `Gemini Neon (High)`
+- **Usar `/compact`?** Não *(inclui Checkpoint Estratégico obrigatório entre a Etapa A e a Etapa B)*
+
+```text
+Vamos executar a **Sessão 20 (Motor de Fidelidade de Áudio: Formato `Melhor Nativo`, Seletores Anti-48k/DRC, Escada FFmpeg *Lossless-First*, Sniffer de Capa e Probe Local)**.
+
+1. Leia primeiro (e apenas):
+   - `AGENTS.md`
+   - `docs/04-agentic-task-plan.md` (Status/Handoff Notes e ficha completa da **Sessão 20**)
+   - `docs/01-product-and-ux.md` (`RN-A02` itens 1–3 e `RN-C06`)
+   - `docs/02-architecture-and-oop.md` (Seção 4 — `AudioFormat`, `AudioQualityTier`, `AudioStreamProbe` e Seção 6 item 7)
+   - `docs/03-technical-adrs.md` (`ADR-07` — **Partes A e B** completas, mais `ADR-07` Parte C.1)
+   - `DomainEnums.kt`, `GatewayModels.kt`, `WorkflowModels.kt`, `UserPreferencesDataStore.kt`, `EnqueueDownloadUseCase.kt`, `EnqueuePlaylistBatchUseCase.kt`, `YtDlpRequestBuilder.kt`, `YtDlpDtos.kt`, `YtDlpExtractorAdapter.kt`, `FfmpegCommandBuilder.kt`, `FfmpegAudioSlicerAdapter.kt`, `AlbumSliceWorker.kt`, `SafStorageManager.kt`, `DownloadUiState.kt`, `SettingsUiState.kt`, `StudioComponents.kt` (`SliceExportDialog`), `YtDlpRequestBuilderTest.kt`, `FfmpegCommandBuilderTest.kt` e `UserPreferencesDataStoreTest.kt`
+
+2. Execute em duas etapas seguindo rigorosamente os guardrails do `ADR-07` Partes A/B e da ficha da Sessão 20 (mantendo `domain/` 100% Kotlin puro, zero imports `android.*`, e **sem** alterar o schema do Room nesta sessão):
+   - **Etapa A (Modelos Puros + `AudioFormat.AUTO` + Seletores `yt-dlp` Multi-Tier + Probe Local Zero-IPC):** adicione `AudioFormat.AUTO` ("Melhor Nativo" como novo default quando sem preferência salva, expondo `AudioFormat.explicitFormats` no `SliceExportDialog` para não duplicar o chip lossless), `AudioQualityTier`, `AudioStreamProbe` e `AudioQualityClassifier`; implemente a matriz exata de seletores multi-tier (`abr>=96` + camada `NO_LOW_OR_DRC` que preserva HLS `itag 234` onde `abr == null`, `--audio-quality 0` universal e zero `--force-keyframes-at-cuts` em áudio); extraia `(audioCodec, audioBitrateKbps, sourceFormatId)` em 1 única passagem local de `MediaMetadataRetriever` + `.info.json` no `YtDlpExtractorAdapter` (nunca usando bitrate total de vídeo como áudio nem inflando por capa), bloqueando a promoção de clientes de fallback degradados (`LOW` / `< 96 kbps`) no `WorkingPlayerClientCache` e registrando `DiagnosticSeverity.WARNING`.
+   - **Checkpoint da Etapa A:** atualize `UserPreferencesDataStoreTest` e `YtDlpRequestBuilderTest`, crie `AudioQualityClassifierTest` e rode `.\gradlew.bat testDebugUnitTest` (com `BypassSandbox: true` no Windows) até ficar 100% verde antes de editar o FFmpeg.
+   - **Etapa B (`ImageFormatSniffer` + Escada FFmpeg *Lossless-First* + Tags Vorbis Stream-Level + Guarda SAF `.opus`):** crie `ImageFormatSniffer` por *magic bytes* (`JPEG`/`PNG`/`WEBP`) evitando que capas WebP salvas como `.jpg` quebrem `-c:v copy`; reestruture `FfmpegAudioSlicerAdapter.executeSliceWithFallback` nos 4 estágios obrigatórios (tentando **`-c:a copy` sem capa** no Estágio 2 + `WARNING` antes de jamais acionar `forceReencode = true`); adicione `-avoid_negative_ts make_zero` em stream copy, suba re-encodes para `mp3 -q:a 0` e `aac -b:a 256k`, emita `-metadata:s:a:0` junto com `-metadata` para `.opus`/`.ogg` em `buildTrackSliceArgs` e `buildMetadataRemuxArgs`, adicione a guarda de rename `.opus.ogg` -> `.opus` e extração de bitrate/codec em `SafStorageManager`, e complete toda a matriz de testes (`ImageFormatSnifferTest`, `FfmpegCommandBuilderTest`, `FfmpegAudioSlicerAdapterTest`, `YtDlpExtractorAdapterTest`).
+
+3. Valide com `.\gradlew.bat testDebugUnitTest lintDebug assembleDebug` até passar sem erros. Ao concluir, marque `[x]` na Sessão 20 em `docs/04-agentic-task-plan.md` e atualize `Handoff Notes Recentes`.
+```
+
+---
+
+## Sessão 21 — Telemetria e Auditoria de Qualidade de Áudio (`Room v4`): Classificador Puro, Backfill `O(1)`-Safe do Acervo e Badges na UI
+- **Modelo para selecionar:** `Gemini Helium (XHigh)`
+- **Usar `/compact`?** Não *(inclui Checkpoint Estratégico obrigatório entre a Etapa A e a Etapa B)*
+
+```text
+Vamos executar a **Sessão 21 (Telemetria e Auditoria de Qualidade de Áudio `Room v4`: Backfill `O(1)`-Safe do Acervo e Badges na UI)**.
+
+1. Leia primeiro (e apenas):
+   - `AGENTS.md`
+   - `docs/04-agentic-task-plan.md` (Status/Handoff Notes e ficha completa da **Sessão 21**)
+   - `docs/01-product-and-ux.md` (`RN-F04`)
+   - `docs/02-architecture-and-oop.md` (Seção 4 — `AudioQualityAuditReport`, Seção 5 — `MEDIA_ITEMS` v4, Seções 5.1 e 6 item 8)
+   - `docs/03-technical-adrs.md` (`ADR-07` — **Parte C** completa)
+   - `LibraryModels.kt`, `AudioQualityClassifier.kt`, `MediaRepository.kt`, `MediaItemEntity.kt`, `MediaItemDao.kt`, `TuneVaultDatabase.kt`, `DatabaseModule.kt`, `DbMappers.kt`, `MediaRepositoryImpl.kt`, `RunDownloadTaskUseCase.kt`, `SliceAlbumUseCase.kt`, `LibraryAutoHealScanner.kt`, `PlaybackControllerImpl.kt`, `LibraryUiState.kt`, `LibraryViewModel.kt`, `LibraryComponents.kt`, `LibraryScreen.kt`, `ExpandedPlayerScreen.kt`, `SlicingStudioScreen.kt`, `DownloadConfigSheetContent.kt`, `SettingsUiState.kt`, `SettingsViewModel.kt`, `SettingsScreen.kt` e `LibraryAutoHealScannerTest.kt`
+
+2. Execute em duas etapas seguindo rigorosamente os algoritmos e invariantes de eficiência do `ADR-07` Parte C e da ficha da Sessão 21 (mantendo `domain/` 100% Kotlin puro, zero imports `android.*`):
+   - **Etapa A (Persistência `Room v3 -> v4` + Fluxos Quentes + `AuditLibraryAudioQualityUseCase`):** adicione `audioCodec` e `audioBitrateKbps` em `MediaItem`/`MediaItemEntity`/`DbMappers`, implemente `MIGRATION_3_4` (`version = 4` + schema `4.json`) e queries no `MediaItemDao`/`MediaRepository`; propague `audioProbe` em `RunDownloadTaskUseCase`, `SliceAlbumUseCase` e nos novos imports do Passo 4 de `LibraryAutoHealScanner` (**proibido** adicionar `extractLocalMetadata` ao Passo 2 *Fast-Path Inalterados* — mantenha `metadataCallCount == 0`!); implemente `AuditLibraryAudioQualityUseCase` (cooperativo/cancelável e gravando fallback de codec em itens sem bitrate legível para evitar re-scan infinito) + enriquecimento *lazy* unitário ao reproduzir itens `AUDIO` sem telemetria.
+   - **Checkpoint da Etapa A:** rode `.\gradlew.bat kspDebugKotlin testDebugUnitTest` (com `BypassSandbox: true` no Windows), confira `app/schemas/.../4.json` e confirme `LibraryAutoHealScannerTest` 100% verde antes de editar Compose.
+   - **Etapa B (UI Adaptativa Phone/Tablet & Testes):** exiba rótulo enxuto (`OPUS 156k` / `AAC 128k`) no subtítulo de `MediaItemRow`, badge de alerta `⚠️` apenas em `AudioQualityTier.LOW` e chip condicional `⚠️ Baixa qualidade (N)` na `LibraryScreen` quando `N > 0`; exiba badge de fidelidade no `ExpandedPlayerScreen` e no cabeçalho do `SlicingStudioScreen`; adicione `shortHint` nos seletores de formato (`DownloadConfigSheetContent` e `SettingsScreen`), crie o card **Qualidade e Auditoria de Áudio** em `SettingsScreen` e implemente toda a matriz de testes da Sessão 21.
+
+3. Valide com `.\gradlew.bat testDebugUnitTest lintDebug assembleDebug` até passar sem erros. Ao concluir, marque `[x]` na Sessão 21 em `docs/04-agentic-task-plan.md` e atualize `Handoff Notes Recentes`.
+```
+
+---
+
 ## Prompts Utilitários Extras
 
 ### A) Prompt de Retomada (Caso uma sessão seja interrompida no meio)

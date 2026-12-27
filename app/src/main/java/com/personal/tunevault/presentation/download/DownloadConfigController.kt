@@ -9,10 +9,13 @@ import com.personal.tunevault.domain.model.DownloadStatus
 import com.personal.tunevault.domain.model.DownloadTask
 import com.personal.tunevault.domain.model.PlaylistInfo
 import com.personal.tunevault.domain.model.VideoQuality
+import com.personal.tunevault.domain.model.toPartialVideoInfo
 import com.personal.tunevault.domain.repository.MediaRepository
 import com.personal.tunevault.domain.repository.PlaylistRepository
 import com.personal.tunevault.domain.repository.PreferencesRepository
+import com.personal.tunevault.domain.service.NoOpYoutubeQuickPreviewGateway
 import com.personal.tunevault.domain.service.StorageGateway
+import com.personal.tunevault.domain.service.YoutubeQuickPreviewGateway
 import com.personal.tunevault.domain.usecase.download.EnqueueDownloadParams
 import com.personal.tunevault.domain.usecase.download.EnqueueDownloadUseCase
 import com.personal.tunevault.domain.usecase.download.EnqueuePlaylistBatchParams
@@ -61,7 +64,8 @@ class DownloadConfigController(
     private val playlistRepository: PlaylistRepository,
     private val preferencesRepository: PreferencesRepository,
     private val renameFolderUseCase: RenameFolderUseCase,
-    private val deleteFolderUseCase: DeleteFolderUseCase
+    private val deleteFolderUseCase: DeleteFolderUseCase,
+    private val youtubeQuickPreviewGateway: YoutubeQuickPreviewGateway = NoOpYoutubeQuickPreviewGateway
 ) {
     private val _state = MutableStateFlow(DownloadConfigState())
     val state: StateFlow<DownloadConfigState> = _state.asStateFlow()
@@ -142,7 +146,8 @@ class DownloadConfigController(
 
         return when (target) {
             is SanitizedYoutubeTarget.SingleVideo -> {
-                val sameVideo = _state.value.youtubeId == target.videoId && _state.value.videoInfo != null
+                val sameVideo = _state.value.youtubeId == target.videoId &&
+                    _state.value.videoInfo?.isPartialPreview == false
                 _state.update { current ->
                     current.copy(
                         rawInput = rawInput,
@@ -150,6 +155,8 @@ class DownloadConfigController(
                         inspectionScope = TargetInspectionScope.SINGLE_VIDEO,
                         canonicalUrl = target.canonicalUrl,
                         youtubeId = target.videoId,
+                        isInspecting = false,
+                        isRefiningMetadata = false,
                         videoInfo = if (sameVideo) current.videoInfo else null,
                         inspectError = null,
                         playlistUrl = "",
@@ -184,6 +191,7 @@ class DownloadConfigController(
                         canonicalUrl = "",
                         youtubeId = "",
                         isInspecting = false,
+                        isRefiningMetadata = false,
                         videoInfo = null,
                         inspectError = null,
                         playlistUrl = target.canonicalPlaylistUrl,
@@ -213,7 +221,8 @@ class DownloadConfigController(
             }
 
             is SanitizedYoutubeTarget.VideoInPlaylist -> {
-                val sameVideo = _state.value.youtubeId == target.videoId && _state.value.videoInfo != null
+                val sameVideo = _state.value.youtubeId == target.videoId &&
+                    _state.value.videoInfo?.isPartialPreview == false
                 val samePlaylist = _state.value.playlistId == target.playlistId && _state.value.playlistInfo != null
                 _state.update { current ->
                     current.copy(
@@ -222,6 +231,8 @@ class DownloadConfigController(
                         inspectionScope = TargetInspectionScope.SINGLE_VIDEO,
                         canonicalUrl = target.canonicalVideoUrl,
                         youtubeId = target.videoId,
+                        isInspecting = false,
+                        isRefiningMetadata = false,
                         videoInfo = if (sameVideo) current.videoInfo else null,
                         inspectError = null,
                         playlistUrl = target.canonicalPlaylistUrl,
@@ -359,6 +370,7 @@ class DownloadConfigController(
                         canonicalUrl = target.canonicalUrl,
                         youtubeId = target.videoId,
                         isInspecting = false,
+                        isRefiningMetadata = false,
                         videoInfo = null,
                         inspectError = null,
                         playlistUrl = "",
@@ -399,6 +411,7 @@ class DownloadConfigController(
                         canonicalUrl = "",
                         youtubeId = "",
                         isInspecting = false,
+                        isRefiningMetadata = false,
                         videoInfo = null,
                         inspectError = null,
                         playlistUrl = target.canonicalPlaylistUrl,
@@ -446,6 +459,7 @@ class DownloadConfigController(
                         canonicalUrl = target.canonicalVideoUrl,
                         youtubeId = target.videoId,
                         isInspecting = false,
+                        isRefiningMetadata = false,
                         videoInfo = null,
                         inspectError = null,
                         playlistUrl = target.canonicalPlaylistUrl,
@@ -486,6 +500,28 @@ class DownloadConfigController(
         }
     }
 
+    /**
+     * Cancels any in-flight video or playlist inspection jobs immediately so orphaned Python
+     * processes are terminated instead of contending with `DownloadWorker` (ADR-06 Part B.3).
+     */
+    fun cancelActiveInspections() {
+        inspectJob?.cancel()
+        inspectJob = null
+        inspectPlaylistJob?.cancel()
+        inspectPlaylistJob = null
+        _state.update { current ->
+            if (!current.isInspecting && !current.isRefiningMetadata && !current.isInspectingPlaylist) {
+                current
+            } else {
+                current.copy(
+                    isInspecting = false,
+                    isRefiningMetadata = false,
+                    isInspectingPlaylist = false
+                )
+            }
+        }
+    }
+
     fun clearReconfiguration() {
         _state.update { current ->
             if (current.reconfiguringTaskIds.isEmpty()) current
@@ -506,7 +542,7 @@ class DownloadConfigController(
                         enqueueError = null
                     )
                 }
-                if (current.videoInfo == null && !current.isInspecting) {
+                if (current.videoInfo == null && !current.isInspecting && !current.isRefiningMetadata) {
                     runInspection(current.canonicalUrl)
                 }
             }
@@ -546,20 +582,56 @@ class DownloadConfigController(
     }
 
     private fun runInspection(canonicalUrl: String) {
+        inspectJob?.cancel()
         inspectJob = scope.launch {
-            _state.update { it.copy(isInspecting = true, inspectError = null) }
+            _state.update { current ->
+                if (current.canonicalUrl != canonicalUrl) return@update current
+                current.copy(
+                    isInspecting = current.videoInfo == null,
+                    isRefiningMetadata = current.videoInfo?.isPartialPreview == true,
+                    inspectError = null
+                )
+            }
+
+            var fullInspectFinished = false
+
+            // Stage 1 (Fast oEmbed ~200-350ms): runs concurrently with yt-dlp and merges monotonically.
+            val quickPreviewJob = launch {
+                when (val quickResult = youtubeQuickPreviewGateway.fetchQuickPreview(canonicalUrl)) {
+                    is AppResult.Success -> {
+                        val partialInfo = quickResult.data.toPartialVideoInfo()
+                        _state.update { current ->
+                            if (current.canonicalUrl != canonicalUrl) return@update current
+                            // Monotonic guard (ADR-06 Part B.2): never overwrite complete VideoInfo.
+                            if (current.videoInfo?.isPartialPreview == false) return@update current
+                            current.copy(
+                                videoInfo = partialInfo,
+                                isInspecting = false,
+                                isRefiningMetadata = !fullInspectFinished,
+                                inspectError = null
+                            )
+                        }
+                    }
+                    is AppResult.Failure -> Unit
+                }
+            }
+
+            // Stage 2 (Full yt-dlp enrichment): populates duration, availableHeights, chapters & description.
             when (val result = inspectYoutubeUrlUseCase(canonicalUrl)) {
                 is AppResult.Success -> {
-                    val info = result.data
+                    fullInspectFinished = true
+                    quickPreviewJob.cancel()
+                    val fullInfo = result.data.copy(isPartialPreview = false)
                     _state.update { current ->
                         if (current.canonicalUrl != canonicalUrl) return@update current
                         val adjustedQuality = pickBestMatchingQuality(
                             preferred = current.selectedVideoQuality,
-                            availableHeights = info.availableHeights
+                            availableHeights = fullInfo.availableHeights
                         )
                         current.copy(
                             isInspecting = false,
-                            videoInfo = info,
+                            isRefiningMetadata = false,
+                            videoInfo = fullInfo,
                             inspectError = null,
                             selectedVideoQuality = if (userChangedVideoQuality) {
                                 current.selectedVideoQuality
@@ -571,18 +643,29 @@ class DownloadConfigController(
                                 mode = current.selectedMode,
                                 startText = current.trimStartText,
                                 endText = current.trimEndText,
-                                durationMs = info.durationMs.takeIf { it > 0L }
+                                durationMs = fullInfo.durationMs.takeIf { it > 0L }
                             )
                         )
                     }
                 }
                 is AppResult.Failure -> {
+                    fullInspectFinished = true
                     _state.update { current ->
                         if (current.canonicalUrl != canonicalUrl) return@update current
-                        current.copy(
-                            isInspecting = false,
-                            inspectError = result.error.message
-                        )
+                        if (current.videoInfo != null) {
+                            // Preserve fast oEmbed preview (title, thumbnail, folder suggestion) cleanly.
+                            current.copy(
+                                isInspecting = false,
+                                isRefiningMetadata = false,
+                                inspectError = null
+                            )
+                        } else {
+                            current.copy(
+                                isInspecting = false,
+                                isRefiningMetadata = false,
+                                inspectError = result.error.message
+                            )
+                        }
                     }
                 }
             }
@@ -1161,6 +1244,8 @@ class DownloadConfigController(
     }
 
     suspend fun enqueue(): AppResult<EnqueueActionResult, DomainError> {
+        // ADR-06 Part B.3: abort any in-flight Python inspection immediately before queuing work.
+        cancelActiveInspections()
         val snapshot = _state.value
         return if (snapshot.isPlaylistMode) {
             enqueueBatch(snapshot)
@@ -1307,8 +1392,7 @@ class DownloadConfigController(
     }
 
     fun resetAfterEnqueue() {
-        inspectJob?.cancel()
-        inspectPlaylistJob?.cancel()
+        cancelActiveInspections()
         userChangedVideoQuality = false
         userChangedAudioFormat = false
         _state.update { current ->
@@ -1317,6 +1401,7 @@ class DownloadConfigController(
                 canonicalUrl = "",
                 youtubeId = "",
                 isInspecting = false,
+                isRefiningMetadata = false,
                 videoInfo = null,
                 inspectError = null,
                 detectedTarget = null,

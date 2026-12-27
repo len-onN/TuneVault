@@ -26,13 +26,15 @@
 - [x] **Sessão 15** — Automação de Playlists e Álbuns Multi-Faixa do YouTube (Inspeção Flat-Playlist, Lote e Fila Serial) `[Gemini Neon (High)]`
 - [x] **Sessão 16** — Reconfiguração Rápida de Downloads Cancelados e Criação Diferida (*Lazy*) de Subpastas SAF `[Gemini Helium (High)]`
 - [x] **Sessão 17** — Correção da Edição Manual de Faixas no Estúdio de Fatiamento (Edição Atômica, Fronteiras Adjacentes/Cascata e Validação Explícita) `[Gemini Helium (High)]`
-- [ ] **Sessão 18** — Observabilidade Local: Ring-Buffer de Diagnóstico (`Room v3`), Detalhes de Falha na Fila e Central de Logs em Ajustes `[Gemini Helium (XHigh)]`
-- [ ] **Sessão 19** — Aceleração de Inspeção e Download: Pré-Aquecimento Nativo, Fast Preview `oEmbed`, Cache TTL, Sticky `player_client` e Fragmentos Concorrentes `[Gemini Neon (High)]`
+- [x] **Sessão 18** — Observabilidade Local: Ring-Buffer de Diagnóstico (`Room v3`), Detalhes de Falha na Fila e Central de Logs em Ajustes `[Gemini Helium (XHigh)]`
+- [x] **Sessão 19** — Aceleração de Inspeção e Download: Pré-Aquecimento Nativo, Fast Preview `oEmbed`, Cache TTL, Sticky `player_client` e Fragmentos Concorrentes `[Gemini Neon (High)]`
+- [ ] **Sessão 20** — Motor de Fidelidade de Áudio: Formato `Melhor Nativo`, Seletores Anti-48k/DRC, Escada FFmpeg *Lossless-First*, Sniffer de Capa e Probe Local `[Gemini Neon (High)]`
+- [ ] **Sessão 21** — Telemetria e Auditoria de Qualidade de Áudio (`Room v4`): Classificador Puro, Backfill `O(1)`-Safe do Acervo e Badges na UI `[Gemini Helium (XHigh)]`
 
 ### 1.2. Handoff Notes Recentes (Memória Entre Chats)
-- **Sessão 17 concluída (Edição Manual Atômica & Validação Explícita no Estúdio):** `domain/` mantido 100% Kotlin puro (**0** imports proibidos). `TimeFormatters.parseToMillis` agora aceita vírgula ou ponto decimal (`01:23,5` / `01:23.5`). Adicionados em `SlicingTimeline.kt` os tipos `SegmentBoundaryMode` (`ADJUST_ADJACENT`, `CASCADE_FOLLOWING`, `STRICT_NO_OVERLAP`), `SegmentEditOutcome`, `editSegment(...)` (edição atômica em tracklists contíguas, suporte a `newStart >= oldEnd`/`newEnd <= oldStart`, preservação de hiatos ao encurtar e erros explícitos `AppResult.Failure` sem clamp silencioso) e `insertSegment(...)` (inserção cronológica preservando IDs/`referenceDurationMs` e recusando sobreposições).
-- **UI & Feedback do Estúdio (`RN-C07`):** `SegmentEditorDialogState`/`SegmentEditorDialog` agora exibem fronteiras vizinhas (`prevSegmentEndMs`, `nextSegmentStartMs`, `audioDurationMs`), chave `"Propagar fim para faixas seguintes"` (inicializada por `cascadeEnabled`) e atalhos `📍 Usar cursor` para Início e Fim. `SlicingStudioViewModel.onConfirmSegmentEditor` mantém o diálogo aberto com `validationError` em falhas e, no sucesso, commita no `undoStack`, agenda auto-save e exibe snackbar de confirmação; nudges (`-1s`/`+.1s`) bloqueados na fronteira sem cascata emitem snackbar discreto orientando ativar *Propagar em Cascata* ou tocar em *Editar*.
-- **Verificação Verde:** `.\gradlew.bat testDebugUnitTest lintDebug assembleDebug` **BUILD SUCCESSFUL** (**249/249** testes em **40** suítes, **0** falhas/erros de lint ou compilação). Obs.: no Windows, o Gradle daemon trava dentro do sandbox — executar diretamente com `BypassSandbox: true`.
+- **Sessão 19 concluída (Aceleração de Inspeção e Download — `ADR-06` Parte B):** `domain/` mantido 100% Kotlin puro (**0** imports proibidos). Adicionados `VideoInfo.isPartialPreview`, `VideoQuickPreview` + `toPartialVideoInfo()`, `YoutubeQuickPreviewGateway` (`NoOpYoutubeQuickPreviewGateway` default) e `KtorYoutubeQuickPreviewClient` (`oEmbed` reutilizando `@MusicBrainzHttpClient` com timeout `2s/2,5s`, vinculado em `MediaGatewaysModule`). `TuneVaultApp.onCreate()` agora pré-aquece `NativeBinaryInitializer.ensureInitialized()` assincronamente em `SupervisorJob() + dispatchers.io`.
+- **Motor `yt-dlp`, Caches & Finalização:** `YtDlpRequestBuilder` adiciona `--concurrent-fragments 4` (zero `--load-info-json`). `YtDlpExtractorAdapter` integra `InspectionMetadataCache` (`TTL=10 min`, `LRU=50`, nunca cacheando prévias parciais), `WorkingPlayerClientCache` (`TTL=30 min`, `internal val workingClientCache` pronto para a guarda anti-envenenamento da Sessão 20, invalidado ao falhar ou em OTA `DONE`) e `RECOVERABLE_MARKERS` expandidos (`nsig`, `signature`, `429`, `not a bot`). `RunDownloadTaskUseCase` pula `extractLocalMetadata` no SAF quando `VideoInfo` + duração já existem, e `DrainDownloadQueueUseCase` usa `650 ms` apenas após tarefas realmente executadas.
+- **UI Progressiva Monotônica & Verificação Verde:** `DownloadConfigController` funde `oEmbed` e `yt-dlp` monotonicamente (prévia rápida nunca sobrescreve `VideoInfo` completo e sobrevive a falha do enriquecimento), cancela `inspectJob`/`inspectPlaylistJob` na entrada de `enqueue()` e no dismiss do sheet/`ShareReceiverActivity`, e `VideoPreviewCard` exibe indicador discreto `isRefiningMetadata`. `.\gradlew.bat testDebugUnitTest lintDebug assembleDebug` **BUILD SUCCESSFUL** (**283/283** testes em **44** suítes, **0** falhas). Obs.: manter `BypassSandbox: true` para Gradle no Windows.
 
 ---
 
@@ -41,8 +43,8 @@
 | Estratégia | Regra Aplicada neste Plano |
 | :--- | :--- |
 | **1 Novo Chat por Sessão** | Padrão obrigatório entre as Sessões `01` a `11`. Zera o histórico de logs de compilação e mantém foco máximo nos arquivos daquela camada. |
-| **`Gemini Helium (High / XHigh)`** | Usado nas **sessões delimitadas por contrato estrito** (`01`, `02`, `03`, `05`, `08`, `09`, `12`, `16`, `17`, `18`). Quando algoritmos, DDL SQLite, invariantes e matriz de testes já estão travados nos ADRs pelo Carbon, `Helium (High)` ou `Helium (XHigh)` entregam alta velocidade e economia drástica de tokens sem perda de qualidade. |
-| **`Gemini Neon (High)`** | Usado nas **sessões de infraestrutura nativa e concorrência delicada** (`04`, `06`, `07`, `13`, `14`, `15`, `19`). Ideal quando há máquinas de estado assíncronas (`Mutex`, corrida entre jobs paralelos, locks de processos Python/FFmpeg e SAF), dispensando `Carbon`/`Orchestrator` na execução desde que guiado por checkpoints intermediários. |
+| **`Gemini Helium (High / XHigh)`** | Usado nas **sessões delimitadas por contrato estrito** (`01`, `02`, `03`, `05`, `08`, `09`, `12`, `16`, `17`, `18`, `21`). Quando algoritmos, DDL SQLite, invariantes e matriz de testes já estão travados nos ADRs pelo Carbon, `Helium (High)` ou `Helium (XHigh)` entregam alta velocidade e economia drástica de tokens sem perda de qualidade. |
+| **`Gemini Neon (High)`** | Usado nas **sessões de infraestrutura nativa e concorrência delicada** (`04`, `06`, `07`, `13`, `14`, `15`, `19`, `20`). Ideal quando há máquinas de estado assíncronas (`Mutex`, corrida entre jobs paralelos, locks de processos Python/FFmpeg e SAF), dispensando `Carbon`/`Orchestrator` na execução desde que guiado por checkpoints intermediários. |
 | **Arquitetura *Carbon-Spec → Light-Exec*** | Padrão oficial de economia de tokens nas evoluções pós-MVP: reservar `Carbon` apenas para especificar algoritmos/invariantes nos ADRs e delegar 100% da codificação + bateria Gradle a `Helium (XHigh)` (persistência/domínio/UI determinística) ou `Neon (High)` (concorrência/motores nativos). |
 | **`Orchestrator (Neon / Carbon)`** | Usado nas **2 sessões extensas de integração UI + Estado Reativo** (`10` e `11`), alternando automaticamente planejamento profundo e escrita rápida em lote. |
 | **Uso cirúrgico de `/compact`** | Reservado **apenas** para as Sessões **`10`** e **`11`** (no *checkpoint* intermediário indicado na própria sessão), caso o histórico passe de ~20 turnos. Nas demais sessões não é necessário. |
@@ -495,3 +497,101 @@
        3. Usuário confirma `onConfirmDownload()` logo após `quickPreview` (antes de `fullInspect` terminar) -> `inspectJob` é cancelado imediatamente e a `DownloadTask` recebe o título real vindo do `oEmbed` (nunca `"YouTube (id)"`);
        4. `fullInspect` falha após `quickPreview` ter sucedido -> título e sugestão de pasta permanecem intactos e o download pode ser confirmado.
 - **Critério de Verificação:** `.\gradlew.bat testDebugUnitTest lintDebug assembleDebug` verde e zero imports `android.*` em `domain/`.
+
+---
+
+#### Sessão 20 — Motor de Fidelidade de Áudio: Formato `Melhor Nativo`, Seletores Anti-48k/DRC, Escada FFmpeg *Lossless-First*, Sniffer de Capa e Probe Local
+- **Modelo Recomendado:** `Gemini Neon (High)` | **Usar `/compact`?** Não *(seguir obrigatoriamente o Checkpoint Estratégico entre Etapa A e Etapa B)*.
+- **Pré-requisito Recomendado:** Executar após as Sessões `18` e `19` (para integrar diretamente com `DiagnosticLogger` e `WorkingPlayerClientCache`).
+- **Contexto de Entrada (Ler Apenas):**
+  - `AGENTS.md`
+  - `docs/04-agentic-task-plan.md` (Status/Handoff Notes e ficha da **Sessão 20**)
+  - `docs/01-product-and-ux.md` (`RN-A02` itens `1–3` e `RN-C06`)
+  - `docs/02-architecture-and-oop.md` (Seção `4` — `AudioFormat`, `AudioQualityTier`, `AudioStreamProbe` e Seção `6` item `7`)
+  - `docs/03-technical-adrs.md` (`ADR-07` — **Partes A e B** completas, mais `ADR-07` Parte C.1 para `AudioQualityClassifier`)
+  - `DomainEnums.kt`, `GatewayModels.kt`, `WorkflowModels.kt`, `UserPreferencesDataStore.kt`, `EnqueueDownloadUseCase.kt`, `EnqueuePlaylistBatchUseCase.kt`, `YtDlpRequestBuilder.kt`, `YtDlpDtos.kt`, `YtDlpExtractorAdapter.kt`, `FfmpegCommandBuilder.kt`, `FfmpegAudioSlicerAdapter.kt`, `AlbumSliceWorker.kt`, `SafStorageManager.kt`, `DownloadUiState.kt`, `SettingsUiState.kt`, `StudioComponents.kt` (apenas `SliceExportDialog`), `YtDlpRequestBuilderTest.kt`, `FfmpegCommandBuilderTest.kt` e `UserPreferencesDataStoreTest.kt`
+- **Pontos Complexos & Cuidados Obrigatórios (Guardrails Anti-Regressão):**
+  1. **Armadilha HLS `abr == null` no YouTube:** Nunca use `[abr>=96]` isolado sem camada secundária `NO_LOW_OR_DRC` (`[format_id!=139][format_id!*=139-][format_id!=233][format_id!*=233-][format_id!*=-drc]`), pois `web_safari`/`mweb` omitem `abr` no `itag 234` (`128 kbps AAC`).
+  2. **Não Duplicar Chip Lossless no `SliceExportDialog`:** Em `StudioComponents.kt` (`SliceExportDialog`), iterar sobre `AudioFormat.explicitFormats` (`OPUS`, `M4A`, `MP3`), mantendo o chip `outputFormat == null` (`"Sem perda (Copy)"`) único.
+  3. **Proibido `--force-keyframes-at-cuts` em Áudio:** Manter `--download-sections` limpo para preservar corte rápido via stream copy em `SINGLE_AUDIO`.
+  4. **Zero Inflação de Bitrate por Capa Embutida e Zero Bitrate de Vídeo como Áudio:** Para `MediaType.VIDEO`, jamais usar `METADATA_KEY_BITRATE` do container `.mp4` como `audioBitrateKbps` (ele soma vídeo + áudio!); usar `info.abr`. Para `MediaType.AUDIO`, aplicar o fallback matemático `((fileSizeBytes * 8L) / durationMs).toInt()` **apenas** em containers sem stream de vídeo de capa (`opus`, `ogg`, `wav`, `aac`) com `durationMs >= 1_000L` e clamp `16..5_000`.
+  5. **Não Alterar Schema do Room nesta Sessão:** Toda a persistência em `media_items` (`MIGRATION_3_4`) e UI de auditoria pertencem exclusivamente à **Sessão 21** — mantenha o escopo enxuto nos motores nativos e modelos de domínio/gateway.
+- **Escopo de Escrita / Entregas:**
+  1. **Etapa A — Modelos Puros de Fidelidade (`domain/`), Evolução `AudioFormat.AUTO` e Seletores `yt-dlp` + Probe Local:**
+     - **`domain/` (100% Kotlin puro — zero imports `android.*`):**
+       - Evoluir `AudioFormat` em `DomainEnums.kt` adicionando `AUTO("auto", "Melhor Nativo", "Opus ~160k / AAC 128k • Sem re-encode", isExplicitTargetContainer = false)` + `shortHint` + `AudioFormat.explicitFormats`. Atualizar o default (quando sem preferência explícita gravada) para `AudioFormat.AUTO` em `UserPreferencesDataStore`, `UserPreferences`, `DownloadRequest`, `EnqueueDownloadParams`, `EnqueuePlaylistBatchParams`, `DownloadConfigState` e `SettingsUiState` (e atualizar `StudioComponents.kt` no `SliceExportDialog` para `AudioFormat.explicitFormats`).
+       - Criar `AudioQualityTier` (`HIGH`, `STANDARD`, `LOW`, `UNKNOWN`), `AudioStreamProbe(audioCodec, audioBitrateKbps, sourceFormatId, wasReencoded)` e `domain/util/AudioQualityClassifier.kt` conforme `ADR-07` Parte C.1.
+       - Anexar `val audioProbe: AudioStreamProbe = AudioStreamProbe()` (com default retrocompatível!) em `DownloadResult` e `SlicedTrackOutput`, e adicionar `val audioCodec: String? = null` e `val audioBitrateKbps: Int? = null` em `LocalMediaMetadata`.
+     - **`data/remote/youtube/` (`YtDlpRequestBuilder`, `YtDlpDtos`, `YtDlpExtractorAdapter`):**
+       - Implementar em `YtDlpRequestBuilder` a matriz exata de seletores multi-tier do `ADR-07` Parte A.2 para `AUTO` (`--audio-format best --audio-quality 0`), `OPUS` (`--audio-quality 0`), `M4A` (`--audio-quality 0`), `MP3` (`--audio-quality 0`) e `VIDEO` (`NO_LOW_OR_DRC`).
+       - Estender `YtDlpVideoInfoDto` / `VideoInfo` para ler `acodec`, `abr`, `tbr`, `asr` e `format_id` do `.info.json` sem quebrar payloads parciais.
+       - Em `YtDlpExtractorAdapter`: unificar a leitura local POSIX em `probeLocalMediaFile(downloadedFile)` (1 única abertura de `MediaMetadataRetriever` lendo `DURATION` e `BITRATE`), resolver `AudioStreamProbe` seguindo a ordem estrita do `ADR-07` Parte A.3, bloquear a promoção de clientes de fallback ao `WorkingPlayerClientCache` quando o resultado for `AudioQualityTier.LOW` (invalidando o cache se já era sticky) e emitir `DiagnosticSeverity.WARNING` (`DOWNLOAD_EXTRACTOR`) em downloads `LOW`.
+     - **⚡ Checkpoint Estratégico da Etapa A:** Atualizar `UserPreferencesDataStoreTest` e `YtDlpRequestBuilderTest`, criar `AudioQualityClassifierTest` e rodar `.\gradlew.bat testDebugUnitTest` (com `BypassSandbox: true`) até ficar 100% verde antes de mexer no FFmpeg!
+  2. **Etapa B — `ImageFormatSniffer`, Escada `FFmpeg` *Lossless-First*, Tags Vorbis Stream-Level e Guarda SAF `.opus`:**
+     - Criar `data/media/ffmpeg/ImageFormatSniffer.kt` inspecionando os primeiros `12 bytes` (`JPEG`, `PNG`, `WEBP`) e integrá-lo em `AlbumSliceWorker.resolveOfflineCoverArt` e `FfmpegAudioSlicerAdapter.resolveCoverArtFile` (inclusive verificando o formato real de arquivos locais de capa em disco antes de escolher `-c:v copy` vs `-c:v mjpeg` em `FfmpegCommandBuilder`).
+     - Em `FfmpegCommandBuilder`:
+       - Tratar `requestedFormat == null || requestedFormat == AudioFormat.AUTO` como stream copy lossless em `resolveOutputSpec`;
+       - Adicionar `-avoid_negative_ts`, `"make_zero"` quando `effectiveStreamCopy == true` em `buildTrackSliceArgs`;
+       - Elevar perfis de re-encode para `libmp3lame -q:a 0`, `aac -b:a 256k` e `libopus -b:a 160k`;
+       - Emitir `-metadata:s:a:0` em conjunto com `-metadata` para `title`, `artist`, `album_artist`, `album` e `track` sempre que o container de saída for `opus` ou `ogg` tanto em `buildTrackSliceArgs` (Fatias) quanto em `buildMetadataRemuxArgs` (Playlists!).
+     - Em `FfmpegAudioSlicerAdapter`:
+       - Reestruturar `executeSliceWithFallback` na escada obrigatória de 4 estágios do `ADR-07` Parte B.2 (**Estágio 1:** copy + capa -> **Estágio 2:** copy SEM capa + `DiagnosticSeverity.WARNING` -> **Estágio 3:** re-encode + capa + `DiagnosticSeverity.WARNING` -> **Estágio 4:** re-encode SEM capa);
+       - Medir `AudioStreamProbe` em cada `tempSliceFile` POSIX local antes de apagá-lo e popular `SlicedTrackOutput.audioProbe`.
+     - Em `SafStorageManager`:
+       - Extrair `audioCodec` e `audioBitrateKbps` no `extractLocalMetadata` (respeitando a regra anti-inflação para `VIDEO` e VBR `.opus`);
+       - Adicionar guarda *best-effort* `DocumentsContract.renameDocument` em `copyLocalFileToSaf` caso o provedor OEM crie `.opus.ogg`.
+  3. **Estratégia de Testes Unitários (Cobertura Obrigatória):**
+     - `AudioQualityClassifierTest`: limites exatos para `OPUS` (`128k` -> `HIGH`, `112k` -> `STANDARD`, `64k` -> `LOW`), `AAC`/`MP3` (`192k` -> `HIGH`, `128k` -> `STANDARD`, `80k` -> `LOW`), `HE-AAC` (sempre `LOW`), `FLAC`/`PCM` (sempre `HIGH`), `null` (`UNKNOWN`) e formatação de badges.
+     - `ImageFormatSnifferTest`: detecção exata por *magic bytes* para JPEG (`FF D8 FF`), PNG (`89 50 4E 47...`), WebP (`RIFF....WEBP` — inclusive quando o arquivo no disco se chama `cover.jpg`!) e entradas curtas/vazias.
+     - Expandir `YtDlpRequestBuilderTest`: validar `AUTO` (`--audio-format best`, `--audio-quality 0`), presença universal de `--audio-quality 0` em `OPUS`/`M4A`/`MP3`, presença das camadas `abr>=96` + `NO_LOW_OR_DRC` em áudio e vídeo, e ausência de `--force-keyframes-at-cuts` com `--download-sections`.
+     - Expandir `FfmpegCommandBuilderTest`: validar `-avoid_negative_ts make_zero` em stream copy, novos perfis de re-encode (`-q:a 0` em MP3, `-b:a 256k` em AAC), `-c:v mjpeg` automático quando `coverArtPath` contiver bytes WebP mesmo com nome `.jpg`, tags `-metadata:s:a:0` em `.opus`/`.ogg` (em `buildTrackSliceArgs` e `buildMetadataRemuxArgs`) e `resolveOutputSpec` para `AudioFormat.AUTO`.
+     - Criar `FfmpegAudioSlicerAdapterTest` (injetando executor de processo FFmpeg fake/testável ou wrapper leve): comprovar matematicamente que quando o Estágio 1 (`copy + capa`) falha com erro de muxer de imagem, o **Estágio 2 (`copy SEM capa`, `-c:a copy`)** é executado e vence **sem jamais invocar `-c:a aac` / `forceReencode`**, registrando 1 `WARNING` no `DiagnosticLogger`; e que o Estágio 3 (`forceReencode`) só dispara quando o Estágio 2 (`copy SEM capa`) também falha.
+     - Expandir `YtDlpExtractorAdapterTest`: verificar parsing de `acodec`/`abr`/`format_id` do `.info.json`, e comprovar que um fallback entregando `itag 139` (`48 kbps`) emite `DiagnosticSeverity.WARNING` e **não** fica gravado no `WorkingPlayerClientCache`.
+- **Critério de Verificação:** `.\gradlew.bat testDebugUnitTest lintDebug assembleDebug` verde e zero imports `android.*` em `domain/`.
+
+---
+
+#### Sessão 21 — Telemetria e Auditoria de Qualidade de Áudio (`Room v4`): Classificador Puro, Backfill `O(1)`-Safe do Acervo e Badges na UI
+- **Modelo Recomendado:** `Gemini Helium (XHigh)` | **Usar `/compact`?** Não *(seguir o Checkpoint Estratégico entre Etapa A e Etapa B)*.
+- **Pré-requisito Obrigatório:** Executar após as Sessões `18` (`Room v3`) e `20` (`AudioStreamProbe` / `AudioQualityClassifier`).
+- **Contexto de Entrada (Ler Apenas):**
+  - `AGENTS.md`
+  - `docs/04-agentic-task-plan.md` (Status/Handoff Notes e ficha da **Sessão 21**)
+  - `docs/01-product-and-ux.md` (`RN-F04`)
+  - `docs/02-architecture-and-oop.md` (Seção `4` — `AudioQualityAuditReport`, Seção `5` — `MEDIA_ITEMS` v4, Seções `5.1` e `6` item `8`)
+  - `docs/03-technical-adrs.md` (`ADR-07` — **Parte C** completa)
+  - `LibraryModels.kt`, `AudioQualityClassifier.kt`, `MediaRepository.kt`, `MediaItemEntity.kt`, `MediaItemDao.kt`, `TuneVaultDatabase.kt`, `DatabaseModule.kt`, `DbMappers.kt`, `MediaRepositoryImpl.kt`, `RunDownloadTaskUseCase.kt`, `SliceAlbumUseCase.kt`, `LibraryAutoHealScanner.kt`, `PlaybackControllerImpl.kt`, `LibraryUiState.kt`, `LibraryViewModel.kt`, `LibraryComponents.kt`, `LibraryScreen.kt`, `ExpandedPlayerScreen.kt`, `SlicingStudioScreen.kt`, `DownloadConfigSheetContent.kt`, `SettingsUiState.kt`, `SettingsViewModel.kt`, `SettingsScreen.kt` e `LibraryAutoHealScannerTest.kt`
+- **Pontos Complexos & Cuidados Obrigatórios (Guardrails Anti-Regressão):**
+  1. **Invariante Inegociável do Auto-Healing (`O(1)` Fast-Path):** **NÃO** chame `extractLocalMetadata` no Passo 2 (*Fast-Path Inalterados*) de `LibraryAutoHealScanner.scanAndReconcile()`! `LibraryAutoHealScannerTest` exige `storage.metadataCallCount == 0` para arquivos inalterados; apenas o Passo 4 (novos imports / refresh de conteúdo modificado) propaga `metadata?.audioCodec` e `metadata?.audioBitrateKbps`.
+  2. **Prevenção de Re-Scan Infinito na Auditoria Retroativa:** Se um arquivo legado tiver bitrate ilegível pelo `MediaMetadataRetriever` e não permitir cálculo seguro (ex.: `.mp4` de vídeo sem tag de bitrate de áudio), `AuditLibraryAudioQualityUseCase` deve gravar pelo menos `audioCodec` derivado do container/MIME (ex.: `"AAC"` ou `"UNKNOWN"`) para que `WHERE audioBitrateKbps IS NULL AND audioCodec IS NULL` não reprocesse o mesmo arquivo eternamente a cada auditoria!
+  3. **UI Enxuta em Smartphones (`< 600dp`):** Em `MediaItemRow`, faixas `HIGH`/`STANDARD` mostram apenas texto curto no subtítulo (`• OPUS 156k`); reserve `TuneVaultBadgePill` de destaque exclusivamente para faixas degradadas (`AudioQualityTier.LOW` -> `⚠️ 48 kbps`), evitando truncar o título da música.
+- **Escopo de Escrita / Entregas:**
+  1. **Etapa A — Persistência `Room v3 -> v4` (`MIGRATION_3_4`), Propagação nos Fluxos Quentes e `AuditLibraryAudioQualityUseCase`:**
+     - **`domain/` (100% Kotlin puro — zero imports `android.*`):**
+       - Estender `MediaItem` (`LibraryModels.kt`) com `val audioCodec: String? = null` e `val audioBitrateKbps: Int? = null`, expondo propriedades computadas puras `audioQualityTier: AudioQualityTier` e `compactQualityLabel: String?` delegadas a `AudioQualityClassifier`.
+       - Estender `MediaRepository` com `observeMissingAudioQualityCount(): Flow<Int>`, `getItemsMissingAudioQuality(limit: Int): List<MediaItem>` e `updateAudioQuality(mediaId: Long, audioCodec: String?, audioBitrateKbps: Int?)`.
+       - Criar `domain/usecase/storage/AuditLibraryAudioQualityUseCase.kt` (`AudioQualityAuditProgress`, `AudioQualityAuditReport`): inspeciona em lote cooperativo/cancelável os itens pendentes via `storageGateway.extractLocalMetadata`, classifica cada resultado e persiste via `mediaRepository.updateAudioQuality`.
+       - Propagar `(audioCodec, audioBitrateKbps)` nos 3 pontos de criação: `RunDownloadTaskUseCase.finalizeLibraryMedia` (a partir de `result.audioProbe`, com fallback para `localMeta`), `SliceAlbumUseCase` (a partir de `output.audioProbe`) e Passo 4 de `LibraryAutoHealScanner` (novos imports).
+     - **`data/local/db/` (`Room v3 -> v4` + `4.json`) e Enriquecimento Lazy:**
+       - Adicionar `audioCodec: String? = null` e `audioBitrateKbps: Int? = null` em `MediaItemEntity` e `DbMappers` (incluindo projeções `QueryModels` caso `MediaItemWithChapterCount` liste colunas explicitamente!).
+       - Atualizar `TuneVaultDatabase` para `version = 4`, implementar `MIGRATION_3_4` conforme `ADR-07` Parte C.2 e registrá-la em `DatabaseModule` (gerando `app/schemas/.../4.json`).
+       - Implementar queries em `MediaItemDao` e `MediaRepositoryImpl` (atualizando também `InMemoryMediaRepository` nos testes existentes com defaults limpos).
+       - Em `PlaybackControllerImpl` (ou `SlicingStudioViewModel.activateDraft`): ao carregar um item `AUDIO` local com `audioCodec == null && audioBitrateKbps == null`, disparar enriquecimento unitário assíncrono em `dispatchers.io` (`runCatching`) sem bloquear o início da reprodução.
+     - **⚡ Checkpoint Estratégico da Etapa A:** Executar `.\gradlew.bat kspDebugKotlin testDebugUnitTest` (com `BypassSandbox: true`), confirmar geração limpa do schema `4.json` e verificar que `LibraryAutoHealScannerTest` continua 100% verde (`metadataCallCount == 0` no fast-path)!
+  2. **Etapa B — Badges de Qualidade, Filtro `⚠️ Baixa qualidade` e Card de Auditoria em Ajustes (`presentation/`):**
+     - **`LibraryScreen`, `LibraryComponents`, `LibraryViewModel` e `LibraryUiState`:**
+       - Exibir `item.compactQualityLabel` no subtítulo de `MediaItemRow` para `HIGH`/`STANDARD` e `TuneVaultBadgePill` de alerta para `AudioQualityTier.LOW`.
+       - Adicionar filtro opcional `onlyLowQualityAudio: Boolean = false` em `LibraryUiState`/`LibraryViewModel`, exibindo o chip **`⚠️ Baixa qualidade (N)`** na barra de chips apenas quando `lowQualityCount > 0` no acervo carregado.
+     - **`ExpandedPlayerScreen` & `SlicingStudioScreen`:**
+       - Exibir linha/badge de fidelidade (`OPUS • 156 kbps` ou alerta `⚠️ Qualidade baixa • 48 kbps`) nos metadados da faixa ativa do Player Expandido e no card do áudio-fonte do Estúdio.
+     - **`DownloadConfigSheetContent` & `SettingsScreen` / `SettingsViewModel`:**
+       - Exibir `selectedAudioFormat.shortHint` logo abaixo dos chips de `AudioFormat` em `DownloadConfigSheetContent` e `DefaultQualitySectionCard`.
+       - Adicionar `AudioQualityAuditSectionCard` em `SettingsScreen`: exibe contagem de mídias pendentes de inspeção, botão **"Auditar Qualidade do Acervo"** (com barra de progresso e cancelamento se em execução) e resumo da última auditoria (`Analisadas`, `Alta/Padrão`, `Baixa < 96 kbps`).
+  3. **Estratégia de Testes Unitários (Cobertura Obrigatória):**
+     - `AuditLibraryAudioQualityUseCaseTest`:
+       1. Inspeciona lote misto (`OPUS 160k`, `AAC 128k`, `HE-AAC 48k`, item ilegível), contabiliza `highOrStandardCount == 2`, `lowQualityCount == 1`, `unreadableOrSkippedCount == 1` e grava fallback de codec no item ilegível para não ficar pendente na segunda execução (`countPending == 0`);
+       2. Cancelamento cooperativo no meio do lote interrompe novas chamadas a `extractLocalMetadata` preservando os itens já atualizados.
+     - Expandir `DownloadAndSliceUseCasesTest`: confirmar que `RunDownloadTaskUseCase` e `SliceAlbumUseCase` persistem `audioCodec` e `audioBitrateKbps` vindos de `audioProbe` nos `MediaItem` criados.
+     - Expandir `LibraryAutoHealScannerTest`: confirmar que novos arquivos externos importados no Passo 4 recebem `audioCodec`/`audioBitrateKbps`, enquanto o Passo 2 (*Fast-Path*) mantém `storage.metadataCallCount == 0`.
+     - Expandir `LibraryViewModelTest` e `SettingsViewModelTest`: validar visibilidade e filtragem do chip `⚠️ Baixa qualidade (N)` e execução/relatório da auditoria de qualidade em Ajustes.
+- **Critério de Verificação:** `.\gradlew.bat testDebugUnitTest lintDebug assembleDebug` verde, `4.json` consistente com `MIGRATION_3_4` e zero imports `android.*` em `domain/`.

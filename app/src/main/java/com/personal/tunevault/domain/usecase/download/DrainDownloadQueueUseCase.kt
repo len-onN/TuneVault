@@ -36,21 +36,27 @@ class DrainDownloadQueueUseCase(
         var succeeded = 0
         var failed = 0
         var cancelled = 0
-        var attemptedAny = false
+        var shouldDelayBeforeNext = false
 
         while (true) {
             val next = downloadTaskRepository.getNextQueuedTask() ?: break
 
-            if (attemptedAny && interTaskDelayMs > 0L) {
+            if (shouldDelayBeforeNext && interTaskDelayMs > 0L) {
                 delayFn(interTaskDelayMs)
+                shouldDelayBeforeNext = false
                 // Re-read after pause in case the task or batch was cancelled while waiting.
                 val refreshed = downloadTaskRepository.getTaskById(next.id)
                 if (refreshed == null || refreshed.status != DownloadStatus.QUEUED) {
                     continue
                 }
+            } else {
+                // Guard against tasks cancelled before execution without incurring inter-task delay.
+                val current = downloadTaskRepository.getTaskById(next.id)
+                if (current == null || current.status != DownloadStatus.QUEUED) {
+                    continue
+                }
             }
 
-            attemptedAny = true
             onTaskStarted(next)
 
             val outcome = runDownloadTaskUseCase(
@@ -64,6 +70,8 @@ class DrainDownloadQueueUseCase(
                 }
             )
 
+            // Apply anti-throttle spacing only after iterations that actually invoked the extractor.
+            shouldDelayBeforeNext = true
             onTaskFinished(next, outcome)
 
             when (outcome) {
@@ -89,6 +97,6 @@ class DrainDownloadQueueUseCase(
     }
 
     companion object {
-        const val DEFAULT_INTER_TASK_DELAY_MS = 1_200L
+        const val DEFAULT_INTER_TASK_DELAY_MS = 650L
     }
 }

@@ -90,6 +90,8 @@ class YtDlpRequestBuilderTest {
         assertTrue(request.hasOption("--write-info-json"))
         assertEquals("3", request.getOption("--retries"))
         assertEquals("3", request.getOption("--fragment-retries"))
+        assertEquals("4", request.getOption("--concurrent-fragments"))
+        assertFalse(request.hasOption("--load-info-json"))
         assertNull(request.getOption("--extractor-args"))
         assertEquals("mp4", request.getOption("--merge-output-format"))
         assertTrue(request.getOption("-f").orEmpty().contains("height<=1080"))
@@ -98,6 +100,20 @@ class YtDlpRequestBuilderTest {
             request.getOption("-o")
         )
         assertNull(request.getOption("--download-sections"))
+    }
+
+    @Test
+    fun `buildDownloadRequest enables concurrent fragments and forbids load-info-json across all modes`() {
+        val requests = listOf(
+            DownloadRequest("p1", "https://www.youtube.com/watch?v=abc123def45", DownloadMode.VIDEO, "/tmp/d1", VideoQuality.P720),
+            DownloadRequest("p2", "https://www.youtube.com/watch?v=abc123def45", DownloadMode.SINGLE_AUDIO, "/tmp/d2", audioFormat = AudioFormat.M4A),
+            DownloadRequest("p3", "https://www.youtube.com/watch?v=abc123def45", DownloadMode.ALBUM_TO_SLICE, "/tmp/d3", audioFormat = AudioFormat.OPUS)
+        ).map { builder.buildDownloadRequest(it) }
+
+        requests.forEach { ytReq ->
+            assertEquals("4", ytReq.getOption("--concurrent-fragments"))
+            assertFalse(ytReq.hasOption("--load-info-json"))
+        }
     }
 
     @Test

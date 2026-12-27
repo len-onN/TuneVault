@@ -1,7 +1,9 @@
 package com.personal.tunevault.presentation.settings
 
+import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -22,13 +24,18 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Add
+import androidx.compose.material.icons.outlined.BugReport
+import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.DeleteOutline
+import androidx.compose.material.icons.outlined.DeleteSweep
+import androidx.compose.material.icons.outlined.ErrorOutline
 import androidx.compose.material.icons.outlined.Folder
 import androidx.compose.material.icons.outlined.FolderOpen
 import androidx.compose.material.icons.outlined.HighQuality
 import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.Sync
 import androidx.compose.material.icons.outlined.SystemUpdate
+import androidx.compose.material.icons.outlined.WarningAmber
 import androidx.compose.material.icons.rounded.DriveFolderUpload
 import androidx.compose.material.icons.rounded.StarOutline
 import androidx.compose.material3.AlertDialog
@@ -51,6 +58,8 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -64,10 +73,16 @@ import com.personal.tunevault.core.designsystem.TuneVaultSpacing
 import com.personal.tunevault.core.designsystem.TuneVaultStatusBanner
 import com.personal.tunevault.core.designsystem.rememberAdaptivePaneTier
 import com.personal.tunevault.domain.model.AudioFormat
+import com.personal.tunevault.domain.model.DiagnosticLogEntry
+import com.personal.tunevault.domain.model.DiagnosticSeverity
 import com.personal.tunevault.domain.model.MonitoredRoot
 import com.personal.tunevault.domain.model.ReconciliationReport
 import com.personal.tunevault.domain.model.VideoQuality
+import com.personal.tunevault.presentation.common.DiagnosticDetailDialog
 import com.personal.tunevault.presentation.common.StorageUriFormatter
+import com.personal.tunevault.presentation.common.copyDiagnosticTextToClipboard
+import com.personal.tunevault.presentation.common.displayLabel
+import com.personal.tunevault.presentation.common.formatDiagnosticLocalTimestamp
 import java.util.Locale
 
 @Composable
@@ -75,6 +90,7 @@ fun SettingsRoute(
     viewModel: SettingsViewModel = hiltViewModel()
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+    val context = LocalContext.current
 
     val primaryFolderLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocumentTree()
@@ -101,7 +117,23 @@ fun SettingsRoute(
         onDismissStorageError = viewModel::onDismissStorageError,
         onDismissStorageInfo = viewModel::onDismissStorageInfo,
         onDismissScanError = viewModel::onDismissScanError,
-        onDismissExtractorFeedback = viewModel::onDismissExtractorFeedback
+        onDismissExtractorFeedback = viewModel::onDismissExtractorFeedback,
+        onSelectDiagnosticFilter = viewModel::onSelectDiagnosticFilter,
+        onOpenDiagnosticDetail = viewModel::onOpenDiagnosticDetail,
+        onDismissDiagnosticDetail = viewModel::onDismissDiagnosticDetail,
+        onCopyDiagnosticReport = {
+            val report = viewModel.formatDiagnosticReport(
+                appVersion = BuildConfig.VERSION_NAME,
+                sdkInt = Build.VERSION.SDK_INT,
+                timestampFormatter = ::formatDiagnosticLocalTimestamp
+            )
+            if (copyDiagnosticTextToClipboard(context, "TuneVault Relatório de Diagnóstico", report)) {
+                viewModel.onDiagnosticReportCopied()
+            }
+        },
+        onDiagnosticDetailCopied = viewModel::onDiagnosticDetailCopied,
+        onClearDiagnosticLogs = viewModel::onClearDiagnosticLogs,
+        onDismissDiagnosticInfo = viewModel::onDismissDiagnosticInfo
     )
 }
 
@@ -121,9 +153,17 @@ fun SettingsScreen(
     onDismissScanError: () -> Unit,
     onDismissExtractorFeedback: () -> Unit,
     modifier: Modifier = Modifier,
+    onSelectDiagnosticFilter: (DiagnosticFilter) -> Unit = {},
+    onOpenDiagnosticDetail: (DiagnosticLogEntry) -> Unit = {},
+    onDismissDiagnosticDetail: () -> Unit = {},
+    onCopyDiagnosticReport: () -> Unit = {},
+    onDiagnosticDetailCopied: () -> Unit = {},
+    onClearDiagnosticLogs: () -> Unit = {},
+    onDismissDiagnosticInfo: () -> Unit = {},
     supportsTwoPane: Boolean = rememberAdaptivePaneTier().supportsTwoPane
 ) {
     var rootPendingRemoval by remember { mutableStateOf<MonitoredRoot?>(null) }
+    var showClearLogsConfirmation by remember { mutableStateOf(false) }
 
     Box(
         modifier = modifier.fillMaxSize(),
@@ -163,6 +203,14 @@ fun SettingsScreen(
                             uiState = uiState,
                             onScanAndReconcile = onScanAndReconcile,
                             onDismissError = onDismissScanError
+                        )
+                        DiagnosticLogsSectionCard(
+                            uiState = uiState,
+                            onSelectFilter = onSelectDiagnosticFilter,
+                            onOpenDetail = onOpenDiagnosticDetail,
+                            onCopyReport = onCopyDiagnosticReport,
+                            onRequestClearLogs = { showClearLogsConfirmation = true },
+                            onDismissInfo = onDismissDiagnosticInfo
                         )
                     }
                     Column(
@@ -209,6 +257,14 @@ fun SettingsScreen(
                     onUpdateExtractor = onUpdateExtractor,
                     onDismissFeedback = onDismissExtractorFeedback
                 )
+                DiagnosticLogsSectionCard(
+                    uiState = uiState,
+                    onSelectFilter = onSelectDiagnosticFilter,
+                    onOpenDetail = onOpenDiagnosticDetail,
+                    onCopyReport = onCopyDiagnosticReport,
+                    onRequestClearLogs = { showClearLogsConfirmation = true },
+                    onDismissInfo = onDismissDiagnosticInfo
+                )
                 AboutSectionCard()
             }
 
@@ -241,6 +297,40 @@ fun SettingsScreen(
                     Text("Cancelar")
                 }
             }
+        )
+    }
+
+    if (showClearLogsConfirmation) {
+        AlertDialog(
+            onDismissRequest = { showClearLogsConfirmation = false },
+            title = { Text("Limpar histórico de diagnóstico?") },
+            text = {
+                Text("Todos os ${uiState.diagnosticLogs.size} eventos registrados localmente serão removidos. Seus downloads, músicas e playlists não serão afetados.")
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        showClearLogsConfirmation = false
+                        onClearDiagnosticLogs()
+                    }
+                ) {
+                    Text("Limpar")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showClearLogsConfirmation = false }) {
+                    Text("Cancelar")
+                }
+            }
+        )
+    }
+
+    val selectedLog = uiState.selectedDiagnosticEntry
+    if (selectedLog != null) {
+        DiagnosticDetailDialog(
+            entry = selectedLog,
+            onCopied = onDiagnosticDetailCopied,
+            onDismiss = onDismissDiagnosticDetail
         )
     }
 }
@@ -744,6 +834,199 @@ private fun ExtractorUpdateSectionCard(
         }
     }
 }
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun DiagnosticLogsSectionCard(
+    uiState: SettingsUiState,
+    onSelectFilter: (DiagnosticFilter) -> Unit,
+    onOpenDetail: (DiagnosticLogEntry) -> Unit,
+    onCopyReport: () -> Unit,
+    onRequestClearLogs: () -> Unit,
+    onDismissInfo: () -> Unit
+) {
+    var showAllEntries by remember(uiState.selectedDiagnosticFilter) { mutableStateOf(false) }
+    val filteredLogs = uiState.filteredDiagnosticLogs
+    val visibleLogs = if (showAllEntries) filteredLogs else filteredLogs.take(DIAGNOSTIC_PREVIEW_LIMIT)
+
+    TuneVaultSectionCard(
+        title = "Registro de Erros e Diagnóstico",
+        subtitle = "Histórico circular local (últimos 200 eventos) de falhas e avisos técnicos.",
+        icon = Icons.Outlined.BugReport
+    ) {
+        if (!uiState.diagnosticInfoMessage.isNullOrBlank()) {
+            TuneVaultStatusBanner(
+                message = uiState.diagnosticInfoMessage,
+                tone = BannerTone.SUCCESS,
+                onDismiss = onDismissInfo
+            )
+        }
+
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(TuneVaultSpacing.Small),
+            verticalArrangement = Arrangement.spacedBy(TuneVaultSpacing.ExtraSmall)
+        ) {
+            TuneVaultBadgePill(
+                text = "${uiState.diagnosticLogs.size} evento(s)",
+                emphasized = uiState.diagnosticLogs.isNotEmpty()
+            )
+            if (uiState.diagnosticErrorCount > 0) {
+                TuneVaultBadgePill(text = "${uiState.diagnosticErrorCount} erro(s)")
+            }
+            if (uiState.diagnosticWarningCount > 0) {
+                TuneVaultBadgePill(text = "${uiState.diagnosticWarningCount} aviso(s)")
+            }
+        }
+
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(TuneVaultSpacing.Small),
+            verticalArrangement = Arrangement.spacedBy(TuneVaultSpacing.ExtraSmall)
+        ) {
+            DiagnosticFilter.entries.forEach { filter ->
+                FilterChip(
+                    selected = filter == uiState.selectedDiagnosticFilter,
+                    onClick = { onSelectFilter(filter) },
+                    label = { Text(filter.label) }
+                )
+            }
+        }
+
+        FlowRow(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(TuneVaultSpacing.Small),
+            verticalArrangement = Arrangement.spacedBy(TuneVaultSpacing.ExtraSmall)
+        ) {
+            FilledTonalButton(onClick = onCopyReport) {
+                Icon(
+                    imageVector = Icons.Outlined.ContentCopy,
+                    contentDescription = null,
+                    modifier = Modifier.size(16.dp)
+                )
+                Spacer(modifier = Modifier.width(6.dp))
+                Text("Copiar relatório")
+            }
+            OutlinedButton(
+                onClick = onRequestClearLogs,
+                enabled = uiState.diagnosticLogs.isNotEmpty()
+            ) {
+                Icon(
+                    imageVector = Icons.Outlined.DeleteSweep,
+                    contentDescription = null,
+                    modifier = Modifier.size(16.dp)
+                )
+                Spacer(modifier = Modifier.width(6.dp))
+                Text("Limpar histórico")
+            }
+        }
+
+        if (filteredLogs.isEmpty()) {
+            Surface(
+                shape = RoundedCornerShape(12.dp),
+                color = MaterialTheme.colorScheme.surfaceContainer,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text(
+                    text = if (uiState.diagnosticLogs.isEmpty()) {
+                        "Nenhum erro ou aviso técnico registrado até o momento."
+                    } else {
+                        "Nenhum evento encontrado para o filtro \"${uiState.selectedDiagnosticFilter.label}\"."
+                    },
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(TuneVaultSpacing.Medium)
+                )
+            }
+        } else {
+            Column(verticalArrangement = Arrangement.spacedBy(TuneVaultSpacing.Small)) {
+                visibleLogs.forEach { entry ->
+                    DiagnosticLogRow(
+                        entry = entry,
+                        onClick = { onOpenDetail(entry) }
+                    )
+                }
+                if (filteredLogs.size > DIAGNOSTIC_PREVIEW_LIMIT) {
+                    TextButton(
+                        onClick = { showAllEntries = !showAllEntries },
+                        modifier = Modifier.align(Alignment.CenterHorizontally)
+                    ) {
+                        Text(
+                            if (showAllEntries) {
+                                "Mostrar apenas os $DIAGNOSTIC_PREVIEW_LIMIT mais recentes"
+                            } else {
+                                "Mostrar todos (${filteredLogs.size})"
+                            }
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun DiagnosticLogRow(
+    entry: DiagnosticLogEntry,
+    onClick: () -> Unit
+) {
+    val isError = entry.severity == DiagnosticSeverity.ERROR
+    Surface(
+        shape = RoundedCornerShape(12.dp),
+        color = MaterialTheme.colorScheme.surfaceContainer,
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(12.dp))
+            .clickable(onClick = onClick)
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = TuneVaultSpacing.Medium, vertical = TuneVaultSpacing.Small + 2.dp),
+            verticalAlignment = Alignment.Top,
+            horizontalArrangement = Arrangement.spacedBy(TuneVaultSpacing.Small)
+        ) {
+            Icon(
+                imageVector = if (isError) Icons.Outlined.ErrorOutline else Icons.Outlined.WarningAmber,
+                contentDescription = entry.severity.displayLabel(),
+                tint = if (isError) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.tertiary,
+                modifier = Modifier
+                    .padding(top = 2.dp)
+                    .size(18.dp)
+            )
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(2.dp)
+            ) {
+                Text(
+                    text = entry.contextTitle?.takeIf { it.isNotBlank() } ?: entry.operation,
+                    style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    text = "${entry.category.displayLabel()} • ${formatDiagnosticLocalTimestamp(entry.timestampEpochMs)}",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    text = entry.summaryMessage,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = if (isError) {
+                        MaterialTheme.colorScheme.error
+                    } else {
+                        MaterialTheme.colorScheme.onSurfaceVariant
+                    },
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
+    }
+}
+
+private const val DIAGNOSTIC_PREVIEW_LIMIT = 20
 
 @Composable
 private fun AboutSectionCard() {

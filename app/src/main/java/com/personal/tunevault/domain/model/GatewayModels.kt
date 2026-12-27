@@ -95,7 +95,32 @@ data class VideoInfo(
     val thumbnailUrl: String? = null,
     val description: String? = null,
     val availableHeights: List<Int> = emptyList(),
-    val chapters: List<VideoChapterInfo> = emptyList()
+    val chapters: List<VideoChapterInfo> = emptyList(),
+    val isPartialPreview: Boolean = false
+)
+
+/**
+ * Lightweight preview (~200ms via HTTP oEmbed, zero Python process) for single videos (RN-A02 / ADR-06).
+ */
+data class VideoQuickPreview(
+    val youtubeId: String,
+    val canonicalUrl: String,
+    val title: String,
+    val uploader: String? = null,
+    val thumbnailUrl: String? = null
+)
+
+fun VideoQuickPreview.toPartialVideoInfo(): VideoInfo = VideoInfo(
+    youtubeId = youtubeId,
+    canonicalUrl = canonicalUrl,
+    title = title,
+    uploader = uploader,
+    durationMs = 0L,
+    thumbnailUrl = thumbnailUrl,
+    description = null,
+    availableHeights = emptyList(),
+    chapters = emptyList(),
+    isPartialPreview = true
 )
 
 data class PlaylistEntryInfo(

@@ -9,7 +9,9 @@ import com.personal.tunevault.domain.model.VideoQuality
 import com.personal.tunevault.domain.repository.MediaRepository
 import com.personal.tunevault.domain.repository.PlaylistRepository
 import com.personal.tunevault.domain.repository.PreferencesRepository
+import com.personal.tunevault.domain.service.NoOpYoutubeQuickPreviewGateway
 import com.personal.tunevault.domain.service.StorageGateway
+import com.personal.tunevault.domain.service.YoutubeQuickPreviewGateway
 import com.personal.tunevault.domain.usecase.download.EnqueueDownloadUseCase
 import com.personal.tunevault.domain.usecase.download.EnqueuePlaylistBatchUseCase
 import com.personal.tunevault.domain.usecase.download.InspectYoutubePlaylistUseCase
@@ -44,7 +46,8 @@ class ShareReceiverViewModel @Inject constructor(
     playlistRepository: PlaylistRepository,
     preferencesRepository: PreferencesRepository,
     renameFolderUseCase: RenameFolderUseCase,
-    deleteFolderUseCase: DeleteFolderUseCase
+    deleteFolderUseCase: DeleteFolderUseCase,
+    youtubeQuickPreviewGateway: YoutubeQuickPreviewGateway = NoOpYoutubeQuickPreviewGateway
 ) : ViewModel() {
 
     private val configController = DownloadConfigController(
@@ -58,7 +61,8 @@ class ShareReceiverViewModel @Inject constructor(
         playlistRepository = playlistRepository,
         preferencesRepository = preferencesRepository,
         renameFolderUseCase = renameFolderUseCase,
-        deleteFolderUseCase = deleteFolderUseCase
+        deleteFolderUseCase = deleteFolderUseCase,
+        youtubeQuickPreviewGateway = youtubeQuickPreviewGateway
     )
 
     private val _uiState = MutableStateFlow(ShareReceiverUiState())
@@ -164,6 +168,15 @@ class ShareReceiverViewModel @Inject constructor(
     fun onCreatePlaylist(name: String) = configController.createPlaylist(name)
 
     fun onRetryInspection() = configController.retryInspection()
+
+    fun onDismiss() {
+        configController.cancelActiveInspections()
+    }
+
+    override fun onCleared() {
+        configController.cancelActiveInspections()
+        super.onCleared()
+    }
 
     fun onConfirmDownload() {
         viewModelScope.launch {

@@ -1,6 +1,7 @@
 package com.personal.tunevault.presentation.download
 
 import com.personal.tunevault.domain.model.AudioFormat
+import com.personal.tunevault.domain.model.DiagnosticLogEntry
 import com.personal.tunevault.domain.model.DownloadMode
 import com.personal.tunevault.domain.model.DownloadStatus
 import com.personal.tunevault.domain.model.DownloadTask
@@ -45,6 +46,23 @@ sealed interface DownloadQueueItem {
 
         val failedCount: Int
             get() = tasks.count { it.status == DownloadStatus.FAILED }
+
+        val failedTasks: List<DownloadTask>
+            get() = tasks.filter { it.status == DownloadStatus.FAILED }
+
+        val aggregatedFailureSummary: String?
+            get() {
+                val failed = failedTasks
+                if (failed.isEmpty()) return null
+                val sampleReason = failed
+                    .firstNotNullOfOrNull { it.errorMessage?.trim()?.takeIf(String::isNotEmpty) }
+                return when {
+                    failed.size == 1 && sampleReason != null -> sampleReason
+                    failed.size == 1 -> "1 faixa falhou. Toque em \"Ver diagnóstico\" para detalhes."
+                    sampleReason != null -> "${failed.size} faixas falharam: $sampleReason"
+                    else -> "${failed.size} faixas falharam. Toque em \"Ver diagnóstico\" para detalhes."
+                }
+            }
 
         val cancelledCount: Int
             get() = tasks.count { it.status == DownloadStatus.CANCELLED }
@@ -105,6 +123,7 @@ data class DownloadConfigState(
     val canonicalUrl: String = "",
     val youtubeId: String = "",
     val isInspecting: Boolean = false,
+    val isRefiningMetadata: Boolean = false,
     val videoInfo: VideoInfo? = null,
     val inspectError: String? = null,
     val detectedTarget: SanitizedYoutubeTarget? = null,
@@ -203,12 +222,18 @@ data class DownloadConfigState(
         }
 }
 
+data class DiagnosticDialogState(
+    val selectedEntry: DiagnosticLogEntry,
+    val relatedEntries: List<DiagnosticLogEntry> = listOf(selectedEntry)
+)
+
 data class DownloadScreenUiState(
     val urlInput: String = "",
     val urlInputError: String? = null,
     val configState: DownloadConfigState = DownloadConfigState(),
     val showConfigSheet: Boolean = false,
     val tasks: List<DownloadTask> = emptyList(),
+    val activeDiagnostic: DiagnosticDialogState? = null,
     val snackbarMessage: String? = null,
     val errorMessage: String? = null
 ) {

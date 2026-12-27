@@ -8,6 +8,9 @@ import com.personal.tunevault.core.common.DomainError
 import com.personal.tunevault.core.common.map
 import com.personal.tunevault.data.local.saf.SupportedMediaFormats
 import com.personal.tunevault.data.media.NativeBinaryInitializer
+import com.personal.tunevault.domain.model.DiagnosticCategory
+import com.personal.tunevault.domain.model.DiagnosticLogEntry
+import com.personal.tunevault.domain.model.DiagnosticSeverity
 import com.personal.tunevault.domain.model.DownloadMode
 import com.personal.tunevault.domain.model.DownloadProgress
 import com.personal.tunevault.domain.model.DownloadRequest
@@ -18,6 +21,8 @@ import com.personal.tunevault.domain.model.PlaylistInfo
 import com.personal.tunevault.domain.model.VideoComment
 import com.personal.tunevault.domain.model.VideoInfo
 import com.personal.tunevault.domain.repository.PreferencesRepository
+import com.personal.tunevault.domain.service.DiagnosticLogger
+import com.personal.tunevault.domain.service.NoOpDiagnosticLogger
 import com.personal.tunevault.domain.service.VideoExtractorGateway
 import com.personal.tunevault.domain.util.SanitizedYoutubeTarget
 import com.personal.tunevault.domain.util.YoutubeUrlSanitizer
@@ -52,7 +57,8 @@ class YtDlpExtractorAdapter @Inject constructor(
     private val requestBuilder: YtDlpRequestBuilder,
     private val preferencesRepository: PreferencesRepository,
     private val json: Json,
-    private val dispatchers: DispatcherProvider
+    private val dispatchers: DispatcherProvider,
+    private val diagnosticLogger: DiagnosticLogger = NoOpDiagnosticLogger
 ) : VideoExtractorGateway {
 
     private val updateMutex = Mutex()
@@ -64,6 +70,9 @@ class YtDlpExtractorAdapter @Inject constructor(
 
     internal var clock: () -> Long = { System.currentTimeMillis() }
 
+    internal val inspectionCache = InspectionMetadataCache(clock = { clock() })
+    internal val workingClientCache = WorkingPlayerClientCache(clock = { clock() })
+
     override suspend fun ensureInitialized(): AppResult<Unit, DomainError> =
         nativeInitializer.ensureInitialized().map { }
 
@@ -73,36 +82,40 @@ class YtDlpExtractorAdapter @Inject constructor(
             is AppResult.Failure -> return result
         }
 
+        inspectionCache.getVideo(sanitized.canonicalUrl)?.let { cached ->
+            return AppResult.Success(cached)
+        }
+
         when (val initResult = nativeInitializer.ensureInitialized()) {
-            is AppResult.Failure -> return initResult
+            is AppResult.Failure -> {
+                recordFailure(
+                    category = DiagnosticCategory.INSPECT_VIDEO,
+                    operation = "fetchVideoInfo.init",
+                    summaryMessage = initResult.error.message,
+                    targetUrlOrPath = sanitized.canonicalUrl,
+                    stageTrail = "init",
+                    technicalDetails = formatDomainErrorDetails(initResult.error)
+                )
+                return initResult
+            }
             is AppResult.Success -> Unit
         }
 
-        val firstAttempt = executeVideoInfoAttempt(
-            canonicalUrl = sanitized.canonicalUrl,
-            fallbackYoutubeId = sanitized.videoId,
-            clientsOverride = null
-        )
-        if (firstAttempt is AppResult.Success) return firstAttempt
-
-        val firstFailure = (firstAttempt as AppResult.Failure).error
-        val firstCause = (firstFailure as? DomainError.Extraction)?.cause
-        if (firstCause == null || !isRecoverableYoutubeBlock(firstCause)) {
-            return firstAttempt
+        val result = executeInspectionWithRecovery(
+            category = DiagnosticCategory.INSPECT_VIDEO,
+            operation = "fetchVideoInfo",
+            targetUrl = sanitized.canonicalUrl
+        ) { clientsOverride ->
+            executeVideoInfoAttempt(
+                canonicalUrl = sanitized.canonicalUrl,
+                fallbackYoutubeId = sanitized.videoId,
+                clientsOverride = clientsOverride
+            )
         }
-
-        val updateResult = performExtractorUpdate(forceCheck = false)
-        val retryClients = if (updateResult is AppResult.Success && updateResult.data.updated) {
-            null
-        } else {
-            FALLBACK_CLIENTS_PRIMARY
+        if (result is AppResult.Success) {
+            inspectionCache.putVideo(sanitized.canonicalUrl, result.data)
         }
-
-        return executeVideoInfoAttempt(
-            canonicalUrl = sanitized.canonicalUrl,
-            fallbackYoutubeId = sanitized.videoId,
-            clientsOverride = retryClients
-        )
+        return result
     }
 
     private suspend fun executeVideoInfoAttempt(
@@ -170,52 +183,213 @@ class YtDlpExtractorAdapter @Inject constructor(
             )
         }
 
+        val cacheKey = "$canonicalPlaylistUrl|$maxEntries"
+        inspectionCache.getPlaylist(cacheKey)?.let { cached ->
+            return AppResult.Success(cached)
+        }
+
         when (val initResult = nativeInitializer.ensureInitialized()) {
-            is AppResult.Failure -> return initResult
+            is AppResult.Failure -> {
+                recordFailure(
+                    category = DiagnosticCategory.INSPECT_PLAYLIST,
+                    operation = "fetchPlaylistInfo.init",
+                    summaryMessage = initResult.error.message,
+                    targetUrlOrPath = canonicalPlaylistUrl,
+                    stageTrail = "init",
+                    technicalDetails = formatDomainErrorDetails(initResult.error)
+                )
+                return initResult
+            }
             is AppResult.Success -> Unit
         }
 
-        val firstAttempt = executePlaylistInfoAttempt(
-            canonicalPlaylistUrl = canonicalPlaylistUrl,
-            fallbackPlaylistId = playlistId,
-            maxEntries = maxEntries,
-            clientsOverride = null
-        )
-        if (firstAttempt is AppResult.Success) {
-            return if (firstAttempt.data.availableEntries.isEmpty()) {
-                AppResult.Failure(
-                    DomainError.NotFound("Nenhuma faixa disponível encontrada nesta playlist.")
-                )
-            } else {
-                firstAttempt
-            }
+        val result = executeInspectionWithRecovery(
+            category = DiagnosticCategory.INSPECT_PLAYLIST,
+            operation = "fetchPlaylistInfo",
+            targetUrl = canonicalPlaylistUrl
+        ) { clientsOverride ->
+            executePlaylistInfoAttempt(
+                canonicalPlaylistUrl = canonicalPlaylistUrl,
+                fallbackPlaylistId = playlistId,
+                maxEntries = maxEntries,
+                clientsOverride = clientsOverride
+            )
         }
 
-        val firstFailure = (firstAttempt as AppResult.Failure).error
-        val firstCause = (firstFailure as? DomainError.Extraction)?.cause
-        if (firstCause == null || !isRecoverableYoutubeBlock(firstCause)) {
-            return firstAttempt
+        if (result is AppResult.Success) {
+            if (result.data.availableEntries.isEmpty()) {
+                val emptyMessage = "Nenhuma faixa disponível encontrada nesta playlist."
+                recordFailure(
+                    category = DiagnosticCategory.INSPECT_PLAYLIST,
+                    operation = "fetchPlaylistInfo",
+                    summaryMessage = emptyMessage,
+                    targetUrlOrPath = canonicalPlaylistUrl,
+                    contextTitle = result.data.title.takeIf { it.isNotBlank() },
+                    stageTrail = "$STAGE_DEFAULT_LABEL: empty_available_entries",
+                    technicalDetails = "entries=${result.data.entries.size}, unavailableCount=${result.data.unavailableCount}",
+                    severity = DiagnosticSeverity.WARNING
+                )
+                return AppResult.Failure(DomainError.NotFound(emptyMessage))
+            }
+            inspectionCache.putPlaylist(cacheKey, result.data)
+        }
+        return result
+    }
+
+    private suspend fun <T> executeInspectionWithRecovery(
+        category: DiagnosticCategory,
+        operation: String,
+        targetUrl: String,
+        attemptBlock: suspend (clientsOverride: String?) -> AppResult<T, DomainError>
+    ): AppResult<T, DomainError> {
+        val stageTrail = mutableListOf<String>()
+        val stageDetails = mutableListOf<String>()
+        val stickyClient = workingClientCache.getValidClient()
+
+        if (stickyClient != null) {
+            val stickyAttempt = attemptBlock(stickyClient)
+            if (stickyAttempt is AppResult.Success) return stickyAttempt
+
+            val stickyFailure = (stickyAttempt as AppResult.Failure).error
+            val stickyCause = (stickyFailure as? DomainError.Extraction)?.cause
+            if (isCancellationCause(stickyCause)) return stickyAttempt
+
+            appendStageFailure(
+                stageLabel = "StageSticky($stickyClient)",
+                message = stickyFailure.message,
+                cause = stickyCause,
+                stageTrail = stageTrail,
+                stageDetails = stageDetails
+            )
+            if (stickyCause == null || !isRecoverableYoutubeBlock(stickyCause)) {
+                recordFailure(
+                    category = category,
+                    operation = operation,
+                    summaryMessage = stickyFailure.message,
+                    targetUrlOrPath = targetUrl,
+                    stageTrail = stageTrail.joinToString(" -> "),
+                    technicalDetails = stageDetails.joinToString("\n\n")
+                )
+                return stickyAttempt
+            }
+            workingClientCache.clear()
+        }
+
+        var lastResult = attemptBlock(null)
+        if (lastResult is AppResult.Success) return lastResult
+
+        var lastFailure = (lastResult as AppResult.Failure).error
+        var lastCause = (lastFailure as? DomainError.Extraction)?.cause
+        if (isCancellationCause(lastCause)) return lastResult
+
+        appendStageFailure(
+            stageLabel = STAGE_DEFAULT_LABEL,
+            message = lastFailure.message,
+            cause = lastCause,
+            stageTrail = stageTrail,
+            stageDetails = stageDetails
+        )
+        if (lastCause == null || !isRecoverableYoutubeBlock(lastCause)) {
+            recordFailure(
+                category = category,
+                operation = operation,
+                summaryMessage = lastFailure.message,
+                targetUrlOrPath = targetUrl,
+                stageTrail = stageTrail.joinToString(" -> "),
+                technicalDetails = stageDetails.joinToString("\n\n")
+            )
+            return lastResult
         }
 
         val updateResult = performExtractorUpdate(forceCheck = false)
-        val retryClients = if (updateResult is AppResult.Success && updateResult.data.updated) {
-            null
-        } else {
-            FALLBACK_CLIENTS_PRIMARY
+        val updated = updateResult is AppResult.Success && updateResult.data.updated
+
+        if (updated) {
+            lastResult = attemptBlock(null)
+            if (lastResult is AppResult.Success) return lastResult
+
+            lastFailure = (lastResult as AppResult.Failure).error
+            lastCause = (lastFailure as? DomainError.Extraction)?.cause
+            if (isCancellationCause(lastCause)) return lastResult
+
+            appendStageFailure(
+                stageLabel = STAGE_UPDATE_LABEL,
+                message = lastFailure.message,
+                cause = lastCause,
+                stageTrail = stageTrail,
+                stageDetails = stageDetails
+            )
+            if (lastCause == null || !isRecoverableYoutubeBlock(lastCause)) {
+                recordFailure(
+                    category = category,
+                    operation = operation,
+                    summaryMessage = lastFailure.message,
+                    targetUrlOrPath = targetUrl,
+                    stageTrail = stageTrail.joinToString(" -> "),
+                    technicalDetails = stageDetails.joinToString("\n\n")
+                )
+                return lastResult
+            }
         }
 
-        val retryAttempt = executePlaylistInfoAttempt(
-            canonicalPlaylistUrl = canonicalPlaylistUrl,
-            fallbackPlaylistId = playlistId,
-            maxEntries = maxEntries,
-            clientsOverride = retryClients
-        )
-        if (retryAttempt is AppResult.Success && retryAttempt.data.availableEntries.isEmpty()) {
-            return AppResult.Failure(
-                DomainError.NotFound("Nenhuma faixa disponível encontrada nesta playlist.")
+        if (updated || stickyClient != FALLBACK_CLIENTS_PRIMARY) {
+            lastResult = attemptBlock(FALLBACK_CLIENTS_PRIMARY)
+            if (lastResult is AppResult.Success) {
+                workingClientCache.recordSuccess(FALLBACK_CLIENTS_PRIMARY)
+                return lastResult
+            }
+            lastFailure = (lastResult as AppResult.Failure).error
+            lastCause = (lastFailure as? DomainError.Extraction)?.cause
+            if (isCancellationCause(lastCause)) return lastResult
+
+            appendStageFailure(
+                stageLabel = "StageB($FALLBACK_CLIENTS_PRIMARY)",
+                message = lastFailure.message,
+                cause = lastCause,
+                stageTrail = stageTrail,
+                stageDetails = stageDetails
+            )
+            if (lastCause == null || !isRecoverableYoutubeBlock(lastCause)) {
+                recordFailure(
+                    category = category,
+                    operation = operation,
+                    summaryMessage = lastFailure.message,
+                    targetUrlOrPath = targetUrl,
+                    stageTrail = stageTrail.joinToString(" -> "),
+                    technicalDetails = stageDetails.joinToString("\n\n")
+                )
+                return lastResult
+            }
+        }
+
+        if (updated || stickyClient != FALLBACK_CLIENTS_SECONDARY) {
+            lastResult = attemptBlock(FALLBACK_CLIENTS_SECONDARY)
+            if (lastResult is AppResult.Success) {
+                workingClientCache.recordSuccess(FALLBACK_CLIENTS_SECONDARY)
+                return lastResult
+            }
+            lastFailure = (lastResult as AppResult.Failure).error
+            lastCause = (lastFailure as? DomainError.Extraction)?.cause
+            if (isCancellationCause(lastCause)) return lastResult
+
+            appendStageFailure(
+                stageLabel = "StageC($FALLBACK_CLIENTS_SECONDARY)",
+                message = lastFailure.message,
+                cause = lastCause,
+                stageTrail = stageTrail,
+                stageDetails = stageDetails
             )
         }
-        return retryAttempt
+
+        recordFailure(
+            category = category,
+            operation = operation,
+            summaryMessage = lastFailure.message,
+            targetUrlOrPath = targetUrl,
+            stageTrail = stageTrail.joinToString(" -> "),
+            technicalDetails = stageDetails.joinToString("\n\n")
+        )
+        return lastResult
     }
 
     private suspend fun executePlaylistInfoAttempt(
@@ -279,7 +453,17 @@ class YtDlpExtractorAdapter @Inject constructor(
         }
 
         when (val initResult = nativeInitializer.ensureInitialized()) {
-            is AppResult.Failure -> return initResult
+            is AppResult.Failure -> {
+                recordFailure(
+                    category = DiagnosticCategory.INSPECT_VIDEO,
+                    operation = "fetchTopComments.init",
+                    summaryMessage = initResult.error.message,
+                    targetUrlOrPath = sanitized.canonicalUrl,
+                    stageTrail = "init",
+                    technicalDetails = formatDomainErrorDetails(initResult.error)
+                )
+                return initResult
+            }
             is AppResult.Success -> Unit
         }
 
@@ -301,19 +485,33 @@ class YtDlpExtractorAdapter @Inject constructor(
                 } catch (e: YoutubeDL.CanceledException) {
                     AppResult.Failure(DomainError.Extraction("Busca de comentários cancelada.", e))
                 } catch (e: YoutubeDLException) {
-                    AppResult.Failure(
-                        DomainError.Extraction(
-                            message = "Não foi possível buscar os comentários: ${e.message}",
-                            cause = e
-                        )
+                    val error = DomainError.Extraction(
+                        message = "Não foi possível buscar os comentários: ${e.message}",
+                        cause = e
                     )
+                    recordFailure(
+                        category = DiagnosticCategory.INSPECT_VIDEO,
+                        operation = "fetchTopComments",
+                        summaryMessage = error.message,
+                        targetUrlOrPath = sanitized.canonicalUrl,
+                        stageTrail = "$STAGE_DEFAULT_LABEL: ${summarizeStageReason(e, error.message)}",
+                        technicalDetails = formatStageDetailBlock(STAGE_DEFAULT_LABEL, error.message, e)
+                    )
+                    AppResult.Failure(error)
                 } catch (e: Exception) {
-                    AppResult.Failure(
-                        DomainError.Extraction(
-                            message = "Erro inesperado ao buscar comentários: ${e.message}",
-                            cause = e
-                        )
+                    val error = DomainError.Extraction(
+                        message = "Erro inesperado ao buscar comentários: ${e.message}",
+                        cause = e
                     )
+                    recordFailure(
+                        category = DiagnosticCategory.INSPECT_VIDEO,
+                        operation = "fetchTopComments",
+                        summaryMessage = error.message,
+                        targetUrlOrPath = sanitized.canonicalUrl,
+                        stageTrail = "$STAGE_DEFAULT_LABEL: ${summarizeStageReason(e, error.message)}",
+                        technicalDetails = formatStageDetailBlock(STAGE_DEFAULT_LABEL, error.message, e)
+                    )
+                    AppResult.Failure(error)
                 } finally {
                     cancelledProcessIds.remove(processId)
                 }
@@ -331,21 +529,38 @@ class YtDlpExtractorAdapter @Inject constructor(
 
         val initResult = nativeInitializer.ensureInitialized()
         if (initResult is AppResult.Failure) {
+            recordFailure(
+                category = DiagnosticCategory.DOWNLOAD_EXTRACTOR,
+                operation = "download.init",
+                summaryMessage = initResult.error.message,
+                targetUrlOrPath = effectiveRequest.url,
+                taskId = effectiveRequest.processId,
+                stageTrail = "init",
+                technicalDetails = formatDomainErrorDetails(initResult.error)
+            )
             send(DownloadProgress.Failed(initResult.error.message))
             return@channelFlow
         }
 
         val outputDir = File(effectiveRequest.outputDirectoryPath)
         if (!outputDir.exists() && !outputDir.mkdirs()) {
-            send(
-                DownloadProgress.Failed(
-                    "Não foi possível criar diretório temporário de download: ${outputDir.absolutePath}"
-                )
+            val dirError = "Não foi possível criar diretório temporário de download: ${outputDir.absolutePath}"
+            recordFailure(
+                category = DiagnosticCategory.DOWNLOAD_EXTRACTOR,
+                operation = "download.mkdirs",
+                summaryMessage = dirError,
+                targetUrlOrPath = outputDir.absolutePath,
+                taskId = effectiveRequest.processId,
+                stageTrail = "mkdirs",
+                technicalDetails = dirError
             )
+            send(DownloadProgress.Failed(dirError))
             return@channelFlow
         }
 
         cancelledProcessIds.remove(effectiveRequest.processId)
+        val stageTrail = mutableListOf<String>()
+        val stageDetails = mutableListOf<String>()
 
         try {
             // Fresh installs ship a static yt-dlp snapshot whose default YouTube client can trigger 403.
@@ -375,15 +590,60 @@ class YtDlpExtractorAdapter @Inject constructor(
                 )
             }
 
+            val stickyClient = workingClientCache.getValidClient()
+            var outcome: AttemptOutcome? = null
+
+            // ADR-06 Part B.4: reuse last working fallback player_client immediately on tracks 2..N.
+            if (stickyClient != null && effectiveRequest.processId !in cancelledProcessIds) {
+                val stickyOutcome = executeDownloadAttempt(
+                    request = effectiveRequest,
+                    outputDir = outputDir,
+                    sanitizedCanonicalUrl = sanitized?.canonicalUrl ?: effectiveRequest.url,
+                    sanitizedVideoId = sanitized?.videoId.orEmpty(),
+                    clientsOverride = stickyClient,
+                    onProgress = progressEmitter
+                )
+                if (stickyOutcome is AttemptOutcome.Failed && effectiveRequest.processId !in cancelledProcessIds) {
+                    appendStageFailure(
+                        stageLabel = "StageSticky($stickyClient)",
+                        message = stickyOutcome.message,
+                        cause = stickyOutcome.cause,
+                        stageTrail = stageTrail,
+                        stageDetails = stageDetails
+                    )
+                    if (isRecoverableYoutubeBlock(stickyOutcome.cause)) {
+                        workingClientCache.clear()
+                        cleanOutputDirectory(outputDir)
+                    } else {
+                        outcome = stickyOutcome
+                    }
+                } else {
+                    outcome = stickyOutcome
+                }
+            }
+
             // Stage 0: Default yt-dlp clients.
-            var outcome = executeDownloadAttempt(
-                request = effectiveRequest,
-                outputDir = outputDir,
-                sanitizedCanonicalUrl = sanitized?.canonicalUrl ?: effectiveRequest.url,
-                sanitizedVideoId = sanitized?.videoId.orEmpty(),
-                clientsOverride = null,
-                onProgress = progressEmitter
-            )
+            if (outcome == null && effectiveRequest.processId !in cancelledProcessIds) {
+                outcome = executeDownloadAttempt(
+                    request = effectiveRequest,
+                    outputDir = outputDir,
+                    sanitizedCanonicalUrl = sanitized?.canonicalUrl ?: effectiveRequest.url,
+                    sanitizedVideoId = sanitized?.videoId.orEmpty(),
+                    clientsOverride = null,
+                    onProgress = progressEmitter
+                )
+                if (outcome is AttemptOutcome.Failed && effectiveRequest.processId !in cancelledProcessIds) {
+                    appendStageFailure(
+                        stageLabel = STAGE_DEFAULT_LABEL,
+                        message = outcome.message,
+                        cause = outcome.cause,
+                        stageTrail = stageTrail,
+                        stageDetails = stageDetails
+                    )
+                }
+            }
+
+            var otaUpdated = false
 
             // Stage A: Self-update OTA and retry default clients if a newer binary was installed.
             if (outcome is AttemptOutcome.Failed &&
@@ -396,6 +656,7 @@ class YtDlpExtractorAdapter @Inject constructor(
                     return@channelFlow
                 }
                 if (updateResult is AppResult.Success && updateResult.data.updated) {
+                    otaUpdated = true
                     cleanOutputDirectory(outputDir)
                     trySend(
                         DownloadProgress.Progress(
@@ -412,13 +673,23 @@ class YtDlpExtractorAdapter @Inject constructor(
                         clientsOverride = null,
                         onProgress = progressEmitter
                     )
+                    if (outcome is AttemptOutcome.Failed && effectiveRequest.processId !in cancelledProcessIds) {
+                        appendStageFailure(
+                            stageLabel = STAGE_UPDATE_LABEL,
+                            message = outcome.message,
+                            cause = outcome.cause,
+                            stageTrail = stageTrail,
+                            stageDetails = stageDetails
+                        )
+                    }
                 }
             }
 
             // Stage B: Alternative clients without PO-Token requirement (1/2).
             if (outcome is AttemptOutcome.Failed &&
                 isRecoverableYoutubeBlock(outcome.cause) &&
-                effectiveRequest.processId !in cancelledProcessIds
+                effectiveRequest.processId !in cancelledProcessIds &&
+                (otaUpdated || stickyClient != FALLBACK_CLIENTS_PRIMARY)
             ) {
                 cleanOutputDirectory(outputDir)
                 trySend(
@@ -428,7 +699,7 @@ class YtDlpExtractorAdapter @Inject constructor(
                         line = "Tentando cliente alternativo do YouTube (1/2)…"
                     )
                 )
-                outcome = executeDownloadAttempt(
+                val stageB = executeDownloadAttempt(
                     request = effectiveRequest,
                     outputDir = outputDir,
                     sanitizedCanonicalUrl = sanitized?.canonicalUrl ?: effectiveRequest.url,
@@ -436,12 +707,29 @@ class YtDlpExtractorAdapter @Inject constructor(
                     clientsOverride = FALLBACK_CLIENTS_PRIMARY,
                     onProgress = progressEmitter
                 )
+                outcome = stageB
+                when (stageB) {
+                    is AttemptOutcome.Completed -> workingClientCache.recordSuccess(FALLBACK_CLIENTS_PRIMARY)
+                    is AttemptOutcome.Failed -> {
+                        if (effectiveRequest.processId !in cancelledProcessIds) {
+                            appendStageFailure(
+                                stageLabel = "StageB($FALLBACK_CLIENTS_PRIMARY)",
+                                message = stageB.message,
+                                cause = stageB.cause,
+                                stageTrail = stageTrail,
+                                stageDetails = stageDetails
+                            )
+                        }
+                    }
+                    AttemptOutcome.Cancelled -> Unit
+                }
             }
 
             // Stage C: Secondary alternative clients (2/2).
             if (outcome is AttemptOutcome.Failed &&
                 isRecoverableYoutubeBlock(outcome.cause) &&
-                effectiveRequest.processId !in cancelledProcessIds
+                effectiveRequest.processId !in cancelledProcessIds &&
+                (otaUpdated || stickyClient != FALLBACK_CLIENTS_SECONDARY)
             ) {
                 cleanOutputDirectory(outputDir)
                 trySend(
@@ -451,7 +739,7 @@ class YtDlpExtractorAdapter @Inject constructor(
                         line = "Tentando cliente alternativo do YouTube (2/2)…"
                     )
                 )
-                outcome = executeDownloadAttempt(
+                val stageC = executeDownloadAttempt(
                     request = effectiveRequest,
                     outputDir = outputDir,
                     sanitizedCanonicalUrl = sanitized?.canonicalUrl ?: effectiveRequest.url,
@@ -459,15 +747,40 @@ class YtDlpExtractorAdapter @Inject constructor(
                     clientsOverride = FALLBACK_CLIENTS_SECONDARY,
                     onProgress = progressEmitter
                 )
+                outcome = stageC
+                when (stageC) {
+                    is AttemptOutcome.Completed -> workingClientCache.recordSuccess(FALLBACK_CLIENTS_SECONDARY)
+                    is AttemptOutcome.Failed -> {
+                        if (effectiveRequest.processId !in cancelledProcessIds) {
+                            appendStageFailure(
+                                stageLabel = "StageC($FALLBACK_CLIENTS_SECONDARY)",
+                                message = stageC.message,
+                                cause = stageC.cause,
+                                stageTrail = stageTrail,
+                                stageDetails = stageDetails
+                            )
+                        }
+                    }
+                    AttemptOutcome.Cancelled -> Unit
+                }
             }
 
-            when (val finalOutcome = outcome) {
+            when (val finalOutcome = outcome ?: AttemptOutcome.Cancelled) {
                 is AttemptOutcome.Completed -> send(DownloadProgress.Completed(finalOutcome.result))
                 AttemptOutcome.Cancelled -> send(DownloadProgress.Cancelled)
                 is AttemptOutcome.Failed -> {
                     if (effectiveRequest.processId in cancelledProcessIds) {
                         send(DownloadProgress.Cancelled)
                     } else {
+                        recordFailure(
+                            category = DiagnosticCategory.DOWNLOAD_EXTRACTOR,
+                            operation = "download(${effectiveRequest.mode.name})",
+                            summaryMessage = finalOutcome.message,
+                            targetUrlOrPath = effectiveRequest.url,
+                            taskId = effectiveRequest.processId,
+                            stageTrail = stageTrail.joinToString(" -> ").ifBlank { STAGE_DEFAULT_LABEL },
+                            technicalDetails = stageDetails.joinToString("\n\n").ifBlank { finalOutcome.message }
+                        )
                         send(
                             DownloadProgress.Failed(
                                 message = finalOutcome.message,
@@ -618,15 +931,19 @@ class YtDlpExtractorAdapter @Inject constructor(
                             runCatching { preferencesRepository.setYtDlpVersion(version) }
                         }
                         val result = when (status) {
-                            YtDlpRawUpdateStatus.DONE -> ExtractorUpdateStatus(
-                                updated = true,
-                                version = version,
-                                message = if (version != null) {
-                                    "yt-dlp atualizado para $version ($channelLabel)."
-                                } else {
-                                    "yt-dlp atualizado com sucesso ($channelLabel)."
-                                }
-                            )
+                            YtDlpRawUpdateStatus.DONE -> {
+                                workingClientCache.clear()
+                                inspectionCache.clear()
+                                ExtractorUpdateStatus(
+                                    updated = true,
+                                    version = version,
+                                    message = if (version != null) {
+                                        "yt-dlp atualizado para $version ($channelLabel)."
+                                    } else {
+                                        "yt-dlp atualizado com sucesso ($channelLabel)."
+                                    }
+                                )
+                            }
                             YtDlpRawUpdateStatus.ALREADY_UP_TO_DATE -> ExtractorUpdateStatus(
                                 updated = false,
                                 version = version,
@@ -646,19 +963,37 @@ class YtDlpExtractorAdapter @Inject constructor(
                     } catch (e: CancellationException) {
                         throw e
                     } catch (e: YoutubeDLException) {
-                        AppResult.Failure(
-                            DomainError.Network(
-                                message = "Falha ao atualizar o motor yt-dlp: ${e.message}",
-                                cause = e
-                            )
+                        val error = DomainError.Network(
+                            message = "Falha ao atualizar o motor yt-dlp: ${e.message}",
+                            cause = e
                         )
+                        if (forceCheck) {
+                            recordFailure(
+                                category = DiagnosticCategory.DOWNLOAD_EXTRACTOR,
+                                operation = "updateExtractor",
+                                summaryMessage = error.message,
+                                targetUrlOrPath = null,
+                                stageTrail = "NIGHTLY -> STABLE",
+                                technicalDetails = formatStageDetailBlock("updateExtractor", error.message, e)
+                            )
+                        }
+                        AppResult.Failure(error)
                     } catch (e: Exception) {
-                        AppResult.Failure(
-                            DomainError.Network(
-                                message = "Erro inesperado ao atualizar o motor yt-dlp: ${e.message}",
-                                cause = e
-                            )
+                        val error = DomainError.Network(
+                            message = "Erro inesperado ao atualizar o motor yt-dlp: ${e.message}",
+                            cause = e
                         )
+                        if (forceCheck) {
+                            recordFailure(
+                                category = DiagnosticCategory.DOWNLOAD_EXTRACTOR,
+                                operation = "updateExtractor",
+                                summaryMessage = error.message,
+                                targetUrlOrPath = null,
+                                stageTrail = "NIGHTLY -> STABLE",
+                                technicalDetails = formatStageDetailBlock("updateExtractor", error.message, e)
+                            )
+                        }
+                        AppResult.Failure(error)
                     }
                 }
             }
@@ -746,6 +1081,73 @@ class YtDlpExtractorAdapter @Inject constructor(
         }
     }
 
+    private suspend fun recordFailure(
+        category: DiagnosticCategory,
+        operation: String,
+        summaryMessage: String,
+        targetUrlOrPath: String?,
+        stageTrail: String?,
+        technicalDetails: String,
+        taskId: String? = null,
+        contextTitle: String? = null,
+        severity: DiagnosticSeverity = DiagnosticSeverity.ERROR
+    ) {
+        val version = withContext(dispatchers.io) {
+            runCatching { engine.readInstalledVersion() }.getOrNull()
+        }
+        diagnosticLogger.record(
+            DiagnosticLogEntry(
+                timestampEpochMs = clock(),
+                severity = severity,
+                category = category,
+                operation = operation,
+                summaryMessage = summaryMessage,
+                technicalDetails = technicalDetails.ifBlank { summaryMessage },
+                targetUrlOrPath = targetUrlOrPath,
+                contextTitle = contextTitle,
+                taskId = taskId,
+                stageOrAttempt = stageTrail,
+                extractorVersion = version
+            )
+        )
+    }
+
+    private fun appendStageFailure(
+        stageLabel: String,
+        message: String,
+        cause: Throwable?,
+        stageTrail: MutableList<String>,
+        stageDetails: MutableList<String>
+    ) {
+        stageTrail += "$stageLabel: ${summarizeStageReason(cause, message)}"
+        stageDetails += formatStageDetailBlock(stageLabel, message, cause)
+    }
+
+    private fun isCancellationCause(cause: Throwable?): Boolean =
+        cause is CancellationException || cause is YoutubeDL.CanceledException
+
+    private fun formatDomainErrorDetails(error: DomainError): String = buildString {
+        append(error::class.simpleName ?: "DomainError")
+        append(": ")
+        append(error.message)
+        val cause = when (error) {
+            is DomainError.Extraction -> error.cause
+            is DomainError.Network -> error.cause
+            is DomainError.Storage -> error.cause
+            is DomainError.MediaProcessing -> error.cause
+            is DomainError.Unexpected -> error.cause
+            else -> null
+        }
+        if (cause != null) {
+            append("\nCaused by: ")
+            append(cause::class.simpleName ?: "Throwable")
+            cause.message?.takeIf { it.isNotBlank() }?.let {
+                append(": ")
+                append(it)
+            }
+        }
+    }
+
     private sealed interface AttemptOutcome {
         data class Completed(val result: DownloadResult) : AttemptOutcome
         data object Cancelled : AttemptOutcome
@@ -753,6 +1155,8 @@ class YtDlpExtractorAdapter @Inject constructor(
     }
 
     companion object {
+        internal const val STAGE_DEFAULT_LABEL = "Stage0(default)"
+        internal const val STAGE_UPDATE_LABEL = "StageA(update_default)"
         internal const val FALLBACK_CLIENTS_PRIMARY = "android_vr,web_safari,web_embedded"
         internal const val FALLBACK_CLIENTS_SECONDARY = "web_safari,mweb,tv"
         internal const val AUTO_UPDATE_COOLDOWN_MS = 15L * 60L * 1_000L
@@ -763,10 +1167,73 @@ class YtDlpExtractorAdapter @Inject constructor(
             "http error 403",
             "403: forbidden",
             "status code: 403",
+            "http error 429",
             "unable to download video data",
             "requested format is not available",
-            "sabr"
+            "sabr",
+            "nsig extraction failed",
+            "signature extraction failed",
+            "failed to extract any player response",
+            "unable to extract",
+            "sign in to confirm",
+            "not a bot"
         )
+
+        internal fun summarizeStageReason(cause: Throwable?, fallbackMessage: String): String {
+            val raw = buildString {
+                cause?.message?.let { append(it).append('\n') }
+                append(fallbackMessage)
+            }
+            val lower = raw.lowercase()
+            return when {
+                lower.contains("http error 403") || lower.contains("403: forbidden") || lower.contains("status code: 403") ->
+                    "HTTP 403"
+                lower.contains("http error 429") || lower.contains("429: too many") ->
+                    "HTTP 429"
+                lower.contains("requested format is not available") || lower.contains("requested format not available") ->
+                    "Requested format not available"
+                lower.contains("sabr") ->
+                    "SABR stream blocked"
+                else -> {
+                    val lines = raw.lineSequence().map { it.trim() }.filter { it.isNotEmpty() }.toList()
+                    val picked = lines.lastOrNull { it.startsWith("ERROR:", ignoreCase = true) }
+                        ?: lines.lastOrNull { !it.startsWith("WARNING:", ignoreCase = true) }
+                        ?: lines.lastOrNull()
+                        ?: fallbackMessage
+                    if (picked.length > 100) picked.take(99) + "…" else picked
+                }
+            }
+        }
+
+        internal fun formatStageDetailBlock(
+            stageLabel: String,
+            message: String,
+            cause: Throwable?
+        ): String = buildString {
+            append("=== ")
+            append(stageLabel)
+            appendLine(" ===")
+            if (cause != null) {
+                append(cause::class.simpleName ?: "Throwable")
+                val causeMessage = cause.message?.takeIf { it.isNotBlank() }
+                if (causeMessage != null) {
+                    append(": ")
+                    appendLine(causeMessage)
+                } else {
+                    appendLine()
+                }
+                cause.cause?.let { inner ->
+                    append("Caused by: ")
+                    append(inner::class.simpleName ?: "Throwable")
+                    inner.message?.takeIf { it.isNotBlank() }?.let {
+                        append(": ")
+                        appendLine(it)
+                    } ?: appendLine()
+                }
+            } else {
+                appendLine(message)
+            }
+        }.trimEnd()
 
         internal fun isRecoverableYoutubeBlock(error: Throwable?): Boolean {
             if (error == null || error is CancellationException || error is YoutubeDL.CanceledException) {

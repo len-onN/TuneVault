@@ -4,17 +4,23 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.personal.tunevault.core.common.AppResult
 import com.personal.tunevault.domain.model.AudioFormat
+import com.personal.tunevault.domain.model.DiagnosticCategory
+import com.personal.tunevault.domain.model.DiagnosticLogEntry
+import com.personal.tunevault.domain.model.DiagnosticSeverity
 import com.personal.tunevault.domain.model.DownloadMode
 import com.personal.tunevault.domain.model.DownloadStatus
 import com.personal.tunevault.domain.model.DownloadTask
 import com.personal.tunevault.domain.model.VideoQuality
+import com.personal.tunevault.domain.repository.DiagnosticLogRepository
 import com.personal.tunevault.domain.repository.DownloadTaskRepository
 import com.personal.tunevault.domain.repository.MediaRepository
 import com.personal.tunevault.domain.repository.PlaylistRepository
 import com.personal.tunevault.domain.repository.PreferencesRepository
 import com.personal.tunevault.domain.repository.SlicingDraftRepository
 import com.personal.tunevault.domain.service.DownloadScheduler
+import com.personal.tunevault.domain.service.NoOpYoutubeQuickPreviewGateway
 import com.personal.tunevault.domain.service.StorageGateway
+import com.personal.tunevault.domain.service.YoutubeQuickPreviewGateway
 import com.personal.tunevault.domain.usecase.download.EnqueueDownloadUseCase
 import com.personal.tunevault.domain.usecase.download.EnqueuePlaylistBatchUseCase
 import com.personal.tunevault.domain.usecase.download.InspectYoutubePlaylistUseCase
@@ -53,7 +59,9 @@ class DownloadViewModel @Inject constructor(
     deleteFolderUseCase: DeleteFolderUseCase,
     private val downloadTaskRepository: DownloadTaskRepository,
     private val downloadScheduler: DownloadScheduler,
-    private val slicingDraftRepository: SlicingDraftRepository
+    private val slicingDraftRepository: SlicingDraftRepository,
+    private val diagnosticLogRepository: DiagnosticLogRepository,
+    youtubeQuickPreviewGateway: YoutubeQuickPreviewGateway = NoOpYoutubeQuickPreviewGateway
 ) : ViewModel() {
 
     private val configController = DownloadConfigController(
@@ -67,7 +75,8 @@ class DownloadViewModel @Inject constructor(
         playlistRepository = playlistRepository,
         preferencesRepository = preferencesRepository,
         renameFolderUseCase = renameFolderUseCase,
-        deleteFolderUseCase = deleteFolderUseCase
+        deleteFolderUseCase = deleteFolderUseCase,
+        youtubeQuickPreviewGateway = youtubeQuickPreviewGateway
     )
 
     private val _uiState = MutableStateFlow(DownloadScreenUiState())
@@ -131,6 +140,7 @@ class DownloadViewModel @Inject constructor(
     }
 
     fun onDismissConfigSheet() {
+        configController.cancelActiveInspections()
         configController.clearReconfiguration()
         _uiState.update { it.copy(showConfigSheet = false) }
     }
@@ -392,5 +402,114 @@ class DownloadViewModel @Inject constructor(
 
     fun onDismissError() {
         _uiState.update { it.copy(errorMessage = null) }
+    }
+
+    fun onViewTaskDiagnostic(task: DownloadTask) {
+        viewModelScope.launch {
+            val persisted = diagnosticLogRepository.getLatestForTask(task.id)
+            val entry = persisted?.enrichFromTask(task) ?: buildFallbackEntry(task)
+            _uiState.update {
+                it.copy(
+                    activeDiagnostic = DiagnosticDialogState(
+                        selectedEntry = entry,
+                        relatedEntries = listOf(entry)
+                    )
+                )
+            }
+        }
+    }
+
+    fun onViewBatchDiagnostic(batch: DownloadQueueItem.BatchGroup) {
+        viewModelScope.launch {
+            val taskById = batch.tasks.associateBy { it.id }
+            val persistedByBatch = diagnosticLogRepository.getLogsForBatch(batch.batchId)
+            val persistedByTasks = batch.failedTasks.mapNotNull { failedTask ->
+                diagnosticLogRepository.getLatestForTask(failedTask.id)
+            }
+            val merged = (persistedByBatch + persistedByTasks)
+                .distinctBy { entry -> if (entry.id > 0L) "id:${entry.id}" else "${entry.taskId}:${entry.timestampEpochMs}:${entry.operation}" }
+                .sortedWith(
+                    compareByDescending<DiagnosticLogEntry> { it.timestampEpochMs }
+                        .thenByDescending { it.id }
+                )
+                .map { entry ->
+                    val matchedTask = entry.taskId?.let(taskById::get)
+                    if (matchedTask != null) {
+                        entry.enrichFromTask(matchedTask, fallbackBatchId = batch.batchId)
+                    } else if (entry.contextTitle.isNullOrBlank()) {
+                        entry.copy(contextTitle = batch.batchTitle)
+                    } else {
+                        entry
+                    }
+                }
+
+            val entries = if (merged.isNotEmpty()) {
+                merged
+            } else {
+                val fallbackTasks = batch.failedTasks.ifEmpty { batch.tasks.take(1) }
+                fallbackTasks.map { buildFallbackEntry(it) }
+            }
+            if (entries.isNotEmpty()) {
+                _uiState.update {
+                    it.copy(
+                        activeDiagnostic = DiagnosticDialogState(
+                            selectedEntry = entries.first(),
+                            relatedEntries = entries
+                        )
+                    )
+                }
+            }
+        }
+    }
+
+    fun onSelectDiagnosticEntry(entry: DiagnosticLogEntry) {
+        _uiState.update { state ->
+            val dialog = state.activeDiagnostic ?: return@update state
+            state.copy(activeDiagnostic = dialog.copy(selectedEntry = entry))
+        }
+    }
+
+    fun onDismissDiagnosticDialog() {
+        _uiState.update { it.copy(activeDiagnostic = null) }
+    }
+
+    fun onDiagnosticCopied() {
+        _uiState.update { it.copy(snackbarMessage = "Diagnóstico copiado para a área de transferência.") }
+    }
+
+    private fun DiagnosticLogEntry.enrichFromTask(
+        task: DownloadTask,
+        fallbackBatchId: String? = task.batchId
+    ): DiagnosticLogEntry = copy(
+        contextTitle = contextTitle?.takeIf { it.isNotBlank() } ?: task.title,
+        batchId = batchId?.takeIf { it.isNotBlank() } ?: fallbackBatchId
+    )
+
+    private fun buildFallbackEntry(task: DownloadTask): DiagnosticLogEntry {
+        val summary = task.errorMessage?.takeIf { it.isNotBlank() }
+            ?: "Nenhum detalhe técnico salvo para esta tarefa (o histórico pode ter sido limpo)."
+        val details = buildString {
+            appendLine("Tarefa: ${task.title}")
+            appendLine("URL: ${task.sourcePlaylistUrl ?: task.youtubeUrl}")
+            appendLine("Modo: ${task.mode.name}")
+            appendLine("Pasta: ${task.targetRelativePath.ifBlank { "Pasta Geral" }}")
+            task.requestedQuality?.takeIf { it.isNotBlank() }?.let {
+                appendLine("Qualidade: $it")
+            }
+            appendLine()
+            append(summary)
+        }
+        return DiagnosticLogEntry(
+            timestampEpochMs = task.createdAtEpochMs,
+            severity = DiagnosticSeverity.ERROR,
+            category = DiagnosticCategory.DOWNLOAD_EXTRACTOR,
+            operation = "download(${task.mode.name})",
+            summaryMessage = summary,
+            technicalDetails = details,
+            targetUrlOrPath = task.youtubeUrl,
+            contextTitle = task.title,
+            taskId = task.id,
+            batchId = task.batchId
+        )
     }
 }

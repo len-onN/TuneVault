@@ -28,6 +28,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Album
+import androidx.compose.material.icons.outlined.BugReport
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.ContentCut
 import androidx.compose.material.icons.outlined.ContentPaste
@@ -88,10 +89,12 @@ import com.personal.tunevault.core.designsystem.TuneVaultSpacing
 import com.personal.tunevault.core.designsystem.TuneVaultStatusBanner
 import com.personal.tunevault.core.designsystem.rememberAdaptivePaneTier
 import com.personal.tunevault.domain.model.AudioFormat
+import com.personal.tunevault.domain.model.DiagnosticLogEntry
 import com.personal.tunevault.domain.model.DownloadMode
 import com.personal.tunevault.domain.model.DownloadStatus
 import com.personal.tunevault.domain.model.DownloadTask
 import com.personal.tunevault.domain.model.VideoQuality
+import com.personal.tunevault.presentation.common.DiagnosticDetailDialog
 
 @Composable
 fun DownloadRoute(
@@ -159,6 +162,11 @@ fun DownloadRoute(
         onClearCompleted = viewModel::onClearCompleted,
         onOpenAlbumInStudio = viewModel::onOpenAlbumInStudio,
         onOpenSettings = onOpenSettings,
+        onViewTaskDiagnostic = viewModel::onViewTaskDiagnostic,
+        onViewBatchDiagnostic = viewModel::onViewBatchDiagnostic,
+        onSelectDiagnosticEntry = viewModel::onSelectDiagnosticEntry,
+        onDismissDiagnosticDialog = viewModel::onDismissDiagnosticDialog,
+        onDiagnosticCopied = viewModel::onDiagnosticCopied,
         onDismissSnackbar = viewModel::onDismissSnackbar,
         onDismissError = viewModel::onDismissError
     )
@@ -214,6 +222,11 @@ fun DownloadScreen(
     onCancelReconfiguration: () -> Unit = onDismissConfigSheet,
     onEditCancelledTask: (DownloadTask) -> Unit = {},
     onEditCancelledBatch: (DownloadQueueItem.BatchGroup) -> Unit = {},
+    onViewTaskDiagnostic: (DownloadTask) -> Unit = {},
+    onViewBatchDiagnostic: (DownloadQueueItem.BatchGroup) -> Unit = {},
+    onSelectDiagnosticEntry: (DiagnosticLogEntry) -> Unit = {},
+    onDismissDiagnosticDialog: () -> Unit = {},
+    onDiagnosticCopied: () -> Unit = {},
     supportsTwoPane: Boolean = rememberAdaptivePaneTier().supportsTwoPane
 ) {
     val snackbarHostState = remember { SnackbarHostState() }
@@ -327,6 +340,8 @@ fun DownloadScreen(
                     onOpenAlbumInStudio = onOpenAlbumInStudio,
                     onEditCancelledTask = onEditCancelledTask,
                     onEditCancelledBatch = onEditCancelledBatch,
+                    onViewTaskDiagnostic = onViewTaskDiagnostic,
+                    onViewBatchDiagnostic = onViewBatchDiagnostic,
                     modifier = Modifier
                         .weight(0.54f)
                         .fillMaxHeight()
@@ -390,7 +405,8 @@ fun DownloadScreen(
                                     onRetry = { onRetryTask(queueItem.task) },
                                     onRemove = { onRemoveTask(queueItem.task) },
                                     onOpenInStudio = { onOpenAlbumInStudio(queueItem.task) },
-                                    onEditAndDownload = { onEditCancelledTask(queueItem.task) }
+                                    onEditAndDownload = { onEditCancelledTask(queueItem.task) },
+                                    onViewDiagnostic = { onViewTaskDiagnostic(queueItem.task) }
                                 )
                             }
                             is DownloadQueueItem.BatchGroup -> {
@@ -401,6 +417,8 @@ fun DownloadScreen(
                                     onRemoveBatch = { onRemoveBatch(queueItem.batchId) },
                                     onEditCancelledBatch = { onEditCancelledBatch(queueItem) },
                                     onEditCancelledTask = onEditCancelledTask,
+                                    onViewBatchDiagnostic = { onViewBatchDiagnostic(queueItem) },
+                                    onViewTaskDiagnostic = onViewTaskDiagnostic,
                                     onCancelTask = onCancelTask,
                                     onRetryTask = onRetryTask,
                                     onRemoveTask = onRemoveTask
@@ -464,6 +482,17 @@ fun DownloadScreen(
                 onDismiss = onDismissConfigSheet
             )
         }
+    }
+
+    val activeDiagnostic = uiState.activeDiagnostic
+    if (activeDiagnostic != null) {
+        DiagnosticDetailDialog(
+            entry = activeDiagnostic.selectedEntry,
+            relatedEntries = activeDiagnostic.relatedEntries,
+            onSelectEntry = onSelectDiagnosticEntry,
+            onCopied = onDiagnosticCopied,
+            onDismiss = onDismissDiagnosticDialog
+        )
     }
 }
 
@@ -567,6 +596,8 @@ private fun DownloadQueuePane(
     onOpenAlbumInStudio: (DownloadTask) -> Unit,
     onEditCancelledTask: (DownloadTask) -> Unit,
     onEditCancelledBatch: (DownloadQueueItem.BatchGroup) -> Unit,
+    onViewTaskDiagnostic: (DownloadTask) -> Unit,
+    onViewBatchDiagnostic: (DownloadQueueItem.BatchGroup) -> Unit,
     modifier: Modifier = Modifier
 ) {
     Column(
@@ -598,7 +629,8 @@ private fun DownloadQueuePane(
                                 onRetry = { onRetryTask(queueItem.task) },
                                 onRemove = { onRemoveTask(queueItem.task) },
                                 onOpenInStudio = { onOpenAlbumInStudio(queueItem.task) },
-                                onEditAndDownload = { onEditCancelledTask(queueItem.task) }
+                                onEditAndDownload = { onEditCancelledTask(queueItem.task) },
+                                onViewDiagnostic = { onViewTaskDiagnostic(queueItem.task) }
                             )
                         }
                         is DownloadQueueItem.BatchGroup -> {
@@ -609,6 +641,8 @@ private fun DownloadQueuePane(
                                 onRemoveBatch = { onRemoveBatch(queueItem.batchId) },
                                 onEditCancelledBatch = { onEditCancelledBatch(queueItem) },
                                 onEditCancelledTask = onEditCancelledTask,
+                                onViewBatchDiagnostic = { onViewBatchDiagnostic(queueItem) },
+                                onViewTaskDiagnostic = onViewTaskDiagnostic,
                                 onCancelTask = onCancelTask,
                                 onRetryTask = onRetryTask,
                                 onRemoveTask = onRemoveTask
@@ -630,6 +664,8 @@ private fun BatchDownloadCard(
     onRemoveBatch: () -> Unit,
     onEditCancelledBatch: () -> Unit,
     onEditCancelledTask: (DownloadTask) -> Unit,
+    onViewBatchDiagnostic: () -> Unit,
+    onViewTaskDiagnostic: (DownloadTask) -> Unit,
     onCancelTask: (String) -> Unit,
     onRetryTask: (DownloadTask) -> Unit,
     onRemoveTask: (DownloadTask) -> Unit
@@ -749,6 +785,21 @@ private fun BatchDownloadCard(
                 }
             }
 
+            // RN-A04 / ADR-06: surface failure reason even while the batch card is collapsed.
+            val batchFailureSummary = batch.aggregatedFailureSummary
+            if (batchFailureSummary != null) {
+                TuneVaultStatusBanner(
+                    title = if (batch.failedCount == 1) {
+                        "1 faixa com falha"
+                    } else {
+                        "${batch.failedCount} faixas com falha"
+                    },
+                    message = batchFailureSummary,
+                    tone = BannerTone.ERROR,
+                    messageMaxLines = 2
+                )
+            }
+
             FlowRow(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(TuneVaultSpacing.ExtraSmall, Alignment.End),
@@ -775,6 +826,15 @@ private fun BatchDownloadCard(
                     }
                 }
                 if (batch.failedCount > 0) {
+                    TextButton(onClick = onViewBatchDiagnostic) {
+                        Icon(
+                            imageVector = Icons.Outlined.BugReport,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text("Ver diagnóstico")
+                    }
                     FilledTonalButton(onClick = onRetryFailed) {
                         Icon(
                             imageVector = Icons.Outlined.Refresh,
@@ -809,8 +869,15 @@ private fun BatchDownloadCard(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .clip(RoundedCornerShape(8.dp))
-                                .clickable(enabled = task.status == DownloadStatus.CANCELLED) {
-                                    onEditCancelledTask(task)
+                                .clickable(
+                                    enabled = task.status == DownloadStatus.CANCELLED ||
+                                        task.status == DownloadStatus.FAILED
+                                ) {
+                                    when (task.status) {
+                                        DownloadStatus.CANCELLED -> onEditCancelledTask(task)
+                                        DownloadStatus.FAILED -> onViewTaskDiagnostic(task)
+                                        else -> Unit
+                                    }
                                 }
                                 .padding(vertical = 2.dp),
                             verticalAlignment = Alignment.CenterVertically,
@@ -837,7 +904,7 @@ private fun BatchDownloadCard(
                                     } else {
                                         MaterialTheme.colorScheme.onSurfaceVariant
                                     },
-                                    maxLines = 1,
+                                    maxLines = if (task.status == DownloadStatus.FAILED) 2 else 1,
                                     overflow = TextOverflow.Ellipsis
                                 )
                             }
@@ -855,12 +922,22 @@ private fun BatchDownloadCard(
                                     }
                                 }
                                 DownloadStatus.FAILED -> {
-                                    IconButton(onClick = { onRetryTask(task) }) {
-                                        Icon(
-                                            imageVector = Icons.Outlined.Refresh,
-                                            contentDescription = "Tentar faixa novamente",
-                                            modifier = Modifier.size(18.dp)
-                                        )
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        IconButton(onClick = { onViewTaskDiagnostic(task) }) {
+                                            Icon(
+                                                imageVector = Icons.Outlined.BugReport,
+                                                contentDescription = "Ver diagnóstico da faixa",
+                                                modifier = Modifier.size(18.dp),
+                                                tint = MaterialTheme.colorScheme.error
+                                            )
+                                        }
+                                        IconButton(onClick = { onRetryTask(task) }) {
+                                            Icon(
+                                                imageVector = Icons.Outlined.Refresh,
+                                                contentDescription = "Tentar faixa novamente",
+                                                modifier = Modifier.size(18.dp)
+                                            )
+                                        }
                                     }
                                 }
                                 DownloadStatus.CANCELLED -> {
@@ -1020,7 +1097,8 @@ private fun DownloadTaskCard(
     onRetry: () -> Unit,
     onRemove: () -> Unit,
     onOpenInStudio: () -> Unit,
-    onEditAndDownload: () -> Unit
+    onEditAndDownload: () -> Unit,
+    onViewDiagnostic: () -> Unit
 ) {
     val isCancelled = task.status == DownloadStatus.CANCELLED
     ElevatedCard(
@@ -1146,7 +1224,8 @@ private fun DownloadTaskCard(
                     if (!task.errorMessage.isNullOrBlank()) {
                         TuneVaultStatusBanner(
                             message = task.errorMessage,
-                            tone = BannerTone.ERROR
+                            tone = BannerTone.ERROR,
+                            messageMaxLines = 3
                         )
                     }
                 }
@@ -1184,6 +1263,15 @@ private fun DownloadTaskCard(
                             )
                             Spacer(modifier = Modifier.width(4.dp))
                             Text("Remover")
+                        }
+                        TextButton(onClick = onViewDiagnostic) {
+                            Icon(
+                                imageVector = Icons.Outlined.BugReport,
+                                contentDescription = null,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text("Ver diagnóstico")
                         }
                         FilledTonalButton(onClick = onRetry) {
                             Icon(

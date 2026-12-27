@@ -1,10 +1,46 @@
 package com.personal.tunevault.presentation.settings
 
 import com.personal.tunevault.domain.model.AudioFormat
+import com.personal.tunevault.domain.model.DiagnosticCategory
+import com.personal.tunevault.domain.model.DiagnosticLogEntry
+import com.personal.tunevault.domain.model.DiagnosticSeverity
 import com.personal.tunevault.domain.model.ExtractorUpdateStatus
 import com.personal.tunevault.domain.model.MonitoredRoot
 import com.personal.tunevault.domain.model.ReconciliationReport
 import com.personal.tunevault.domain.model.VideoQuality
+
+enum class DiagnosticFilter(
+    val label: String,
+    val categories: Set<DiagnosticCategory>?
+) {
+    ALL("Todos", null),
+    YOUTUBE_DOWNLOADS(
+        "YouTube / Downloads",
+        setOf(
+            DiagnosticCategory.INSPECT_VIDEO,
+            DiagnosticCategory.INSPECT_PLAYLIST,
+            DiagnosticCategory.DOWNLOAD_EXTRACTOR
+        )
+    ),
+    FFMPEG_STUDIO(
+        "FFmpeg / Estúdio",
+        setOf(DiagnosticCategory.FFMPEG_PROCESSING)
+    ),
+    SAF_STORAGE(
+        "Armazenamento SAF",
+        setOf(
+            DiagnosticCategory.SAF_STORAGE,
+            DiagnosticCategory.LIBRARY_SCAN
+        )
+    ),
+    MUSICBRAINZ(
+        "MusicBrainz",
+        setOf(DiagnosticCategory.MUSICBRAINZ)
+    );
+
+    fun matches(entry: DiagnosticLogEntry): Boolean =
+        categories == null || entry.category in categories
+}
 
 data class SettingsUiState(
     val monitoredRoots: List<MonitoredRoot> = emptyList(),
@@ -20,7 +56,11 @@ data class SettingsUiState(
     val extractorErrorMessage: String? = null,
     val isUpdatingRoots: Boolean = false,
     val storageErrorMessage: String? = null,
-    val storageInfoMessage: String? = null
+    val storageInfoMessage: String? = null,
+    val diagnosticLogs: List<DiagnosticLogEntry> = emptyList(),
+    val selectedDiagnosticFilter: DiagnosticFilter = DiagnosticFilter.ALL,
+    val selectedDiagnosticEntry: DiagnosticLogEntry? = null,
+    val diagnosticInfoMessage: String? = null
 ) {
     val primaryRoot: MonitoredRoot?
         get() = monitoredRoots.firstOrNull { it.isPrimaryRoot }
@@ -31,4 +71,13 @@ data class SettingsUiState(
             val primary = primaryRoot
             return if (primary == null) monitoredRoots else monitoredRoots.filterNot { it.id == primary.id }
         }
+
+    val filteredDiagnosticLogs: List<DiagnosticLogEntry>
+        get() = diagnosticLogs.filter { selectedDiagnosticFilter.matches(it) }
+
+    val diagnosticErrorCount: Int
+        get() = diagnosticLogs.count { it.severity == DiagnosticSeverity.ERROR }
+
+    val diagnosticWarningCount: Int
+        get() = diagnosticLogs.count { it.severity == DiagnosticSeverity.WARNING }
 }

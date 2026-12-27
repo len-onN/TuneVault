@@ -3,6 +3,9 @@ package com.personal.tunevault.data.remote.musicbrainz
 import com.personal.tunevault.core.common.AppResult
 import com.personal.tunevault.core.common.DomainError
 import com.personal.tunevault.data.local.db.mapper.SliceSegmentsSerializer
+import com.personal.tunevault.domain.model.DiagnosticCategory
+import com.personal.tunevault.domain.model.DiagnosticLogEntry
+import com.personal.tunevault.domain.service.DiagnosticLogger
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.HttpClientEngineBase
 import io.ktor.client.engine.HttpClientEngineConfig
@@ -143,6 +146,12 @@ class MusicBrainzApiClientTest {
         var nowMs = 1_000L
         var attempt = 0
         val recordedDelays = mutableListOf<Long>()
+        val loggedEntries = mutableListOf<DiagnosticLogEntry>()
+        val logger = object : DiagnosticLogger {
+            override suspend fun record(entry: DiagnosticLogEntry) {
+                loggedEntries += entry
+            }
+        }
         val client = createHttpClient(followRedirects = true) {
             attempt += 1
             if (attempt <= 2) {
@@ -162,7 +171,8 @@ class MusicBrainzApiClientTest {
                 recordedDelays += ms
                 nowMs += ms
             },
-            jitterFn = { 0L }
+            jitterFn = { 0L },
+            diagnosticLogger = logger
         )
 
         val result = api.searchReleases(artist = "Pink Floyd", album = "Animals")
@@ -170,6 +180,7 @@ class MusicBrainzApiClientTest {
         assertTrue("Expected Success after retry but got $result", result is AppResult.Success)
         assertEquals(3, attempt)
         assertEquals(listOf(1_500L, 3_000L), recordedDelays)
+        assertTrue("Transient retries that eventually succeed must not log errors", loggedEntries.isEmpty())
     }
 
     @Test
@@ -269,11 +280,17 @@ class MusicBrainzApiClientTest {
                 extraHeaders = arrayOf(MusicBrainzApiClient.HEADER_RATE_LIMIT_ZONE to "per-ip")
             )
         }
+        val ipLogs = mutableListOf<DiagnosticLogEntry>()
         val ipApi = MusicBrainzApiClient(
             httpClient = ipClient,
             clock = { nowMs },
             delayFn = { ms -> nowMs += ms },
-            jitterFn = { 0L }
+            jitterFn = { 0L },
+            diagnosticLogger = object : DiagnosticLogger {
+                override suspend fun record(entry: DiagnosticLogEntry) {
+                    ipLogs += entry
+                }
+            }
         )
 
         val ipErr = ipApi.searchReleases(artist = "Artist", album = "Other")
@@ -283,6 +300,11 @@ class MusicBrainzApiClientTest {
         assertTrue(ipNet.message.contains("per-ip"))
         assertTrue(ipNet.message.contains("CGNAT"))
         assertTrue(ipNet.message.contains("allowable rate limit"))
+        assertEquals(1, ipLogs.size)
+        assertEquals(DiagnosticCategory.MUSICBRAINZ, ipLogs.single().category)
+        assertTrue(ipLogs.single().stageOrAttempt.orEmpty().contains("attempt=4/4"))
+        assertTrue(ipLogs.single().stageOrAttempt.orEmpty().contains("zone=per-ip"))
+        assertTrue(ipLogs.single().technicalDetails.contains("X-RateLimit-Zone=per-ip"))
     }
 
     @Test

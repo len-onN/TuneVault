@@ -1034,6 +1034,14 @@ private fun VideoPreviewCard(
         Column(modifier = Modifier.fillMaxWidth()) {
             if (state.isInspecting) {
                 LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+            } else if (state.isRefiningMetadata) {
+                LinearProgressIndicator(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(2.dp),
+                    color = MaterialTheme.colorScheme.secondary,
+                    trackColor = MaterialTheme.colorScheme.surfaceContainerHighest
+                )
             }
             Row(
                 modifier = Modifier
@@ -1110,6 +1118,9 @@ private fun VideoPreviewCard(
                                     )
                                 }
                             }
+                        }
+                        if (state.isRefiningMetadata) {
+                            TuneVaultBadgePill(text = "Detalhando formatos e capítulos…")
                         }
                     }
                 }

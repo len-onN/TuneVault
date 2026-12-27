@@ -2,6 +2,7 @@ package com.personal.tunevault.core.di
 
 import com.personal.tunevault.data.media.ffmpeg.FfmpegAudioSlicerAdapter
 import com.personal.tunevault.data.remote.youtube.AndroidYtDlpEngine
+import com.personal.tunevault.data.remote.youtube.KtorYoutubeQuickPreviewClient
 import com.personal.tunevault.data.remote.youtube.YtDlpEngine
 import com.personal.tunevault.data.remote.youtube.YtDlpExtractorAdapter
 import com.personal.tunevault.domain.repository.ChapterRepository
@@ -12,8 +13,10 @@ import com.personal.tunevault.domain.repository.PreferencesRepository
 import com.personal.tunevault.domain.repository.SlicingDraftRepository
 import com.personal.tunevault.domain.service.AlbumSliceScheduler
 import com.personal.tunevault.domain.service.AudioSlicerGateway
+import com.personal.tunevault.domain.service.DiagnosticLogger
 import com.personal.tunevault.domain.service.StorageGateway
 import com.personal.tunevault.domain.service.VideoExtractorGateway
+import com.personal.tunevault.domain.service.YoutubeQuickPreviewGateway
 import com.personal.tunevault.domain.usecase.download.DrainDownloadQueueUseCase
 import com.personal.tunevault.domain.usecase.download.InspectYoutubePlaylistUseCase
 import com.personal.tunevault.domain.usecase.download.InspectYoutubeUrlUseCase
@@ -49,6 +52,12 @@ abstract class MediaGatewaysBindingsModule {
     abstract fun bindVideoExtractorGateway(
         impl: YtDlpExtractorAdapter
     ): VideoExtractorGateway
+
+    @Binds
+    @Singleton
+    abstract fun bindYoutubeQuickPreviewGateway(
+        impl: KtorYoutubeQuickPreviewClient
+    ): YoutubeQuickPreviewGateway
 
     @Binds
     @Singleton
@@ -100,7 +109,8 @@ object MediaWorkflowUseCasesModule {
         playlistRepository: PlaylistRepository,
         slicingDraftRepository: SlicingDraftRepository,
         preferencesRepository: PreferencesRepository,
-        audioSlicerGateway: AudioSlicerGateway
+        audioSlicerGateway: AudioSlicerGateway,
+        diagnosticLogger: DiagnosticLogger
     ): RunDownloadTaskUseCase = RunDownloadTaskUseCase(
         videoExtractorGateway = videoExtractorGateway,
         storageGateway = storageGateway,
@@ -110,7 +120,8 @@ object MediaWorkflowUseCasesModule {
         playlistRepository = playlistRepository,
         slicingDraftRepository = slicingDraftRepository,
         preferencesRepository = preferencesRepository,
-        audioSlicerGateway = audioSlicerGateway
+        audioSlicerGateway = audioSlicerGateway,
+        diagnosticLogger = diagnosticLogger
     )
 
     @Provides

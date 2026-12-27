@@ -10,10 +10,15 @@ import com.personal.tunevault.data.media.NativeBinaryEnvironment
 import com.personal.tunevault.data.media.NativeBinaryInitializer
 import com.personal.tunevault.data.remote.musicbrainz.MusicBrainzApiClient
 import com.personal.tunevault.data.remote.musicbrainz.MusicBrainzHttpClient
+import com.personal.tunevault.domain.model.DiagnosticCategory
+import com.personal.tunevault.domain.model.DiagnosticLogEntry
+import com.personal.tunevault.domain.model.DiagnosticSeverity
 import com.personal.tunevault.domain.model.SliceProgress
 import com.personal.tunevault.domain.model.SliceRequest
 import com.personal.tunevault.domain.model.SlicedTrackOutput
 import com.personal.tunevault.domain.service.AudioSlicerGateway
+import com.personal.tunevault.domain.service.DiagnosticLogger
+import com.personal.tunevault.domain.service.NoOpDiagnosticLogger
 import com.personal.tunevault.domain.service.StorageGateway
 import dagger.hilt.android.qualifiers.ApplicationContext
 import io.ktor.client.HttpClient
@@ -44,11 +49,14 @@ class FfmpegAudioSlicerAdapter @Inject constructor(
     private val storageGateway: StorageGateway,
     private val fastContentHasher: FastContentHasher,
     @param:MusicBrainzHttpClient private val httpClient: HttpClient,
-    private val dispatchers: DispatcherProvider
+    private val dispatchers: DispatcherProvider,
+    private val diagnosticLogger: DiagnosticLogger = NoOpDiagnosticLogger
 ) : AudioSlicerGateway {
 
     private val activeProcesses = ConcurrentHashMap<String, Process>()
     private val cancelledProcessIds = ConcurrentHashMap.newKeySet<String>()
+
+    internal var clock: () -> Long = { System.currentTimeMillis() }
 
     override suspend fun detectSilences(
         inputFilePath: String,
@@ -95,9 +103,22 @@ class FfmpegAudioSlicerAdapter @Inject constructor(
                 args = args
             )
             if (result.exitCode != 0) {
+                val summary = "FFmpeg silencedetect falhou (código ${result.exitCode}): ${result.output.takeLast(MAX_ERROR_CHARS)}"
+                diagnosticLogger.record(
+                    DiagnosticLogEntry(
+                        timestampEpochMs = clock(),
+                        severity = DiagnosticSeverity.ERROR,
+                        category = DiagnosticCategory.FFMPEG_PROCESSING,
+                        operation = "detectSilences",
+                        summaryMessage = summary,
+                        technicalDetails = result.output.ifBlank { summary },
+                        targetUrlOrPath = inputFilePath,
+                        stageOrAttempt = "exitCode=${result.exitCode}, noiseDb=$noiseDb, minDurationSec=$minDurationSec"
+                    )
+                )
                 return@withContext AppResult.Failure(
                     DomainError.MediaProcessing(
-                        message = "FFmpeg silencedetect falhou: ${result.output.takeLast(MAX_ERROR_CHARS)}",
+                        message = summary,
                         exitCode = result.exitCode
                     )
                 )
@@ -203,12 +224,23 @@ class FfmpegAudioSlicerAdapter @Inject constructor(
                 }
 
                 if (sliceResult.exitCode != 0 || !tempSliceFile.exists() || tempSliceFile.length() == 0L) {
-                    emit(
-                        SliceProgress.Failed(
-                            "FFmpeg falhou ao fatiar '${segment.title}' (código ${sliceResult.exitCode}): " +
-                                sliceResult.output.takeLast(MAX_ERROR_CHARS)
+                    val failureMessage = "FFmpeg falhou ao fatiar '${segment.title}' (código ${sliceResult.exitCode}): " +
+                        sliceResult.output.takeLast(MAX_ERROR_CHARS)
+                    val fileState = "exists=${tempSliceFile.exists()}, bytes=${if (tempSliceFile.exists()) tempSliceFile.length() else 0L}"
+                    diagnosticLogger.record(
+                        DiagnosticLogEntry(
+                            timestampEpochMs = clock(),
+                            severity = DiagnosticSeverity.ERROR,
+                            category = DiagnosticCategory.FFMPEG_PROCESSING,
+                            operation = "sliceAlbum",
+                            summaryMessage = failureMessage,
+                            technicalDetails = "${sliceResult.output}\n\n[outputFile] $fileState".trim(),
+                            targetUrlOrPath = request.targetRelativePath.ifBlank { request.sourceFilePath },
+                            contextTitle = "${request.albumTitle} — ${segment.title}",
+                            stageOrAttempt = "track=${index + 1}/$totalTracks, exitCode=${sliceResult.exitCode}"
                         )
                     )
+                    emit(SliceProgress.Failed(failureMessage))
                     return@flow
                 }
 
@@ -234,6 +266,19 @@ class FfmpegAudioSlicerAdapter @Inject constructor(
                 ) {
                     is AppResult.Success -> copyResult.data
                     is AppResult.Failure -> {
+                        diagnosticLogger.record(
+                            DiagnosticLogEntry(
+                                timestampEpochMs = clock(),
+                                severity = DiagnosticSeverity.ERROR,
+                                category = DiagnosticCategory.SAF_STORAGE,
+                                operation = "sliceAlbum.copyLocalFileToSaf",
+                                summaryMessage = copyResult.error.message,
+                                technicalDetails = "targetRelativePath=${request.targetRelativePath}\ntargetFileName=$targetFileName\nmimeType=$mimeType\nerror=${copyResult.error.message}",
+                                targetUrlOrPath = request.targetRelativePath.ifBlank { targetFileName },
+                                contextTitle = "${request.albumTitle} — ${segment.title}",
+                                stageOrAttempt = "track=${index + 1}/$totalTracks"
+                            )
+                        )
                         emit(SliceProgress.Failed(copyResult.error.message))
                         return@flow
                     }
@@ -267,10 +312,24 @@ class FfmpegAudioSlicerAdapter @Inject constructor(
             if (request.processId in cancelledProcessIds) {
                 emit(SliceProgress.Cancelled)
             } else {
+                val failureMessage = e.message?.takeIf { it.isNotBlank() }
+                    ?: "Erro inesperado durante o fatiamento do álbum."
+                diagnosticLogger.record(
+                    DiagnosticLogEntry(
+                        timestampEpochMs = clock(),
+                        severity = DiagnosticSeverity.ERROR,
+                        category = DiagnosticCategory.FFMPEG_PROCESSING,
+                        operation = "sliceAlbum",
+                        summaryMessage = failureMessage,
+                        technicalDetails = e.stackTraceToString(),
+                        targetUrlOrPath = request.targetRelativePath.ifBlank { request.sourceFilePath },
+                        contextTitle = request.albumTitle,
+                        stageOrAttempt = "unexpected_exception"
+                    )
+                )
                 emit(
                     SliceProgress.Failed(
-                        message = e.message?.takeIf { it.isNotBlank() }
-                            ?: "Erro inesperado durante o fatiamento do álbum.",
+                        message = failureMessage,
                         cause = e
                     )
                 )
@@ -325,6 +384,26 @@ class FfmpegAudioSlicerAdapter @Inject constructor(
 
         if (result.exitCode != 0 || !tempOutput.exists() || tempOutput.length() == 0L) {
             runCatching { tempOutput.delete() }
+            val summary = "Remux lossless de metadados falhou (código ${result.exitCode}); mantido arquivo original."
+            val technical = buildString {
+                appendLine(result.output.trim())
+                appendLine()
+                append("fallback=original_file, input=")
+                append(inputFile.absolutePath)
+            }.trim()
+            diagnosticLogger.record(
+                DiagnosticLogEntry(
+                    timestampEpochMs = clock(),
+                    severity = DiagnosticSeverity.WARNING,
+                    category = DiagnosticCategory.FFMPEG_PROCESSING,
+                    operation = "applyAudioMetadataLossless",
+                    summaryMessage = summary,
+                    technicalDetails = technical,
+                    targetUrlOrPath = inputFilePath,
+                    contextTitle = title,
+                    stageOrAttempt = "exitCode=${result.exitCode}, fallback=original_file"
+                )
+            )
             return@withContext AppResult.Failure(
                 DomainError.MediaProcessing(
                     message = "FFmpeg remux de metadados falhou: ${result.output.takeLast(MAX_ERROR_CHARS)}",

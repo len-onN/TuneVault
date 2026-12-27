@@ -320,6 +320,40 @@ data class VideoQuickPreview(
 interface YoutubeQuickPreviewGateway {
     suspend fun fetchQuickPreview(canonicalVideoUrl: String): AppResult<VideoQuickPreview, DomainError>
 }
+
+/** Classificação e telemetria pura de fidelidade de áudio (RN-A02, RN-F04 / ADR-07). */
+enum class AudioFormat(
+    val extension: String,
+    val label: String,
+    val shortHint: String,
+    val isExplicitTargetContainer: Boolean = true
+) {
+    AUTO("auto", "Melhor Nativo", "Opus ~160k / AAC 128k • Sem re-encode", isExplicitTargetContainer = false),
+    OPUS("opus", "Opus", "~160 kbps VBR • Alta eficiência"),
+    M4A("m4a", "M4A / AAC", "128 kbps AAC • Alta compatibilidade"),
+    MP3("mp3", "MP3", "VBR V0 (~245 kbps) • Convertido");
+
+    companion object {
+        val explicitFormats: List<AudioFormat> = entries.filter { it.isExplicitTargetContainer }
+    }
+}
+
+enum class AudioQualityTier { HIGH, STANDARD, LOW, UNKNOWN }
+
+data class AudioStreamProbe(
+    val audioCodec: String? = null,
+    val audioBitrateKbps: Int? = null,
+    val sourceFormatId: String? = null,
+    val wasReencoded: Boolean = false
+)
+
+data class AudioQualityAuditReport(
+    val inspectedCount: Int,
+    val highOrStandardCount: Int,
+    val lowQualityCount: Int,
+    val unreadableOrSkippedCount: Int,
+    val durationMs: Long
+)
 ```
 
 ---
@@ -354,6 +388,8 @@ erDiagram
         string thumbnailPath
         string sourceYoutubeId
         string rawDescription "Cache offline para extrair capítulos sem internet"
+        string audioCodec "Nullable — OPUS | AAC | HE-AAC | MP3 | FLAC | PCM (Room v4)"
+        int audioBitrateKbps "Nullable — bitrate real medido em kbps (Room v4)"
         long lastPlayedPositionMs "Retomada de podcasts e vídeos longos"
         boolean isMissing
         long createdAtEpochMs
@@ -460,6 +496,8 @@ erDiagram
 * `diagnostic_logs` (*Room v3 — `MIGRATION_2_3` não-destrutiva, ring-buffer auto-podado em `MAX = 200`*):
   * `Index(value = ["timestampEpochMs"])` → Ordenação cronológica reversa instantânea e poda automática das linhas excedentes.
   * `Index(value = ["taskId"])` e `Index(value = ["batchId"])` → Lookup imediato do diagnóstico completo ao tocar em uma tarefa ou lote com falha na `DownloadScreen`.
+* Evolução `media_items` (*Room v4 — `MIGRATION_3_4` não-destrutiva*):
+  * Colunas `audioCodec TEXT` e `audioBitrateKbps INTEGER` (`nullable`) para telemetria de fidelidade e filtro instantâneo de faixas degradadas (`WHERE isMissing = 0 AND audioBitrateKbps IS NULL` para backfill paginado sem impactar o fast-path `O(1)` do scanner SAF).
 
 ---
 
@@ -472,3 +510,5 @@ Cada sessão agêntica deve validar seu código com testes rápidos na JVM (`./g
 4. **`FfmpegCommandBuilderTest` & `SilenceDetectorParserTest`:** Validação determinística das listas de argumentos e parsing de logs do `silencedetect`.
 5. **`DiagnosticPayloadSanitizerTest` & `DiagnosticLogRingBufferTest`:** Truncamento `Head + Tail` preservando o `ERROR:` final de logs longos do `yt-dlp`/`FFmpeg`, sanitização de URIs, resiliência `NonCancellable` sem propagar exceções e poda exata em `200` registros.
 6. **`ProgressiveInspectionAndClientCacheTest`:** Invariante de fusão monotônica (`quickPreview` nunca sobrescreve `VideoInfo` completo já resolvido), cancelamento imediato de processos Python órfãos ao enfileirar/fechar o sheet, TTL do cache de metadados e promoção/invalidação do *sticky* `player_client` entre faixas consecutivas de uma playlist.
+7. **`AudioFidelitySelectorsAndLosslessSlicerTest`:** Matriz de seletores `yt-dlp` (`AUTO`, `OPUS`, `M4A`, `MP3`, `VIDEO`) rejeitando `itag 139`/`233` (`48 kbps`) e `-drc` sem bloquear HLS `itag 234` (`abr == null`), garantia de `--audio-quality 0` universal, `ImageFormatSniffer` por *magic bytes* (`JPEG`/`PNG`/`WebP`), escada `FFmpeg` *Lossless-First* em 4 estágios (tentando `-c:a copy` sem capa antes de permitir `forceReencode`), tags Vorbis `-metadata:s:a:0` em `.opus`/`.ogg` e não-promoção de cliente degradado (`< 96 kbps`) no `WorkingPlayerClientCache`.
+8. **`AudioQualityClassifierAndAuditTest`:** Classificação psicoacústica pura (`OPUS ≥ 128k` -> `HIGH`, `HE-AAC` ou `< 96k` -> `LOW`), migração `MIGRATION_3_4`, preservação estrita de `metadataCallCount == 0` no fast-path de `LibraryAutoHealScanner`, auditoria paginada/cancelável em `AuditLibraryAudioQualityUseCase` e filtro condicional `⚠️ Baixa qualidade` na Biblioteca.
