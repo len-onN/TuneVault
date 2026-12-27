@@ -8,14 +8,14 @@ import org.junit.Test
 
 class YoutubeUrlSanitizerTest {
 
-    private val expectedId = "dQw4w9WgXcQ"
+    private val expectedId = "cc0TestVid1"
     private val expectedCanonical = "https://www.youtube.com/watch?v=$expectedId"
 
     @Test
     fun `sanitizes Firefox mobile share payload with title newline radio mix and tracking params`() {
         val firefoxShareText =
-            "Pink Floyd - Full Album - YouTube\n" +
-                "https://m.youtube.com/watch?v=$expectedId&list=RD$expectedId&start_radio=1&pp=ygULcGluayBmbG95ZA%3D%3D"
+            "Open Archive - Full Album - YouTube\n" +
+                "https://m.youtube.com/watch?v=$expectedId&list=RD$expectedId&start_radio=1&pp=ygUMb3BlbiBhcmNoaXZl"
 
         val sanitized = YoutubeUrlSanitizer.sanitize(firefoxShareText)
         assertEquals(expectedId, sanitized?.videoId)
@@ -124,7 +124,7 @@ class YoutubeUrlSanitizerTest {
 
     @Test
     fun `sanitizeTarget classifies VideoInPlaylist for valid watch plus list links`() {
-        val rawPl = "Pink Floyd\nhttps://m.youtube.com/watch?v=$expectedId&list=PL1234567890&index=3&si=xyz"
+        val rawPl = "Open Archive\nhttps://m.youtube.com/watch?v=$expectedId&list=PL1234567890&index=3&si=xyz"
         val targetPl = YoutubeUrlSanitizer.sanitizeTarget(rawPl) as SanitizedYoutubeTarget.VideoInPlaylist
         assertEquals(expectedId, targetPl.videoId)
         assertEquals(expectedCanonical, targetPl.canonicalVideoUrl)

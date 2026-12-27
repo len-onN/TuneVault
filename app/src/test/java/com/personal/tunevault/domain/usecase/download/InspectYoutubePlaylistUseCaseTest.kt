@@ -31,11 +31,11 @@ class InspectYoutubePlaylistUseCaseTest {
         val playlistInfo = PlaylistInfo(
             playlistId = "OLAK5uy_abc123",
             canonicalUrl = "https://www.youtube.com/playlist?list=OLAK5uy_abc123",
-            title = "Dark Side",
-            uploader = "Pink Floyd - Topic",
+            title = "Open Session",
+            uploader = "Open Archive - Topic",
             entries = listOf(
-                PlaylistEntryInfo(1, "vid00000001", "https://www.youtube.com/watch?v=vid00000001", "Speak to Me", durationMs = 65_000L),
-                PlaylistEntryInfo(2, "vid00000002", "https://www.youtube.com/watch?v=vid00000002", "Breathe", durationMs = 169_000L),
+                PlaylistEntryInfo(1, "vid00000001", "https://www.youtube.com/watch?v=vid00000001", "Opening Theme", durationMs = 65_000L),
+                PlaylistEntryInfo(2, "vid00000002", "https://www.youtube.com/watch?v=vid00000002", "Horizon", durationMs = 169_000L),
                 PlaylistEntryInfo(3, "vid00000003", "https://www.youtube.com/watch?v=vid00000003", "Time", durationMs = 413_000L)
             )
         )
@@ -51,10 +51,10 @@ class InspectYoutubePlaylistUseCaseTest {
         }
         val existingMedia = MediaItem(
             id = 10L,
-            documentUri = "content://doc/breathe",
-            relativePath = "Pink Floyd/Dark Side",
-            fileName = "02 - Breathe.m4a",
-            title = "Breathe",
+            documentUri = "content://doc/horizon",
+            relativePath = "Open Archive/Open Session",
+            fileName = "02 - Horizon.m4a",
+            title = "Horizon",
             mediaType = MediaType.AUDIO,
             durationMs = 169_000L,
             fileSizeBytes = 3_000_000L,

@@ -122,9 +122,9 @@ class FfmpegAudioSlicerAdapterTest {
                 sourceFilePath = sourceFile.absolutePath,
                 workDirectoryPath = workDir.absolutePath,
                 targetTreeUri = "content://tree/root",
-                targetRelativePath = "Rock/Pink Floyd",
-                albumTitle = "Dark Side",
-                artistName = "Pink Floyd",
+                targetRelativePath = "Rock/Open Archive",
+                albumTitle = "Open Session",
+                artistName = "Open Archive",
                 coverArtPath = coverFile.absolutePath,
                 outputFormat = null,
                 segments = listOf(SliceSegment("s1", 1, "Time", 0L, 60_000L))
@@ -192,10 +192,10 @@ class FfmpegAudioSlicerAdapterTest {
                 workDirectoryPath = workDir.absolutePath,
                 targetTreeUri = "content://tree/root",
                 targetRelativePath = "Rock",
-                albumTitle = "Dark Side",
+                albumTitle = "Open Session",
                 coverArtPath = coverFile.absolutePath,
                 outputFormat = null,
-                segments = listOf(SliceSegment("s1", 1, "Breathe", 0L, 60_000L))
+                segments = listOf(SliceSegment("s1", 1, "Horizon", 0L, 60_000L))
             )
         ).toList()
 
@@ -250,10 +250,10 @@ class FfmpegAudioSlicerAdapterTest {
                 workDirectoryPath = workDir.absolutePath,
                 targetTreeUri = "content://tree/root",
                 targetRelativePath = "Rock",
-                albumTitle = "Dark Side",
+                albumTitle = "Open Session",
                 coverArtPath = coverFile.absolutePath,
                 outputFormat = AudioFormat.MP3,
-                segments = listOf(SliceSegment("s1", 1, "Money", 0L, 60_000L))
+                segments = listOf(SliceSegment("s1", 1, "Pulse", 0L, 60_000L))
             )
         ).toList()
 
@@ -270,9 +270,9 @@ class FfmpegAudioSlicerAdapterTest {
 
     @Test
     fun `SafStorageManager helpers guard duplicate opus ogg suffix and avoid video bitrate inflation`() {
-        assertTrue(SafStorageManager.needsDuplicateExtensionRename("01 - Time.opus", "01 - Time.opus.ogg"))
-        assertFalse(SafStorageManager.needsDuplicateExtensionRename("01 - Time.opus", "01 - Time.opus"))
-        assertFalse(SafStorageManager.needsDuplicateExtensionRename("01 - Time.opus", "01 - Time (1).opus"))
+        assertTrue(SafStorageManager.needsDuplicateExtensionRename("01 - Nocturne.opus", "01 - Nocturne.opus.ogg"))
+        assertFalse(SafStorageManager.needsDuplicateExtensionRename("01 - Nocturne.opus", "01 - Nocturne.opus"))
+        assertFalse(SafStorageManager.needsDuplicateExtensionRename("01 - Nocturne.opus", "01 - Nocturne (1).opus"))
 
         // Video file: must NOT report 2500 kbps video+audio total bitrate as audioBitrateKbps!
         val (videoCodec, videoBitrate) = SafStorageManager.resolveExtractedAudioQuality(

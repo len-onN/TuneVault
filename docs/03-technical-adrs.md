@@ -80,7 +80,7 @@ Precisamos extrair metadados, capítulos, descrições e top comentários sem le
 
 ### Decisão Obrigatória
 0. **Sanitização e Classificação de Links do Firefox / Navegadores Mobile (`YoutubeUrlSanitizer`):**
-   * No Android, o Firefox compartilha links via `Intent.ACTION_SEND` (`mimeType = "text/plain"`), mas o `Intent.EXTRA_TEXT` frequentemente contém **título da página + quebra de linha/espaço + URL mobile** (ex: `"Pink Floyd Full Album\nhttps://m.youtube.com/watch?v=abc123&list=RDabc123&pp=..."`).
+   * No Android, o Firefox compartilha links via `Intent.ACTION_SEND` (`mimeType = "text/plain"`), mas o `Intent.EXTRA_TEXT` frequentemente contém **título da página + quebra de linha/espaço + URL mobile** (ex: `"Creative Commons Live Session\nhttps://m.youtube.com/watch?v=abc123&list=RDabc123&pp=..."`).
    * É **obrigatório** manter a classe pura e testável `YoutubeUrlSanitizer` no `domain` preservando compatibilidade com `sanitize(...)` e evoluindo a classificação para `SanitizedYoutubeTarget` (`sealed interface`):
      1. Extraia via Regex a primeira URL válida dentro de qualquer texto livre (`EXTRA_TEXT`), aceitando todos os subdomínios e formatos (`m.youtube.com`, `www.youtube.com`, `youtube.com`, `music.youtube.com`, `youtu.be`, `/watch?v=`, `/playlist?list=`, `/shorts/`, `/live/`, `/embed/`);
      2. Remova parâmetros de rastreamento (`pp`, `si`, `feature`) e descarte mixes automáticos e listas pessoais efêmeras (`list=RD*` em `/watch`, `WL`, `LL`, `LM`);

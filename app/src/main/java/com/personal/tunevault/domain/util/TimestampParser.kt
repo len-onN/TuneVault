@@ -138,7 +138,7 @@ object TimestampParser {
             }
         }
 
-        // 3. Leading timestamp: "00:00 Intro", "[03:45] Breathe", "01. (1:02:34) Encore"
+        // 3. Leading timestamp: "00:00 Intro", "[03:45] Horizon", "01. (1:02:34) Encore"
         LEADING_TIMESTAMP_REGEX.matchEntire(line)?.let { match ->
             val timeToken = firstNonEmptyGroup(match, 1, 2, 3) ?: return null
             val bracketed = match.groupValues[1].isNotEmpty() || match.groupValues[2].isNotEmpty()
@@ -157,7 +157,7 @@ object TimestampParser {
             }
         }
 
-        // 4. Trailing timestamp: "01. Speak to Me - 00:00", "Breathe [03:45]", "Time (06:53)"
+        // 4. Trailing timestamp: "01. Opening Theme - 00:00", "Horizon [03:45]", "Nocturne (06:53)"
         TRAILING_TIMESTAMP_REGEX.matchEntire(line)?.let { match ->
             val timeToken = firstNonEmptyGroup(match, 2, 3, 4) ?: return null
             val startMs = TimeFormatters.parseToMillis(timeToken) ?: return null

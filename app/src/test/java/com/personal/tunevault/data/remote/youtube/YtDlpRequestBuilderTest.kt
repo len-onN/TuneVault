@@ -19,7 +19,7 @@ class YtDlpRequestBuilderTest {
     @Test
     fun `buildVideoInfoRequest includes dump-single-json, no-playlist, skip-download and optional flat-playlist`() {
         val request = builder.buildVideoInfoRequest(
-            canonicalUrl = "Pink Floyd\nhttps://m.youtube.com/watch?v=dQw4w9WgXcQ&list=RDdQw4w9WgXcQ&pp=abc",
+            canonicalUrl = "Open Archive\nhttps://m.youtube.com/watch?v=cc0TestVid1&list=RDcc0TestVid1&pp=abc",
             flatPlaylist = true
         )
 
@@ -30,18 +30,18 @@ class YtDlpRequestBuilderTest {
         assertTrue(request.hasOption("--flat-playlist"))
 
         val command = request.buildCommand()
-        assertEquals("https://www.youtube.com/watch?v=dQw4w9WgXcQ", command.last())
+        assertEquals("https://www.youtube.com/watch?v=cc0TestVid1", command.last())
     }
 
     @Test
     fun `buildVideoInfoRequest omits flat-playlist when false`() {
         val request = builder.buildVideoInfoRequest(
-            canonicalUrl = "https://youtu.be/dQw4w9WgXcQ?si=tracking",
+            canonicalUrl = "https://youtu.be/cc0TestVid1?si=tracking",
             flatPlaylist = false
         )
 
         assertFalse(request.hasOption("--flat-playlist"))
-        assertEquals("https://www.youtube.com/watch?v=dQw4w9WgXcQ", request.buildCommand().last())
+        assertEquals("https://www.youtube.com/watch?v=cc0TestVid1", request.buildCommand().last())
     }
 
     @Test
@@ -274,11 +274,11 @@ class YtDlpRequestBuilderTest {
             {
               "id": "abc123def45",
               "webpage_url": "https://www.youtube.com/watch?v=abc123def45",
-              "title": "Dark Side Full Album",
-              "uploader": "Floyd Archive",
+              "title": "Open Session Full Album",
+              "uploader": "Archive Archive",
               "duration": 2553.5,
               "thumbnail": "https://i.ytimg.com/vi/abc123def45/hqdefault.jpg",
-              "description": "00:00 Speak to Me\n01:05 Breathe",
+              "description": "00:00 Opening Theme\n01:05 Horizon",
               "formats": [
                 { "height": null, "vcodec": "none" },
                 { "height": 360, "vcodec": "avc1" },
@@ -287,8 +287,8 @@ class YtDlpRequestBuilderTest {
                 { "height": 1080, "vcodec": "av01" }
               ],
               "chapters": [
-                { "title": "Breathe", "start_time": 65.0, "end_time": 234.0 },
-                { "title": "Speak to Me", "start_time": 0.0, "end_time": 65.0 }
+                { "title": "Horizon", "start_time": 65.0, "end_time": 234.0 },
+                { "title": "Opening Theme", "start_time": 0.0, "end_time": 65.0 }
               ],
               "comments": [
                 { "id": "c1", "author": "@Owner", "text": "00:00 A\n01:00 B", "like_count": 42, "is_pinned": true },
@@ -304,15 +304,15 @@ class YtDlpRequestBuilderTest {
             json = json
         )
         assertEquals("abc123def45", info.youtubeId)
-        assertEquals("Dark Side Full Album", info.title)
-        assertEquals("Floyd Archive", info.uploader)
+        assertEquals("Open Session Full Album", info.title)
+        assertEquals("Archive Archive", info.uploader)
         assertEquals(2_553_500L, info.durationMs)
         assertEquals(listOf(1080, 360), info.availableHeights)
         assertEquals(2, info.chapters.size)
-        assertEquals("Speak to Me", info.chapters[0].title)
+        assertEquals("Opening Theme", info.chapters[0].title)
         assertEquals(0L, info.chapters[0].startMs)
         assertEquals(65_000L, info.chapters[0].endMs)
-        assertEquals("00:00 Speak to Me\n01:05 Breathe", info.description)
+        assertEquals("00:00 Opening Theme\n01:05 Horizon", info.description)
 
         val comments = YtDlpJsonParser.parseComments(rawOutput, json)
         assertEquals(1, comments.size)
@@ -377,19 +377,19 @@ class YtDlpRequestBuilderTest {
         val rawOutput = """
             {
               "id": "OLAK5uy_abc123456",
-              "title": "Album - Dark Side",
-              "uploader": "Pink Floyd - Topic",
+              "title": "Album - Open Session",
+              "uploader": "Open Archive - Topic",
               "playlist_count": 5,
               "thumbnails": [
                 { "url": "https://img/small.jpg", "width": 120, "height": 90 },
                 { "url": "https://img/large.jpg", "width": 640, "height": 480 }
               ],
               "entries": [
-                { "id": "vid00000001", "title": "Speak to Me", "duration": 65.0 },
+                { "id": "vid00000001", "title": "Opening Theme", "duration": 65.0 },
                 { "id": "vid00000002", "title": "[Private video]", "duration": 100.0 },
                 { "id": "vid00000003", "title": "[Deleted video]" },
                 { "id": "invalid_short", "title": "Broken entry" },
-                { "id": "vid00000004", "title": "Breathe", "duration": 169.5, "availability": "public" },
+                { "id": "vid00000004", "title": "Horizon", "duration": 169.5, "availability": "public" },
                 { "id": "vid00000005", "title": "Extra beyond max", "duration": 90.0 }
               ]
             }
@@ -404,8 +404,8 @@ class YtDlpRequestBuilderTest {
         )
 
         assertEquals("OLAK5uy_abc123456", parsed.playlistId)
-        assertEquals("Album - Dark Side", parsed.title)
-        assertEquals("Pink Floyd - Topic", parsed.uploader)
+        assertEquals("Album - Open Session", parsed.title)
+        assertEquals("Open Archive - Topic", parsed.uploader)
         assertEquals("https://img/large.jpg", parsed.thumbnailUrl)
         assertTrue(parsed.isTruncated)
         assertEquals(3, parsed.unavailableCount)

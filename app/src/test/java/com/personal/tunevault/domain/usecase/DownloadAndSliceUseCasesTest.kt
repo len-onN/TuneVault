@@ -298,16 +298,16 @@ class DownloadAndSliceUseCasesTest {
 
         val extractor = FakeExtractorGateway(
             downloadResult = DownloadResult(
-                outputFilePath = "/cache/dl/breathe.m4a",
-                fileName = "Breathe [xyz98765432].m4a",
+                outputFilePath = "/cache/dl/horizon.m4a",
+                fileName = "Horizon [xyz98765432].m4a",
                 mediaType = MediaType.AUDIO,
                 durationMs = 170_000L,
                 fileSizeBytes = 2_000_000L,
                 videoInfo = VideoInfo(
                     youtubeId = "xyz98765432",
                     canonicalUrl = "https://www.youtube.com/watch?v=xyz98765432",
-                    title = "Breathe (In the Air)",
-                    uploader = "Pink Floyd - Topic",
+                    title = "Horizon (Extended)",
+                    uploader = "Open Archive - Topic",
                     durationMs = 170_000L
                 )
             )
@@ -317,13 +317,13 @@ class DownloadAndSliceUseCasesTest {
             DownloadTask(
                 id = "b_t2",
                 youtubeUrl = "https://www.youtube.com/watch?v=xyz98765432",
-                title = "Breathe (In the Air)",
+                title = "Horizon (Extended)",
                 mode = DownloadMode.SINGLE_AUDIO,
-                targetRelativePath = "Pink Floyd/Dark Side",
+                targetRelativePath = "Open Archive/Open Session",
                 batchId = "batch_1",
-                batchTitle = "Dark Side of the Moon",
-                albumOverride = "Dark Side of the Moon",
-                artistOverride = "Pink Floyd",
+                batchTitle = "Open Session Suite",
+                albumOverride = "Open Session Suite",
+                artistOverride = "Open Archive",
                 trackNumber = 2,
                 trackTotal = 10
             )
@@ -347,11 +347,11 @@ class DownloadAndSliceUseCasesTest {
         val mediaId = requireNotNull((result as AppResult.Success).data.mediaId)
         val saved = requireNotNull(mediaRepo.getMediaById(mediaId))
 
-        assertEquals("02 - Breathe (In the Air).m4a", saved.fileName)
-        assertEquals("Pink Floyd", saved.artist)
-        assertEquals("Dark Side of the Moon", saved.album)
+        assertEquals("02 - Horizon (Extended).m4a", saved.fileName)
+        assertEquals("Open Archive", saved.artist)
+        assertEquals("Open Session Suite", saved.album)
         assertEquals(2, saved.trackNumber)
-        assertEquals(listOf("Breathe (In the Air)|Pink Floyd|Dark Side of the Moon|2/10"), remuxCalls)
+        assertEquals(listOf("Horizon (Extended)|Open Archive|Open Session Suite|2/10"), remuxCalls)
     }
 
     @Test
@@ -364,15 +364,15 @@ class DownloadAndSliceUseCasesTest {
         val draftId = draftRepo.upsertDraft(
             SlicingDraft(
                 sourceFilePath = "/files/album_sources/raw.m4a",
-                albumTitle = "Dark Side",
-                artistName = "Pink Floyd",
-                targetRelativePath = "Rock/Floyd",
+                albumTitle = "Open Session",
+                artistName = "Open Archive",
+                targetRelativePath = "Rock/Archive",
                 createPlaylist = true
             )
         )
 
-        val seg1 = SliceSegment("s1", 1, "Speak to Me", 0L, 65_000L)
-        val seg2 = SliceSegment("s2", 2, "Breathe", 65_000L, 234_000L)
+        val seg1 = SliceSegment("s1", 1, "Opening Theme", 0L, 65_000L)
+        val seg2 = SliceSegment("s2", 2, "Horizon", 65_000L, 234_000L)
 
         val slicer = object : AudioSlicerGateway {
             override suspend fun detectSilences(
@@ -390,8 +390,8 @@ class DownloadAndSliceUseCasesTest {
                             segment = seg1,
                             safEntry = SafFileEntry(
                                 documentUri = "content://doc/1",
-                                relativePath = "Rock/Floyd",
-                                fileName = "01 - Speak to Me.m4a",
+                                relativePath = "Rock/Archive",
+                                fileName = "01 - Opening Theme.m4a",
                                 fileSizeBytes = 1_000_000L,
                                 mediaType = MediaType.AUDIO
                             ),
@@ -402,8 +402,8 @@ class DownloadAndSliceUseCasesTest {
                             segment = seg2,
                             safEntry = SafFileEntry(
                                 documentUri = "content://doc/2",
-                                relativePath = "Rock/Floyd",
-                                fileName = "02 - Breathe.m4a",
+                                relativePath = "Rock/Archive",
+                                fileName = "02 - Horizon.m4a",
                                 fileSizeBytes = 2_000_000L,
                                 mediaType = MediaType.AUDIO
                             ),
@@ -433,14 +433,14 @@ class DownloadAndSliceUseCasesTest {
                     sourceFilePath = "/files/album_sources/raw.m4a",
                     workDirectoryPath = "/cache/slices/slice_1",
                     targetTreeUri = "content://tree/root",
-                    targetRelativePath = "Rock/Floyd",
-                    albumTitle = "Dark Side",
-                    artistName = "Pink Floyd",
+                    targetRelativePath = "Rock/Archive",
+                    albumTitle = "Open Session",
+                    artistName = "Open Archive",
                     segments = listOf(seg1, seg2)
                 ),
                 draftId = draftId,
                 createPlaylist = true,
-                playlistName = "Dark Side",
+                playlistName = "Open Session",
                 sourceYoutubeId = "abc123def45",
                 sourceDocumentUriToDelete = "content://doc/source"
             )

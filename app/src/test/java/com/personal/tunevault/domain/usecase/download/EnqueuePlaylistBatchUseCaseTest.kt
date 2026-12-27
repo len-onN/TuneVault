@@ -23,12 +23,12 @@ class EnqueuePlaylistBatchUseCaseTest {
     private val samplePlaylist = PlaylistInfo(
         playlistId = "PL1234567890",
         canonicalUrl = "https://www.youtube.com/playlist?list=PL1234567890",
-        title = "Animals",
-        uploader = "Pink Floyd",
+        title = "Field Notes",
+        uploader = "Open Archive",
         entries = listOf(
-            PlaylistEntryInfo(1, "id000000001", "https://www.youtube.com/watch?v=id000000001", "Pigs on the Wing 1"),
-            PlaylistEntryInfo(2, "id000000002", "https://www.youtube.com/watch?v=id000000002", "Dogs"),
-            PlaylistEntryInfo(3, "id000000003", "https://www.youtube.com/watch?v=id000000003", "Sheep")
+            PlaylistEntryInfo(1, "id000000001", "https://www.youtube.com/watch?v=id000000001", "Prelude"),
+            PlaylistEntryInfo(2, "id000000002", "https://www.youtube.com/watch?v=id000000002", "Chapter One"),
+            PlaylistEntryInfo(3, "id000000003", "https://www.youtube.com/watch?v=id000000003", "Chapter Two")
         )
     )
 
@@ -52,9 +52,9 @@ class EnqueuePlaylistBatchUseCaseTest {
                 playlistInfo = samplePlaylist,
                 selectedYoutubeIds = setOf("id000000001", "id000000003"),
                 mode = DownloadMode.SINGLE_AUDIO,
-                albumTitle = "Animals (1977)",
-                artistName = "Pink Floyd",
-                targetRelativePath = "Pink Floyd/Animals",
+                albumTitle = "Field Notes (1977)",
+                artistName = "Open Archive",
+                targetRelativePath = "Open Archive/Field Notes",
                 createLocalPlaylistForBatch = true,
                 applyTrackNumberingAndMetadata = true,
                 audioFormat = AudioFormat.M4A
@@ -63,7 +63,7 @@ class EnqueuePlaylistBatchUseCaseTest {
 
         assertTrue(result is AppResult.Success)
         val batch = (result as AppResult.Success).data
-        assertEquals(listOf("Animals (1977)"), playlistRepo.createdNames)
+        assertEquals(listOf("Field Notes (1977)"), playlistRepo.createdNames)
         assertNotNull(batch.createdPlaylistId)
         assertEquals(2, batch.tasks.size)
         assertEquals(listOf("id_1" to false).size, scheduler.enqueued.size)
@@ -79,8 +79,8 @@ class EnqueuePlaylistBatchUseCaseTest {
         assertEquals(2, t1.trackTotal)
         assertEquals(2, t2.trackNumber)
         assertEquals(2, t2.trackTotal)
-        assertEquals("Animals (1977)", t1.albumOverride)
-        assertEquals("Pink Floyd", t1.artistOverride)
+        assertEquals("Field Notes (1977)", t1.albumOverride)
+        assertEquals("Open Archive", t1.artistOverride)
         assertTrue(t1.createdAtEpochMs < t2.createdAtEpochMs)
     }
 

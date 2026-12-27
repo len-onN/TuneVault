@@ -2,134 +2,126 @@
 
 **Português** | [English](README.en.md)
 
-Aplicativo Android **Offline-First** de uso pessoal para baixar vídeos e músicas do YouTube, fatiar álbuns e compilações com precisão, organizar sua biblioteca em pastas reais do sistema (SAF) e playlists com *Auto-Healing*, e reproduzir tudo offline (inclusive áudio de vídeos em segundo plano).
+Gerenciador de biblioteca de mídia **Offline-First** para Android, com **pastas reais (SAF) + *Auto-Healing***, **Estúdio de Fatiamento *lossless* (`FFmpeg`)**, **Player adaptativo unificado (`Media3`) com troca de idioma ao vivo** e arquivamento local assistido (via `yt-dlp`) para podcasts, palestras, gravações próprias e mídias públicas ou *Creative Commons*.
 
-> **Aviso de uso pessoal:** Este é um projeto desenvolvido para uso pessoal e estudo de arquitetura Android moderna (`Kotlin`, `Jetpack Compose`, `Clean Architecture`, `Media3`, `Room` e `SAF`). Não possui afiliação com o Google ou YouTube e não hospeda nem distribui conteúdo protegido por direitos autorais. Respeite os direitos autorais e os Termos de Serviço das plataformas utilizadas.
+Este repositório cumpre um **duplo papel de portfólio**:
+1. **Engenharia Android moderna em produção pessoal** (`Kotlin`, `Jetpack Compose`, `Material 3 Adaptive`, `Clean Architecture` estrita, `Media3`, `Room v5`, `SAF`, `FFmpeg`, `WorkManager` e `Hilt`).
+2. **Engenharia Agêntica (*Spec-Driven Development*)** — todos os artefatos de especificação, ADRs, prompts de sessão e *handoff notes* estão versionados de forma transparente para demonstrar como orquestrar agentes de IA em 23 sessões delimitadas sem degradação arquitetural.
 
----
+> [!TIP]
+> **📘 Destaque de Portfólio — Estudo de Caso & Retrospectiva de Engenharia Agêntica:**
+> Leia **[`docs/05-agentic-engineering-retrospective.md`](docs/05-agentic-engineering-retrospective.md)** para uma análise técnica completa e quantitativa de como este projeto (~59,8 mil linhas de Kotlin) foi construído: **o que funcionou**, **telemetria real do gasto de tokens com contexto** (incluindo o crescimento `O(S)` dos documentos, a armadilha de truncamento em `46 KB` e *hotspots* de código) e a **comparação de 4 arquiteturas de contexto `O(1)`** com vantagens, efeitos colaterais e cenários ideais.
 
-## Sobre a ideia
-
-A proposta do **TuneVault** é permitir que você baixe vídeos, músicas, álbuns completos, shows e podcasts enquanto está no Wi-Fi e leve tudo no bolso para consumir **100% offline**, sem ficar preso em pastas internas inacessíveis do Android (`Android/data`).
-
-Ele junta em um só app:
-- Download rápido (inclusive direto pelo menu **Compartilhar** do Firefox/navegador);
-- Fatiamento assistido de álbuns em faixas individuais sem perda de qualidade;
-- Índice clicável de capítulos para podcasts e vídeos longos mantidos em arquivo único;
-- Organização híbrida com pastas físicas reais + playlists independentes que não quebram quando você move ou renomeia arquivos pelo gerenciador do celular ou PC.
+> **Aviso legal e de distribuição:** Este projeto é disponibilizado **exclusivamente como código-fonte** para fins educacionais, de estudo arquitetural e uso pessoal. Não é publicado na Google Play Store e não distribui binários (`.apk`) prontos em *Releases*. O TuneVault não possui afiliação com o Google ou YouTube, não hospeda nem distribui conteúdo protegido por direitos autorais e **não contorna DRM**. Utilize apenas com mídias próprias, em domínio público, *Creative Commons* ou cujo arquivamento seja autorizado, respeitando os direitos autorais e os Termos de Serviço das plataformas.
 
 ---
 
-## Principais funcionalidades
+## Destaques de Arquitetura e Engenharia
 
-- **Captura e Download (Vídeo & Música):**
-  - Cole um link diretamente no app ou compartilhe do Firefox, de outros navegadores ou do YouTube (`ShareReceiverActivity` em overlay translúcido, sem precisar sair do navegador).
-  - Limpeza automática de URLs mobile e parâmetros de rastreamento/mix (`m.youtube.com`, `youtu.be`, `/shorts/`, `/live/`, `list=RD...`).
-  - Três modos: **Vídeo** (escolha de resolução), **Música / Faixa Única** (`M4A/AAC`, `Opus` ou `MP3`, com recorte rápido opcional) e **Álbum / Compilação** (baixa o áudio bruto e encaminha para o Estúdio de Fatiamento).
-  - Fila em segundo plano com notificação de progresso (`WorkManager` + *Foreground Services* compatíveis com Android 13–16).
-  - Cache local automático da descrição e dos capítulos nativos do YouTube para uso offline.
-
-- **Descoberta de Tracklists e Capítulos:**
-  - Extração a partir dos **capítulos nativos ou da descrição do YouTube** (funciona offline após o download).
-  - Busca sob demanda nos **top comentários e comentário fixado** que contenham timestamps.
-  - Integração planejada/em ajuste com **MusicBrainz + Cover Art Archive** *(veja [Problemas conhecidos](#problemas-conhecidos-e-próximos-passos))*.
-  - **Colagem livre** de qualquer texto com minutagens (Wikipedia, Discogs, Setlist.fm) ou edição manual.
-
-- **Estúdio de Fatiamento (Audio Slicing Studio):**
-  - Pré-escuta local instantânea com botões **Ouvir Início**, **Ouvir Fim** e **Testar Transição (`⇄`)** (toca os últimos 3s da faixa atual e salta para os primeiros 4s da próxima, sem cortar arquivos previamente).
-  - Início e fim desvinculados (descarta hiatos, silêncios ou falas entre faixas).
-  - Ajuste fino (`-1s`, `-0.1s`, `+0.1s`, `+1s`) com chave **Propagar em Cascata** para deslocar faixas seguintes de uma só vez.
-  - **Alinhar aos Silêncios** (*Auto-Snap* via `FFmpeg silencedetect`) e **Desfazer** imediato.
-  - Exportação sem perda (`-c copy`, com opção de conversão), metadados, capa, criação opcional de playlist e remoção opcional do arquivo bruto.
-  - Alternativa **Salvar apenas como Índice Clicável** (zero espaço extra e zero reprocessamento).
-
-- **Pastas Reais (SAF), Playlists e *Auto-Healing*:**
-  - Armazenamento em pasta pública escolhida pelo usuário via *Storage Access Framework* (ex.: `Music/TuneVault`).
-  - Playlists lógicas no `Room`, independentes da estrutura física de pastas.
-  - ***Auto-Healing*:** usa uma impressão digital rápida (`tamanho + hash parcial de 64 KB iniciais e 64 KB finais` via `FileChannel`). Se você mover ou renomear arquivos pelo gerenciador de arquivos ou PC, o app reconcilia os caminhos preservando playlists e capítulos, além de importar mídias novas colocadas manualmente na pasta.
-
-- **Player Offline Unificado (Áudio & Vídeo):**
-  - Escopos de reprodução: **Tocar Tudo** (filtro Tudo/Músicas/Vídeos), **Tocar Pasta/Subpasta isoladamente** (ou incluindo subpastas filhas) e **Tocar Playlist**.
-  - `MediaSessionService` (Media3/ExoPlayer) com controles na tela de bloqueio, notificação e Bluetooth.
-  - **Vídeo como áudio em background:** ao minimizar o app ou bloquear a tela, o áudio continua tocando (com suporte opcional a *Picture-in-Picture*).
-  - Fila dinâmica, *Shuffle*, *Repeat*, velocidade (`0.5x`–`2.0x`), *Sleep Timer* e retomada automática de posição.
-  - Aba dedicada **Índice** no Player Expandido para navegar, criar (`[+ Marcar momento atual]`), extrair offline da descrição, editar e excluir capítulos sem poluir as listas.
-
-- **Interface Adaptativa e Manutenção:**
-  - Layout **Material 3 Adaptive** pensado para smartphones (`< 600dp`, `NavigationBar`) e tablets (`≥ 840dp`, `NavigationRail` + visualização *Two-Pane* na Biblioteca e no Estúdio).
-  - Atualização interna do binário `yt-dlp` e botão de diagnóstico/reconciliação manual na tela de **Ajustes**.
+- **Clean Architecture Estrita (`presentation → domain ← data/playback/worker`):**
+  - A camada `domain/` é **100% Kotlin puro** (`kotlin.*`, `kotlinx.coroutines.*`) — zero imports de `android.*`, `androidx.*`, Room, Ktor, Media3 ou `YoutubeDL`.
+  - Regras temporais/matemáticas vivem em *Rich Domain Models* imutáveis (`SlicingTimeline`, `AudioQualityClassifier`, `AudioLanguageFormatter`, `YoutubeUrlSanitizer`, `DiagnosticPayloadSanitizer`).
+  - Erros esperados usam `AppResult<D, DomainError>` (`sealed interface`), sem `try/catch` silenciosos.
+- **Armazenamento Público (`SAF`) com *Auto-Healing* `O(1)` (`ADR-02`):**
+  - Biblioteca gravada em pasta pública escolhida pelo usuário (`ACTION_OPEN_DOCUMENT_TREE`), acessível fora do app e livre do confinamento de `Android/data`.
+  - Impressão digital rápida de `128 KB` (`64 KB iniciais + 8B tamanho + 64 KB finais` via `FileChannel`): mover ou renomear arquivos pelo gerenciador do celular ou PC reconcilia os caminhos no banco preservando playlists, capítulos e histórico.
+  - Navegador hierárquico de pastas (`Pasta Geral › Artista › Álbum`) com *breadcrumbs*, criação diferida (*lazy staging*), renomeação segura e exclusão com proteção de conteúdo.
+- **Persistência Evoluída (`Room v5`, 8 Tabelas + Migrações Não-Destrutivas):**
+  - Schemas versionados (`1.json` → `5.json`) com migrações explícitas (`1→2→3→4→5`), chaves estrangeiras `CASCADE` e índices de consulta.
+  - Inclui *ring-buffer* local de observabilidade (`diagnostic_logs`, teto transacional de 200 eventos) com truncamento `Head + Tail` para nunca perder o `ERROR:` final de `yt-dlp`/`FFmpeg`.
+- **Qualidade de Verificação:**
+  - **49 suítes / 326 testes unitários** cobrindo domínio puro, mappers, migrações/serializadores, SAF *Auto-Healing*, builders `yt-dlp`/`FFmpeg`, caches TTL, corrida monotônica `oEmbed` vs `yt-dlp`, `Media3` e ViewModels.
 
 ---
 
-## Como usar (básico)
+## Principais Funcionalidades
 
-1. **Configuração inicial:** Ao abrir o app pela primeira vez, selecione uma **pasta raiz pública** (por exemplo, `Music/TuneVault`) para que seus arquivos fiquem acessíveis também fora do app.
-2. **Baixar uma música ou vídeo:**
-   - Abra a aba **Baixar** e cole o link, **ou**
-   - No Firefox/navegador/YouTube, toque em **Compartilhar → TuneVault**, escolha o modo (**Música**, **Vídeo** ou **Álbum / Fatiar**), a pasta de destino (e playlist opcional) e confirme.
-3. **Fatiar um álbum completo:**
-   - Na aba **Estúdio**, abra o rascunho criado no download (ou qualquer áudio longo da Biblioteca).
-   - Importe a lista de faixas (descrição do YouTube, comentários ou texto colado), valide as viradas com **Testar Transição (`⇄`)**, ajuste se precisar (ative **Propagar em Cascata** quando houver vinheta inicial) e toque em **Fatiar em Arquivos** — ou **Salvar apenas como Índice Clicável**.
-4. **Organizar e ouvir offline:**
-   - Na aba **Biblioteca**, alterne entre **Tudo**, **Pastas** e **Playlists**.
-   - Toque no botão **`▶`** ao lado de qualquer pasta ou playlist para reproduzir imediatamente aquele escopo.
-   - Em vídeos longos ou podcasts, abra o Player Expandido e use a aba **Índice** para pular entre tópicos ou marcar novos momentos.
-5. **Manutenção:**
-   - Se o YouTube mudar sua API e algum download falhar, use **Ajustes** para atualizar o `yt-dlp`.
-   - Se mover ou adicionar arquivos manualmente na pasta do celular, use o botão de **escanear/reconciliar** na Biblioteca ou em Ajustes.
+### 1. Biblioteca Offline, Pastas Reais (SAF) e Playlists
+- Organização híbrida: **pastas físicas reais** (navegação hierárquica com renomeação/exclusão segura e opção de mover conteúdo para a pasta pai) + **playlists lógicas** independentes no `Room`.
+- ***Auto-Healing*:** reconcilia movimentações e renomeações externas e indexa automaticamente arquivos novos copiados manualmente para a pasta monitorada.
+- **Telemetria e auditoria de qualidade de áudio (`Room v4`, `ADR-07`):** exibe codec e bitrate efetivos (`OPUS`, `AAC`, `HE-AAC`, `MP3`, `FLAC`, `PCM`), destaca faixas degradadas (`< 96 kbps` ou `HE-AAC` de baixa taxa), oferece chip de filtro rápido na Biblioteca e auditoria retroativa cooperativa em Ajustes.
+
+### 2. Estúdio de Fatiamento *Lossless* & Descoberta de Tracklists
+- **Pré-escuta instantânea zero-copy:** botões **Ouvir Início**, **Ouvir Fim** e **Testar Transição (`⇄`)** (reproduz os últimos 3s da faixa atual e salta para os primeiros 4s da próxima sem cortar o arquivo antes da hora).
+- **Edição atômica e segura:** início/fim desvinculados, ajuste fino (`-1s`, `-0.1s`, `+0.1s`, `+1s`), **Propagar em Cascata**, âncora no cursor atual (`📍 Início aqui`), validação explícita de fronteiras/colisões e pilha **`Desfazer`**.
+- **Alinhamento assistido aos silêncios (`FFmpeg silencedetect`):** inclui modo guiado por durações oficiais para eliminar *drift* acumulado preservando transições *gapless*.
+- **4 fontes de tracklist (Strategy Pattern + Hilt `@IntoSet`):**
+  1. Capítulos nativos / descrição (cache local offline após o download);
+  2. Top comentários / comentário fixado com timestamps (sob demanda);
+  3. **MusicBrainz WS/2 + Cover Art Archive** (`ADR-03`, plugin oficial `UserAgent`, backoff/retry com `Retry-After`, cache TTL, busca em 2 etapas, filtro multi-disco e calibração por duração);
+  4. Colagem livre de texto com minutagens ou edição manual.
+- **Exportação flexível:** corte sem perda (`-c copy` ou escada *lossless-first* `FFmpeg` com preservação de tags em nível de stream para Ogg/Opus e sniffer de capa), ou **Salvar apenas como Índice Clicável** (zero espaço extra).
+
+### 3. Player Offline Unificado (`Media3` + Multi-Áudio ao Vivo)
+- Escopos: **Tocar Tudo** (filtro Tudo/Áudio/Vídeo), **Pasta/Subpasta isolada** (ou recursiva) e **Playlist**.
+- `MediaSessionService` (`ExoPlayer`) com controles de tela de bloqueio/notificação/Bluetooth, áudio em background para vídeos, *Picture-in-Picture*, *Shuffle*, *Repeat*, velocidade (`0.5x`–`2.0x`), *Sleep Timer* e retomada automática de posição.
+- **Aba dedicada `Índice` no Player Expandido:** navegação, marcação no momento atual (`[+ Marcar momento atual]`), extração offline da descrição, edição e exclusão de capítulos.
+- **Alternância offline de faixa de áudio / dublagem (`ADR-08` Parte B):** detecta containers `.mp4`/`.mkv` com 2+ trilhas de áudio, exibe seletor compacto com nomes amigáveis em português (`PT-BR`, `EN`, codec/kbps/canais) e aplica `TrackSelectionOverride` em tempo real sem resetar `positionMs` nem contaminar a próxima mídia da fila.
+
+### 4. Pipeline de Captura, Baixa Latência e Multi-Áudio (`yt-dlp`)
+- Compartilhamento direto do navegador/Firefox (`ShareReceiverActivity` em overlay translúcido) com sanitização e classificação (`YoutubeUrlSanitizer`: vídeo único, playlist/álbum ou vídeo dentro de playlist, descartando mixes `list=RD*` e parâmetros de tracking).
+- Modos **Vídeo**, **Música / Faixa Única** (padrão `Melhor Nativo` anti-48k/DRC, com opção de recorte rápido), **Álbum / Fatiar** e **Lote de Playlist** (inspeção `flat-playlist`, deduplicação contra o acervo local e fila serial com isolamento de falhas).
+- **Curadoria multi-áudio (`ADR-08` Parte A, `Room v5`):** descobre idiomas disponíveis e permite escolher 1 faixa em áudio/álbum ou múltiplas trilhas embutidas no `.mp4` (`--audio-multistreams`).
+- **Baixa latência (`ADR-06` Parte B):** pré-aquecimento nativo no boot, prévia rápida via YouTube `oEmbed` (`~150–350 ms`) com corrida monotônica contra a inspeção completa, cache TTL, *Sticky `player_client`* com auto-cura, `--concurrent-fragments 4` e cancelamento de inspeções órfãs ao confirmar.
+- **Reconfiguração rápida e observabilidade:** cards `CANCELLED` reabrem com presets restaurados; cards/lotes `FAILED` exibem motivo imediato e abrem diagnóstico completo (também acessível em Ajustes com filtro por categoria, cópia de relatório e limpeza).
+- **Interface adaptativa:** Material 3 Adaptive (`NavigationBar` em phones `< 600dp` vs `NavigationRail` + *Two-Pane* em tablets `≥ 840dp`), compatível com Android 10–16 (`minSdk = 29`, `targetSdk = 36`, `arm64-v8a`, páginas de 16 KB).
 
 ---
 
-## Requisitos e compilação
+## Metodologia de Engenharia Agêntica (*Spec-Driven*)
+
+Este projeto foi construído ao longo de **23 sessões concluídas** utilizando um fluxo estruturado de desenvolvimento assistido por IA, mantido integralmente no repositório para consulta:
+
+- **[`AGENTS.md`](AGENTS.md):** constituição técnica enxuta carregada em todas as sessões (invariantes de arquitetura, dependências travadas, regras de shell PowerShell 5.1 e mapa de divulgação progressiva).
+- **[`docs/01-product-and-ux.md`](docs/01-product-and-ux.md):** regras de negócio (`RN-*`), fluxos e wireframes adaptativos (Phone vs Tablet 11").
+- **[`docs/02-architecture-and-oop.md`](docs/02-architecture-and-oop.md):** estrutura de pacotes, padrões de projeto, contratos puros de domínio e schema ER do `Room`.
+- **[`docs/03-technical-adrs.md`](docs/03-technical-adrs.md):** 8 Architecture Decision Records (`ADR-01` a `ADR-08`) especificando algoritmos, invariantes, migrações SQL e armadilhas conhecidas *antes* da implementação.
+- **[`docs/04-agentic-task-plan.md`](docs/04-agentic-task-plan.md):** histórico das 23 sessões (`[x]`), roteamento de modelos (*spec* profunda → execução leve/rápida) e *Handoff Notes* entre chats limpos.
+- **[`SESSION_PROMPTS.md`](SESSION_PROMPTS.md):** prompts delimitados por contexto (1 novo chat por sessão), com leituras restritas e portão obrigatório de verificação Gradle.
+- **[`docs/05-agentic-engineering-retrospective.md`](docs/05-agentic-engineering-retrospective.md):** **retrospectiva crítica e quantitativa da metodologia** — avalia os pontos fortes, explicita os gargalos de tokens identificados ao longo do crescimento da base (`~85,2k` tokens acumulados em `.md` e *hotspots* `.kt`) e compara 4 desenhos metodológicos para economia de contexto `O(1)` independente da escala da aplicação (mantendo os artefatos originais `01..04` intactos para fidelidade histórica com o Git).
+
+---
+
+## Stack Principal
+
+| Camada | Tecnologias |
+| :--- | :--- |
+| **Linguagem & UI** | Kotlin, Jetpack Compose, Material 3 Adaptive, Navigation Compose |
+| **Arquitetura** | Clean Architecture (`presentation → domain ← data/playback/worker`), UDF (`StateFlow<UiState>`), `domain` Kotlin puro |
+| **DI & Concorrência** | Hilt, Coroutines, Flow, WorkManager (`dataSync` / `mediaProcessing`) |
+| **Persistência & SAF** | Room (`v5`, 8 tabelas, migrações `1→5`), DataStore Preferences, SAF + `FileChannel` *Fast Hash* |
+| **Mídia & Extração** | Media3 (`ExoPlayer` + `MediaSessionService`), `io.github.junkfood02.youtubedl-android` (`yt-dlp` + `FFmpeg`) |
+| **Rede & Serialização** | Ktor Client (CIO), Kotlinx Serialization (MusicBrainz WS/2, Cover Art Archive, `oEmbed`) |
+| **Testes** | JUnit 4, `kotlinx-coroutines-test`, Turbine, MockK, Ktor MockEngine (49 suítes / 326 testes) |
+
+---
+
+## Requisitos e Compilação
 
 - **Plataforma:** Android 10 ao Android 16 (`minSdk = 29`, `targetSdk = 36`, `compileSdk = 36`).
-- **Arquitetura nativa:** `arm64-v8a` (com suporte a páginas de memória de 16 KB e `packaging.jniLibs.useLegacyPackaging = true`).
-- **Ambiente de build:** JDK 17 e Android SDK 36 configurados em `local.properties`.
+- **ABI nativa:** `arm64-v8a` (compatível com páginas de memória de 16 KB e `packaging.jniLibs.useLegacyPackaging = true`).
+- **Ambiente:** JDK 17 e Android SDK 36 configurados em `local.properties`.
 
-Comandos de build e teste (Windows PowerShell):
+Build, lint e testes (Windows PowerShell):
 
 ```powershell
-.\gradlew.bat testDebugUnitTest assembleDebug
+.\gradlew.bat testDebugUnitTest lintDebug assembleDebug
 ```
 
-*(Linux / macOS: `./gradlew testDebugUnitTest assembleDebug`)*
+*(Linux / macOS: `./gradlew testDebugUnitTest lintDebug assembleDebug`)*
 
-O APK de debug é gerado em `app/build/outputs/apk/debug/app-debug.apk`.
-
----
-
-## Stack principal
-
-- **Linguagem & UI:** Kotlin, Jetpack Compose, Material 3 Adaptive, Navigation Compose.
-- **Arquitetura:** Clean Architecture (`presentation → domain ← data/playback/worker`), UDF (`StateFlow<UiState>`), `domain` 100% Kotlin puro.
-- **Injeção de Dependência & Async:** Hilt, Coroutines, Flow, WorkManager.
-- **Persistência & Armazenamento:** Room (SQLite), DataStore Preferences, Storage Access Framework (SAF) + `FileChannel` *Fast Hash*.
-- **Mídia & Extração:** Media3 (`ExoPlayer` + `MediaSessionService`), `io.github.junkfood02.youtubedl-android` (`yt-dlp` + `FFmpeg`).
-- **Rede & Serialização:** Ktor Client (CIO) + Kotlinx Serialization.
+O APK de debug é gerado localmente em `app/build/outputs/apk/debug/app-debug.apk`.
 
 ---
 
-## Problemas conhecidos e próximos passos
+## Estado Atual
 
-- **MusicBrainz retornando `HTTP 503` (em correção):** A busca oficial de minutagens/faixas via MusicBrainz atualmente falha com erro `HTTP 503` (rate-limit/sobrecarga). A correção planejada (Sessão 12) inclui:
-  - Plugin oficial `UserAgent` no Ktor;
-  - Espaçamento maior entre requisições, retry automático com backoff e leitura de `Retry-After`;
-  - Busca em 2 etapas sob demanda (listar edições em 1 requisição e carregar faixas apenas da edição selecionada);
-  - Cache em memória de curto prazo e mensagem de diagnóstico clara (`global` vs `per-ip`).
-- **Gerência hierárquica de pastas (planejada — Sessão 13):** Navegador `Pasta Geral › Banda › Álbum` com *breadcrumbs*, criação de subpastas no nível atual, renomeação segura e exclusão com proteção de conteúdo nos fluxos de download, fatiamento e biblioteca.
+Todas as **23 sessões planejadas** estão concluídas (`ADR-01` a `ADR-08`), incluindo as correções e evoluções que anteriormente apareciam como pendentes (resiliência MusicBrainz `HTTP 503`, calibração por duração/multi-disco, gerência hierárquica de pastas SAF, automação de playlists, observabilidade local, baixa latência `oEmbed`/Sticky Client, fidelidade de áudio e multi-áudio offline no `Media3`).
 
----
-
-## Documentação interna
-
-A especificação completa de produto, arquitetura, ADRs e plano de sessões está na pasta [`docs/`](docs/):
-- [`docs/01-product-and-ux.md`](docs/01-product-and-ux.md) — Regras de negócio, fluxos e wireframes.
-- [`docs/02-architecture-and-oop.md`](docs/02-architecture-and-oop.md) — Arquitetura, contratos do domínio e schema Room.
-- [`docs/03-technical-adrs.md`](docs/03-technical-adrs.md) — Decisões técnicas críticas (`ADR-01` a `ADR-05`).
-- [`docs/04-agentic-task-plan.md`](docs/04-agentic-task-plan.md) — Histórico de progresso e próximas sessões.
+Eventuais evoluções futuras (ex.: otimização/modularização dos documentos agênticos e novos refinamentos em campo) passam primeiro por especificação em ADR antes da codificação.
 
 ---
 
 ## Licença
 
-A definir antes da publicação definitiva do repositório.
+Distribuído sob a licença **[GNU General Public License v3.0 (GPL-3.0)](LICENSE)**, em conformidade com o empacotamento de binários `FFmpeg` (GPLv3) via `io.github.junkfood02.youtubedl-android`.

@@ -85,7 +85,7 @@ class LibraryViewModelTest {
     @Test
     fun `plays folder isolated and supports playlist crud and reorder`() = runTest {
         val m1 = sampleItem(1, "Alpha", path = "")
-        val m2 = sampleItem(2, "Time", path = "Rock/Pink Floyd")
+        val m2 = sampleItem(2, "Time", path = "Rock/Open Archive")
         val m3 = sampleItem(3, "Podcast #1", path = "Podcasts", type = MediaType.VIDEO)
 
         val mediaRepo = FakeLibraryMediaRepository(listOf(m1, m2, m3))
@@ -139,7 +139,7 @@ class LibraryViewModelTest {
 
         // Play isolated folder
         viewModel.onSelectMediaFilter(MediaFilter.ALL)
-        viewModel.onPlayFolder("Rock/Pink Floyd", includeSubfolders = false)
+        viewModel.onPlayFolder("Rock/Open Archive", includeSubfolders = false)
         advanceUntilIdle()
         assertEquals(listOf(m2.id), playback.lastPlayedQueue.map { it.id })
 
@@ -172,14 +172,14 @@ class LibraryViewModelTest {
 
     @Test
     fun `renames and deletes subfolders updating selectedDetail and preserving media on move to parent`() = runTest {
-        val m1 = sampleItem(1, "Time", path = "Rock/Pink Floyd")
+        val m1 = sampleItem(1, "Time", path = "Rock/Open Archive")
         val mediaRepo = FakeLibraryMediaRepository(listOf(m1))
         val playlistRepo = FakeLibraryPlaylistRepository()
         val prefsRepo = InMemoryPreferencesRepository(
             UserPreferences(onboardingCompleted = true, primaryRootUri = "content://tree/TuneVault")
         )
         val playback = FakeLibraryPlaybackController()
-        val storage = FakeLibraryStorageGateway(subfolders = listOf("Rock", "Rock/Pink Floyd", "Empty"))
+        val storage = FakeLibraryStorageGateway(subfolders = listOf("Rock", "Rock/Open Archive", "Empty"))
         val reconcileUseCase = ReconcileLibraryUseCase(object : LibraryScannerGateway {
             override suspend fun scanAndReconcile() = AppResult.Success(ReconciliationReport(1, 0, 0, 1, 0))
         })
@@ -205,20 +205,20 @@ class LibraryViewModelTest {
         advanceUntilIdle()
 
         viewModel.onSelectTab(LibraryTab.FOLDERS)
-        viewModel.onSelectFolder("Rock/Pink Floyd")
+        viewModel.onSelectFolder("Rock/Open Archive")
         advanceUntilIdle()
 
         // Rename active folder -> selectedDetail follows renamed path
-        viewModel.onRenameFolder("Rock/Pink Floyd", "Floyd")
+        viewModel.onRenameFolder("Rock/Open Archive", "Archive")
         advanceUntilIdle()
-        assertEquals(LibraryDetailSelection.FolderDetail("Rock/Floyd"), viewModel.uiState.value.selectedDetail)
-        assertEquals("Rock/Floyd", mediaRepo.getMediaById(1L)?.relativePath)
+        assertEquals(LibraryDetailSelection.FolderDetail("Rock/Archive"), viewModel.uiState.value.selectedDetail)
+        assertEquals("Rock/Archive", mediaRepo.getMediaById(1L)?.relativePath)
 
         // Delete non-empty folder moving contents to parent ("Rock")
-        viewModel.onRequestDeleteFolder("Rock/Floyd")
+        viewModel.onRequestDeleteFolder("Rock/Archive")
         advanceUntilIdle()
         assertTrue(viewModel.uiState.value.folderManagement.deletePrompt is FolderDeletePromptState.Ready)
-        viewModel.onConfirmDeleteFolder("Rock/Floyd", moveContentsToParent = true)
+        viewModel.onConfirmDeleteFolder("Rock/Archive", moveContentsToParent = true)
         advanceUntilIdle()
         assertEquals(FolderDeletePromptState.Idle, viewModel.uiState.value.folderManagement.deletePrompt)
         assertEquals(LibraryDetailSelection.FolderDetail("Rock"), viewModel.uiState.value.selectedDetail)

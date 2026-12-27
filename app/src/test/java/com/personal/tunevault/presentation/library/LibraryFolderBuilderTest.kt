@@ -27,10 +27,10 @@ class LibraryFolderBuilderTest {
     fun `merges saf folders and media paths synthesizing intermediate parents`() {
         val items = listOf(
             media(1, "", MediaType.AUDIO),
-            media(2, "Rock/Pink Floyd", MediaType.AUDIO),
-            media(3, "Rock/Pink Floyd", MediaType.AUDIO),
+            media(2, "Rock/Open Archive", MediaType.AUDIO),
+            media(3, "Rock/Open Archive", MediaType.AUDIO),
             media(4, "Shows/2026", MediaType.VIDEO),
-            media(5, "Rock/Led Zeppelin", MediaType.AUDIO, isMissing = true)
+            media(5, "Rock/Acoustic Commons", MediaType.AUDIO, isMissing = true)
         )
 
         val folders = LibraryFolderBuilder.build(
@@ -39,7 +39,7 @@ class LibraryFolderBuilderTest {
         )
 
         assertEquals(
-            listOf("", "Podcasts", "Rock", "Rock/Anos 90", "Rock/Pink Floyd", "Shows", "Shows/2026"),
+            listOf("", "Podcasts", "Rock", "Rock/Anos 90", "Rock/Open Archive", "Shows", "Shows/2026"),
             folders.map { it.relativePath }
         )
 
@@ -55,12 +55,12 @@ class LibraryFolderBuilderTest {
         assertEquals(2, rock.recursiveCount)
         assertTrue(rock.hasChildFolders)
 
-        val pinkFloyd = folders.first { it.relativePath == "Rock/Pink Floyd" }
-        assertEquals(1, pinkFloyd.depth)
-        assertEquals("Pink Floyd", pinkFloyd.displayName)
-        assertEquals(2, pinkFloyd.directCount)
-        assertEquals(2, pinkFloyd.audioCount)
-        assertFalse(pinkFloyd.hasChildFolders)
+        val openArchive = folders.first { it.relativePath == "Rock/Open Archive" }
+        assertEquals(1, openArchive.depth)
+        assertEquals("Open Archive", openArchive.displayName)
+        assertEquals(2, openArchive.directCount)
+        assertEquals(2, openArchive.audioCount)
+        assertFalse(openArchive.hasChildFolders)
 
         val podcasts = folders.first { it.relativePath == "Podcasts" }
         assertEquals(0, podcasts.directCount)
@@ -71,17 +71,17 @@ class LibraryFolderBuilderTest {
     fun `filters folders by search query`() {
         val items = listOf(
             media(1, ""),
-            media(2, "Rock/Pink Floyd"),
-            media(3, "Jazz/Miles Davis")
+            media(2, "Rock/Open Archive"),
+            media(3, "Jazz/Open Quartet")
         )
 
         val folders = LibraryFolderBuilder.build(
             mediaItems = items,
             safSubfolders = emptyList(),
-            searchQuery = "pink"
+            searchQuery = "archive"
         )
 
-        assertEquals(listOf("Rock/Pink Floyd"), folders.map { it.relativePath })
+        assertEquals(listOf("Rock/Open Archive"), folders.map { it.relativePath })
     }
 
     @Test

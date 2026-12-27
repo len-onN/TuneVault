@@ -33,8 +33,8 @@ class EnqueueDownloadUseCaseTest {
 
         val result = useCase(
             EnqueueDownloadParams(
-                rawUrlOrText = "Pink Floyd Full Album\nhttps://m.youtube.com/watch?v=dQw4w9WgXcQ&list=RDdQw4w9WgXcQ&pp=ygU",
-                title = "Dark Side of the Moon",
+                rawUrlOrText = "Open Archive Full Album\nhttps://m.youtube.com/watch?v=cc0TestVid1&list=RDcc0TestVid1&pp=ygU",
+                title = "Open Session Suite",
                 mode = DownloadMode.SINGLE_AUDIO,
                 targetRelativePath = "Rock\\../Anos 70/",
                 targetPlaylistId = 42L,
@@ -48,7 +48,7 @@ class EnqueueDownloadUseCaseTest {
         assertTrue(result is AppResult.Success)
         val task = (result as AppResult.Success).data
         assertEquals("task-1", task.id)
-        assertEquals("https://www.youtube.com/watch?v=dQw4w9WgXcQ", task.youtubeUrl)
+        assertEquals("https://www.youtube.com/watch?v=cc0TestVid1", task.youtubeUrl)
         assertEquals("Rock/Anos 70", task.targetRelativePath)
         assertEquals(42L, task.targetPlaylistId)
         assertEquals("OPUS", task.requestedQuality)

@@ -38,7 +38,7 @@ class FfmpegCommandBuilderTest {
         val segment = SliceSegment(
             id = "seg_1",
             trackNumber = 1,
-            title = "Speak to Me",
+            title = "Opening Theme",
             startMs = 3_500L,
             endMs = 71_000L
         )
@@ -48,8 +48,8 @@ class FfmpegCommandBuilderTest {
             tempOutputFilePath = "/cache/slices/slice_1.m4a",
             segment = segment,
             totalTracks = 10,
-            albumTitle = "The Dark Side of the Moon",
-            artistName = "Pink Floyd",
+            albumTitle = "Open Session Suite",
+            artistName = "Open Archive",
             coverArtPath = "/cache/slices/cover.jpg",
             requestedFormat = null
         )
@@ -73,25 +73,25 @@ class FfmpegCommandBuilderTest {
         assertEquals("+faststart", args[args.indexOf("-movflags") + 1])
 
         // Tags.
-        assertTrue(args.contains("title=Speak to Me"))
-        assertTrue(args.contains("artist=Pink Floyd"))
-        assertTrue(args.contains("album_artist=Pink Floyd"))
-        assertTrue(args.contains("album=The Dark Side of the Moon"))
+        assertTrue(args.contains("title=Opening Theme"))
+        assertTrue(args.contains("artist=Open Archive"))
+        assertTrue(args.contains("album_artist=Open Archive"))
+        assertTrue(args.contains("album=Open Session Suite"))
         assertTrue(args.contains("track=1/10"))
         assertEquals("/cache/slices/slice_1.m4a", args.last())
     }
 
     @Test
     fun `buildTrackSliceArgs re-encodes to MP3 with id3v2_version 3 when requested from M4A source`() {
-        val segment = SliceSegment("seg_2", 2, "Breathe", 71_000L, 234_000L)
+        val segment = SliceSegment("seg_2", 2, "Horizon", 71_000L, 234_000L)
 
         val args = builder.buildTrackSliceArgs(
             sourceFilePath = "/files/album_sources/raw.m4a",
             tempOutputFilePath = "/cache/slices/slice_2.mp3",
             segment = segment,
             totalTracks = 10,
-            albumTitle = "Dark Side",
-            artistName = "Pink Floyd",
+            albumTitle = "Open Session",
+            artistName = "Open Archive",
             coverArtPath = "/cache/slices/cover.jpg",
             requestedFormat = AudioFormat.MP3
         )
@@ -113,7 +113,7 @@ class FfmpegCommandBuilderTest {
             segment = segment,
             totalTracks = 5,
             albumTitle = "Live",
-            artistName = "Pink Floyd",
+            artistName = "Open Archive",
             coverArtPath = "/cache/slices/cover.jpg",
             requestedFormat = null
         )
@@ -128,8 +128,8 @@ class FfmpegCommandBuilderTest {
         assertEquals(
             listOf(
                 "title=Intro",
-                "artist=Pink Floyd",
-                "album_artist=Pink Floyd",
+                "artist=Open Archive",
+                "album_artist=Open Archive",
                 "album=Live",
                 "track=1/5"
             ),
@@ -174,7 +174,7 @@ class FfmpegCommandBuilderTest {
                 tempOutputFilePath = "/cache/slices/slice_1.m4a",
                 segment = segment,
                 totalTracks = 2,
-                albumTitle = "Dark Side",
+                albumTitle = "Open Session",
                 coverArtPath = webpNamedJpg.absolutePath,
                 requestedFormat = AudioFormat.AUTO
             )
@@ -212,8 +212,8 @@ class FfmpegCommandBuilderTest {
     @Test
     fun `buildTargetSafFileName zero-pads track numbers and sanitizes illegal characters`() {
         assertEquals(
-            "01 - Time_ Breathe (Live).m4a",
-            builder.buildTargetSafFileName(1, 10, "Time: Breathe (Live)", "m4a")
+            "01 - Nocturne_ Horizon (Live).m4a",
+            builder.buildTargetSafFileName(1, 10, "Nocturne: Horizon (Live)", "m4a")
         )
         assertEquals(
             "005 - Track _Five_.mp3",
@@ -226,17 +226,17 @@ class FfmpegCommandBuilderTest {
         val m4aArgs = builder.buildMetadataRemuxArgs(
             inputFilePath = "/cache/dl/track.m4a",
             tempOutputFilePath = "/cache/dl/track.tagged.m4a",
-            title = "Time",
-            artist = "Pink Floyd",
-            album = "Dark Side",
+            title = "Nocturne",
+            artist = "Open Archive",
+            album = "Open Session",
             trackNumber = 4,
             trackTotal = 10
         )
         assertTrue(m4aArgs.containsAll(listOf("-map", "0", "-c", "copy", "-movflags", "+faststart")))
-        assertTrue(m4aArgs.contains("title=Time"))
-        assertTrue(m4aArgs.contains("artist=Pink Floyd"))
-        assertTrue(m4aArgs.contains("album_artist=Pink Floyd"))
-        assertTrue(m4aArgs.contains("album=Dark Side"))
+        assertTrue(m4aArgs.contains("title=Nocturne"))
+        assertTrue(m4aArgs.contains("artist=Open Archive"))
+        assertTrue(m4aArgs.contains("album_artist=Open Archive"))
+        assertTrue(m4aArgs.contains("album=Open Session"))
         assertTrue(m4aArgs.contains("track=4/10"))
         assertFalse(m4aArgs.contains("-id3v2_version"))
 
@@ -244,8 +244,8 @@ class FfmpegCommandBuilderTest {
             inputFilePath = "/cache/dl/track.mp3",
             tempOutputFilePath = "/cache/dl/track.tagged.mp3",
             title = "Echoes",
-            artist = "Pink Floyd",
-            album = "Meddle",
+            artist = "Open Archive",
+            album = "Echo Suite",
             trackNumber = 6,
             trackTotal = null
         )
@@ -256,19 +256,19 @@ class FfmpegCommandBuilderTest {
         val opusArgs = builder.buildMetadataRemuxArgs(
             inputFilePath = "/cache/dl/track.opus",
             tempOutputFilePath = "/cache/dl/track.tagged.opus",
-            title = "Money",
-            artist = "Pink Floyd",
-            album = "Dark Side",
+            title = "Pulse",
+            artist = "Open Archive",
+            album = "Open Session",
             trackNumber = 6,
             trackTotal = 10
         )
         val opusStreamTags = opusArgs.windowed(2).filter { it[0] == "-metadata:s:a:0" }.map { it[1] }
         assertEquals(
             listOf(
-                "title=Money",
-                "artist=Pink Floyd",
-                "album_artist=Pink Floyd",
-                "album=Dark Side",
+                "title=Pulse",
+                "artist=Open Archive",
+                "album_artist=Open Archive",
+                "album=Open Session",
                 "track=6/10"
             ),
             opusStreamTags

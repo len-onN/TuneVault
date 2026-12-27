@@ -44,13 +44,13 @@ class MusicBrainzApiClientTest {
         }
         val api = MusicBrainzApiClient(client, clock = { 1_000L }, delayFn = {})
 
-        val result = api.searchReleases(artist = "Pink Floyd", album = "The Dark Side of the Moon", limit = 5)
+        val result = api.searchReleases(artist = "Open Archive", album = "Open Session Suite", limit = 5)
 
         assertTrue("Expected Success but got $result", result is AppResult.Success)
         val releases = (result as AppResult.Success).data
         assertEquals(2, releases.size)
         assertEquals("f5093c06-23e3-404f-aeaa-40f72885ee3a", releases[0].id)
-        assertEquals("The Dark Side of the Moon", releases[0].title)
+        assertEquals("Open Session Suite", releases[0].title)
         assertEquals("GB", releases[0].country)
         assertEquals("1973-03-01", releases[0].date)
         assertEquals(10, releases[0].trackCount)
@@ -63,7 +63,7 @@ class MusicBrainzApiClientTest {
         assertEquals("json", req.url.parameters["fmt"])
         assertEquals("5", req.url.parameters["limit"])
         assertEquals(
-            """artist:"Pink Floyd" AND release:"The Dark Side of the Moon"""",
+            """artist:"Open Archive" AND release:"Open Session Suite"""",
             req.url.parameters["query"]
         )
         assertEquals("/ws/2/release", req.url.encodedPath)
@@ -88,7 +88,7 @@ class MusicBrainzApiClientTest {
         assertEquals(1, detail.media.size)
         assertEquals("CD", detail.media[0].format)
         assertEquals(10, detail.media[0].tracks.size)
-        assertEquals("Speak to Me", detail.media[0].tracks[0].title)
+        assertEquals("Opening Theme", detail.media[0].tracks[0].title)
         assertEquals(65_000L, detail.media[0].tracks[0].length)
 
         val req = capturedRequests.single()
@@ -117,9 +117,9 @@ class MusicBrainzApiClientTest {
             }
         )
 
-        val first = async { api.searchReleases(artist = "Pink Floyd", album = null) }
-        val second = async { api.searchReleases(artist = "Led Zeppelin", album = null) }
-        val third = async { api.searchReleases(artist = "Radiohead", album = null) }
+        val first = async { api.searchReleases(artist = "Open Archive", album = null) }
+        val second = async { api.searchReleases(artist = "Acoustic Commons", album = null) }
+        val third = async { api.searchReleases(artist = "Indie Archive", album = null) }
         first.await()
         second.await()
         third.await()
@@ -131,7 +131,7 @@ class MusicBrainzApiClientTest {
 
         // Advance clock by 500ms after completion -> should wait only 750ms
         nowMs += 500L
-        api.searchReleases(artist = "Tool", album = null)
+        api.searchReleases(artist = "Synth Commons", album = null)
         assertEquals(750L, recordedDelays.last())
 
         // Advance clock by 1500ms after completion -> should wait 0ms (no delay recorded)
@@ -175,7 +175,7 @@ class MusicBrainzApiClientTest {
             diagnosticLogger = logger
         )
 
-        val result = api.searchReleases(artist = "Pink Floyd", album = "Animals")
+        val result = api.searchReleases(artist = "Open Archive", album = "Field Notes")
 
         assertTrue("Expected Success after retry but got $result", result is AppResult.Success)
         assertEquals(3, attempt)
@@ -336,11 +336,11 @@ class MusicBrainzApiClientTest {
         )
 
         // First search hits network
-        assertTrue(api.searchReleases("Pink Floyd", "Dark Side") is AppResult.Success)
+        assertTrue(api.searchReleases("Open Archive", "Open Session") is AppResult.Success)
         assertEquals(1, networkCalls)
 
         // Second search with different case/spacing hits cache immediately (no network, no delay)
-        assertTrue(api.searchReleases("  pink floyd ", "dark  side") is AppResult.Success)
+        assertTrue(api.searchReleases("  open archive ", "open  session") is AppResult.Success)
         assertEquals(1, networkCalls)
         assertTrue(delays.isEmpty())
 
@@ -352,7 +352,7 @@ class MusicBrainzApiClientTest {
 
         // Advance clock by TTL (10 minutes) -> cache expired, hits network again
         nowMs += MusicBrainzApiClient.CACHE_TTL_MS
-        assertTrue(api.searchReleases("Pink Floyd", "Dark Side") is AppResult.Success)
+        assertTrue(api.searchReleases("Open Archive", "Open Session") is AppResult.Success)
         assertEquals(3, networkCalls)
         assertTrue(api.getReleaseDetails("f5093c06-23e3-404f-aeaa-40f72885ee3a") is AppResult.Success)
         assertEquals(4, networkCalls)
@@ -374,11 +374,11 @@ class MusicBrainzApiClientTest {
         )
         failNext = true
         val callsBeforeFail = networkCalls
-        assertTrue(failApi.searchReleases("Tool", "Lateralus") is AppResult.Failure)
+        assertTrue(failApi.searchReleases("Synth Commons", "Signals") is AppResult.Failure)
         assertEquals(callsBeforeFail + MusicBrainzApiClient.MAX_ATTEMPTS, networkCalls)
 
         failNext = false
-        assertTrue(failApi.searchReleases("Tool", "Lateralus") is AppResult.Success)
+        assertTrue(failApi.searchReleases("Synth Commons", "Signals") is AppResult.Success)
         assertEquals(callsBeforeFail + MusicBrainzApiClient.MAX_ATTEMPTS + 1, networkCalls)
     }
 
@@ -484,7 +484,7 @@ class MusicBrainzApiClientTest {
             throw IOException("Network unreachable")
         }
         val apiIo = MusicBrainzApiClient(clientIo, clock = { 0L }, delayFn = {})
-        val errIo = apiIo.searchReleases(artist = "Pink Floyd", album = null)
+        val errIo = apiIo.searchReleases(artist = "Open Archive", album = null)
         assertTrue(errIo is AppResult.Failure)
         assertTrue((errIo as AppResult.Failure).error is DomainError.Network)
 
@@ -492,7 +492,7 @@ class MusicBrainzApiClientTest {
             jsonResponse("{ invalid json")
         }
         val apiBadJson = MusicBrainzApiClient(clientBadJson, clock = { 0L }, delayFn = {})
-        val errBadJson = apiBadJson.searchReleases(artist = "Pink Floyd", album = null)
+        val errBadJson = apiBadJson.searchReleases(artist = "Open Archive", album = null)
         assertTrue(errBadJson is AppResult.Failure)
         assertTrue((errBadJson as AppResult.Failure).error is DomainError.Network)
     }
@@ -503,10 +503,10 @@ class MusicBrainzApiClientTest {
         val api = MusicBrainzApiClient(client, clock = { 0L }, delayFn = {})
 
         assertEquals(
-            """artist:"AC\/DC" AND release:"Back in Black \(Remaster\)"""",
-            api.buildLuceneQuery("AC/DC", "Back in Black (Remaster)")
+            """artist:"LO\/FI" AND release:"Night Session \(Remaster\)"""",
+            api.buildLuceneQuery("LO/FI", "Night Session (Remaster)")
         )
-        assertEquals("""release:"Animals"""", api.buildLuceneQuery(null, "  Animals  "))
+        assertEquals("""release:"Field Notes"""", api.buildLuceneQuery(null, "  Field Notes  "))
         assertNull(api.buildLuceneQuery(" ", null))
     }
 
@@ -577,17 +577,17 @@ class MusicBrainzApiClientTest {
                   "id": "f5093c06-23e3-404f-aeaa-40f72885ee3a",
                   "score": 100,
                   "status": "Official",
-                  "title": "The Dark Side of the Moon",
+                  "title": "Open Session Suite",
                   "date": "1973-03-01",
                   "country": "GB",
                   "track-count": 10,
                   "artist-credit": [
                     {
-                      "name": "Pink Floyd",
+                      "name": "Open Archive",
                       "artist": {
                         "id": "83d91898-7763-47d7-b03b-b92132375c47",
-                        "name": "Pink Floyd",
-                        "sort-name": "Pink Floyd"
+                        "name": "Open Archive",
+                        "sort-name": "Open Archive"
                       }
                     }
                   ],
@@ -607,7 +607,7 @@ class MusicBrainzApiClientTest {
                   "id": "b84ee12a-09ef-421b-82de-0441a926375b",
                   "score": 96,
                   "status": "Official",
-                  "title": "The Dark Side of the Moon",
+                  "title": "Open Session Suite",
                   "date": "1994",
                   "country": "US",
                   "track-count": 10,
@@ -625,7 +625,7 @@ class MusicBrainzApiClientTest {
         val DARK_SIDE_RELEASE_DETAIL_JSON = """
             {
               "id": "f5093c06-23e3-404f-aeaa-40f72885ee3a",
-              "title": "The Dark Side of the Moon",
+              "title": "Open Session Suite",
               "status": "Official",
               "date": "1973-03-01",
               "country": "GB",
@@ -641,16 +641,16 @@ class MusicBrainzApiClientTest {
                   "format": "CD",
                   "track-count": 10,
                   "tracks": [
-                    { "id": "t1", "number": "1", "position": 1, "title": "Speak to Me", "length": 65000, "recording": { "id": "r1", "title": "Speak to Me", "length": 65000 } },
-                    { "id": "t2", "number": "2", "position": 2, "title": "Breathe (In the Air)", "length": 169000, "recording": { "id": "r2", "title": "Breathe (In the Air)", "length": 169000 } },
-                    { "id": "t3", "number": "3", "position": 3, "title": "On the Run", "length": 215000 },
-                    { "id": "t4", "number": "4", "position": 4, "title": "Time", "length": 413000 },
-                    { "id": "t5", "number": "5", "position": 5, "title": "The Great Gig in the Sky", "length": 284000 },
-                    { "id": "t6", "number": "6", "position": 6, "title": "Money", "length": 382000 },
-                    { "id": "t7", "number": "7", "position": 7, "title": "Us and Them", "length": 469000 },
-                    { "id": "t8", "number": "8", "position": 8, "title": "Any Colour You Like", "length": 206000 },
-                    { "id": "t9", "number": "9", "position": 9, "title": "Brain Damage", "length": 226000 },
-                    { "id": "t10", "number": "10", "position": 10, "title": "Eclipse", "length": null, "recording": { "id": "r10", "title": "Eclipse", "length": 124000 } }
+                    { "id": "t1", "number": "1", "position": 1, "title": "Opening Theme", "length": 65000, "recording": { "id": "r1", "title": "Opening Theme", "length": 65000 } },
+                    { "id": "t2", "number": "2", "position": 2, "title": "Horizon (Extended)", "length": 169000, "recording": { "id": "r2", "title": "Horizon (Extended)", "length": 169000 } },
+                    { "id": "t3", "number": "3", "position": 3, "title": "Drift", "length": 215000 },
+                    { "id": "t4", "number": "4", "position": 4, "title": "Nocturne", "length": 413000 },
+                    { "id": "t5", "number": "5", "position": 5, "title": "Interlude II", "length": 284000 },
+                    { "id": "t6", "number": "6", "position": 6, "title": "Pulse", "length": 382000 },
+                    { "id": "t7", "number": "7", "position": 7, "title": "Bridge", "length": 469000 },
+                    { "id": "t8", "number": "8", "position": 8, "title": "Variation", "length": 206000 },
+                    { "id": "t9", "number": "9", "position": 9, "title": "Coda Part I", "length": 226000 },
+                    { "id": "t10", "number": "10", "position": 10, "title": "Closing Theme", "length": null, "recording": { "id": "r10", "title": "Closing Theme", "length": 124000 } }
                   ]
                 }
               ]

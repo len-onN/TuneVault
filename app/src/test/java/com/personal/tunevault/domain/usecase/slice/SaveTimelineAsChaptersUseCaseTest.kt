@@ -101,7 +101,7 @@ class SaveTimelineAsChaptersUseCaseTest {
             SlicingDraft(
                 id = 9L,
                 sourceFilePath = "/data/user/0/app/files/album_sources/abc/show.m4a",
-                sourceYoutubeUrl = "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
+                sourceYoutubeUrl = "https://www.youtube.com/watch?v=cc0TestVid1",
                 albumTitle = "Show Completo",
                 artistName = "Banda",
                 targetRelativePath = "Shows",
@@ -142,7 +142,7 @@ class SaveTimelineAsChaptersUseCaseTest {
         assertNull(draftRepo.getDraftById(9L))
         val savedItem = mediaRepo.getMediaById(outcome.mediaId)
         assertEquals("Shows", savedItem?.relativePath)
-        assertEquals("dQw4w9WgXcQ", savedItem?.sourceYoutubeId)
+        assertEquals("cc0TestVid1", savedItem?.sourceYoutubeId)
         assertEquals(2, chapterRepo.getChapters(outcome.mediaId).size)
     }
 

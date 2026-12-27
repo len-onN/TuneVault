@@ -952,7 +952,7 @@ fun CreateSubfolderInParentDialog(
                     onValueChange = { input = it },
                     label = { Text("Nome da pasta") },
                     placeholder = {
-                        Text(if (normalizedParent.isEmpty()) "Ex: Pink Floyd/Dark Side" else "Ex: Dark Side")
+                        Text(if (normalizedParent.isEmpty()) "Ex: Ambient/Open Session" else "Ex: Open Session")
                     },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()

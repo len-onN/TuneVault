@@ -13,9 +13,9 @@ class TimestampParserTest {
     fun `parses standard MM SS and H MM SS formats with computed endMs`() {
         val input = """
             Album Tracklist:
-            00:00 Speak to Me
-            01:08 Breathe (In the Air)
-            03:57 On the Run
+            00:00 Opening Theme
+            01:08 Horizon (Extended)
+            03:57 Drift
             1:02:34 Encore Live
             Enjoy the music!
         """.trimIndent()
@@ -23,15 +23,15 @@ class TimestampParserTest {
         val result = TimestampParser.parse(input, totalDurationMs = 4_000_000L)
 
         assertEquals(4, result.size)
-        assertEquals("Speak to Me", result[0].title)
+        assertEquals("Opening Theme", result[0].title)
         assertEquals(0L, result[0].startMs)
         assertEquals(68_000L, result[0].endMs)
 
-        assertEquals("Breathe (In the Air)", result[1].title)
+        assertEquals("Horizon (Extended)", result[1].title)
         assertEquals(68_000L, result[1].startMs)
         assertEquals(237_000L, result[1].endMs)
 
-        assertEquals("On the Run", result[2].title)
+        assertEquals("Drift", result[2].title)
         assertEquals(237_000L, result[2].startMs)
         assertEquals(3_754_000L, result[2].endMs)
 
@@ -61,9 +61,9 @@ class TimestampParserTest {
     @Test
     fun `parses timestamps at end of line and strips numbering prefixes`() {
         val input = """
-            01. Speak to Me - 00:00
-            02. Breathe [01:08]
-            03) On the Run (03:57)
+            01. Opening Theme - 00:00
+            02. Horizon [01:08]
+            03) Drift (03:57)
             04 - 1999 07:32
             Track 05: 21 Guns - 10:00
         """.trimIndent()
@@ -71,11 +71,11 @@ class TimestampParserTest {
         val result = TimestampParser.parse(input)
 
         assertEquals(5, result.size)
-        assertEquals("Speak to Me", result[0].title)
+        assertEquals("Opening Theme", result[0].title)
         assertEquals(0L, result[0].startMs)
-        assertEquals("Breathe", result[1].title)
+        assertEquals("Horizon", result[1].title)
         assertEquals(68_000L, result[1].startMs)
-        assertEquals("On the Run", result[2].title)
+        assertEquals("Drift", result[2].title)
         assertEquals(237_000L, result[2].startMs)
         // Ensures numeric song titles are preserved intact.
         assertEquals("1999", result[3].title)
@@ -124,7 +124,7 @@ class TimestampParserTest {
     fun `ignores prose lines urls standalone timestamps and malformed times`() {
         val input = """
             Gravado às 22:30 no estúdio em 2024.
-            https://www.youtube.com/watch?v=dQw4w9WgXcQ
+            https://www.youtube.com/watch?v=cc0TestVid1
             03:45
             12:30am coffee break
             99:99 invalid track

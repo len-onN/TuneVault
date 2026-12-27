@@ -13,7 +13,7 @@ class FolderPathUtilsTest {
     fun `normalizeRelativePath cleans slashes spaces dots and traversal segments`() {
         assertEquals("", FolderPathUtils.normalizeRelativePath(""))
         assertEquals("", FolderPathUtils.normalizeRelativePath(" / \\ . / .. / "))
-        assertEquals("Rock/Pink Floyd/Dark Side", FolderPathUtils.normalizeRelativePath("/Rock\\Pink Floyd//Dark Side/"))
+        assertEquals("Rock/Open Archive/Open Session", FolderPathUtils.normalizeRelativePath("/Rock\\Open Archive//Open Session/"))
         assertEquals("Shows/2026", FolderPathUtils.normalizeRelativePath("Shows/.././2026"))
     }
 
@@ -21,16 +21,16 @@ class FolderPathUtilsTest {
     fun `parentPathOf leafNameOf and joinPath handle root and nested paths`() {
         assertEquals("", FolderPathUtils.parentPathOf(""))
         assertEquals("", FolderPathUtils.parentPathOf("Rock"))
-        assertEquals("Rock", FolderPathUtils.parentPathOf("Rock/Pink Floyd"))
-        assertEquals("Rock/Pink Floyd", FolderPathUtils.parentPathOf("Rock/Pink Floyd/Dark Side"))
+        assertEquals("Rock", FolderPathUtils.parentPathOf("Rock/Open Archive"))
+        assertEquals("Rock/Open Archive", FolderPathUtils.parentPathOf("Rock/Open Archive/Open Session"))
 
         assertEquals("", FolderPathUtils.leafNameOf(""))
         assertEquals("Rock", FolderPathUtils.leafNameOf("Rock"))
-        assertEquals("Dark Side", FolderPathUtils.leafNameOf("Rock/Pink Floyd/Dark Side"))
+        assertEquals("Open Session", FolderPathUtils.leafNameOf("Rock/Open Archive/Open Session"))
 
         assertEquals("Rock", FolderPathUtils.joinPath("", "Rock"))
-        assertEquals("Rock/Pink Floyd", FolderPathUtils.joinPath("Rock", "Pink Floyd"))
-        assertEquals("Rock/Pink Floyd/Dark Side", FolderPathUtils.joinPath("Rock", "Pink Floyd/Dark Side"))
+        assertEquals("Rock/Open Archive", FolderPathUtils.joinPath("Rock", "Open Archive"))
+        assertEquals("Rock/Open Archive/Open Session", FolderPathUtils.joinPath("Rock", "Open Archive/Open Session"))
         assertEquals("Rock", FolderPathUtils.joinPath("Rock", ""))
     }
 
@@ -38,7 +38,7 @@ class FolderPathUtilsTest {
     fun `isSameOrDescendant respects segment boundaries and root`() {
         assertTrue(FolderPathUtils.isSameOrDescendant("Rock", ""))
         assertTrue(FolderPathUtils.isSameOrDescendant("Rock", "rock"))
-        assertTrue(FolderPathUtils.isSameOrDescendant("Rock/Pink Floyd", "Rock"))
+        assertTrue(FolderPathUtils.isSameOrDescendant("Rock/Open Archive", "Rock"))
         assertFalse(FolderPathUtils.isSameOrDescendant("Rockabilly", "Rock"))
         assertFalse(FolderPathUtils.isSameOrDescendant("Jazz", "Rock"))
     }
@@ -53,9 +53,9 @@ class FolderPathUtilsTest {
         for (invalid in listOf("A/B", "A\\B", "A:B", "A*B", "A?B", "A\"B", "A<B", "A>B", "A|B", "A\nB")) {
             assertTrue("Should reject $invalid", FolderPathUtils.validateSingleFolderName(invalid) is AppResult.Failure)
         }
-        val valid = FolderPathUtils.validateSingleFolderName("  Pink Floyd (1973)  ")
+        val valid = FolderPathUtils.validateSingleFolderName("  Open Archive (1973)  ")
         assertTrue(valid is AppResult.Success)
-        assertEquals("Pink Floyd (1973)", (valid as AppResult.Success).data)
+        assertEquals("Open Archive (1973)", (valid as AppResult.Success).data)
     }
 
     @Test
@@ -64,29 +64,29 @@ class FolderPathUtilsTest {
         assertNull(FolderPathUtils.rewritePathPrefix("Rockabilly/Album", "Rock", "Classic Rock"))
         assertEquals("Classic Rock", FolderPathUtils.rewritePathPrefix("Rock", "Rock", "Classic Rock"))
         assertEquals(
-            "Classic Rock/Pink Floyd/Animals",
-            FolderPathUtils.rewritePathPrefix("Rock/Pink Floyd/Animals", "Rock", "Classic Rock")
+            "Classic Rock/Open Archive/Field Notes",
+            FolderPathUtils.rewritePathPrefix("Rock/Open Archive/Field Notes", "Rock", "Classic Rock")
         )
         // Moving subfolder contents up to root ("")
         assertEquals("", FolderPathUtils.rewritePathPrefix("Rock", "Rock", ""))
-        assertEquals("Pink Floyd", FolderPathUtils.rewritePathPrefix("Rock/Pink Floyd", "Rock", ""))
+        assertEquals("Open Archive", FolderPathUtils.rewritePathPrefix("Rock/Open Archive", "Rock", ""))
         // Moving nested folder contents up to parent
-        assertEquals("Rock/Dark Side", FolderPathUtils.rewritePathPrefix("Rock/Pink Floyd/Dark Side", "Rock/Pink Floyd", "Rock"))
+        assertEquals("Rock/Open Session", FolderPathUtils.rewritePathPrefix("Rock/Open Archive/Open Session", "Rock/Open Archive", "Rock"))
     }
 
     @Test
     fun `suggestArtistAlbumPath and suggestFromVideoMetadata strip noise and sanitize segments`() {
         assertEquals(
-            "Pink Floyd/Dark Side of the Moon",
-            FolderPathUtils.suggestArtistAlbumPath("Pink Floyd", "Dark Side of the Moon (Full Album)")
+            "Open Archive/Open Session Suite",
+            FolderPathUtils.suggestArtistAlbumPath("Open Archive", "Open Session Suite (Full Album)")
         )
         assertEquals(
-            "Led Zeppelin/IV",
-            FolderPathUtils.suggestArtistAlbumPath(null, "Led Zeppelin - IV [Remastered 2014]")
+            "Acoustic Commons/IV",
+            FolderPathUtils.suggestArtistAlbumPath(null, "Acoustic Commons - IV [Remastered 2014]")
         )
         assertEquals(
-            "AC DC/Back in Black",
-            FolderPathUtils.suggestFromVideoMetadata("AC/DC - Back in Black (Official Audio)", "SomeChannel")
+            "LO FI/Night Session",
+            FolderPathUtils.suggestFromVideoMetadata("LO/FI - Night Session (Official Audio)", "SomeChannel")
         )
         assertEquals(
             "Canal Tech/Podcast #142",

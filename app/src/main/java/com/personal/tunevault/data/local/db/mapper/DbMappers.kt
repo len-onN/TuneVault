@@ -239,7 +239,7 @@ fun DiagnosticLogEntry.toEntity(): DiagnosticLogEntity = DiagnosticLogEntity(
 )
 
 /**
- * Normalizes a SAF relative folder path so `""`, `"/"`, and `"/Rock/Floyd/"` share one canonical form.
+ * Normalizes a SAF relative folder path so `""`, `"/"`, and `"/Ambient/Open Session/"` share one canonical form.
  */
 fun normalizeRelativePath(rawPath: String): String =
     rawPath

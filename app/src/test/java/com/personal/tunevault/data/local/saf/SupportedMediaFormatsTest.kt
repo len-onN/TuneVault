@@ -37,7 +37,7 @@ class SupportedMediaFormatsTest {
 
     @Test
     fun `defaultTitleFromFileName strips extension cleanly`() {
-        assertEquals("01 - Time", SupportedMediaFormats.defaultTitleFromFileName("01 - Time.m4a"))
+        assertEquals("01 - Nocturne", SupportedMediaFormats.defaultTitleFromFileName("01 - Nocturne.m4a"))
         assertEquals("album.v2.remaster", SupportedMediaFormats.defaultTitleFromFileName("album.v2.remaster.flac"))
         assertEquals("untitled", SupportedMediaFormats.defaultTitleFromFileName("untitled"))
     }
@@ -56,7 +56,7 @@ class SupportedMediaFormatsTest {
     fun `normalizeRelativePath strips slashes backslashes and traversal segments`() {
         assertEquals("", SupportedMediaFormats.normalizeRelativePath(""))
         assertEquals("", SupportedMediaFormats.normalizeRelativePath(" / "))
-        assertEquals("Rock/Pink Floyd", SupportedMediaFormats.normalizeRelativePath("/Rock\\Pink Floyd/"))
-        assertEquals("Rock/Floyd", SupportedMediaFormats.normalizeRelativePath("../Rock/./Floyd/.."))
+        assertEquals("Rock/Open Archive", SupportedMediaFormats.normalizeRelativePath("/Rock\\Open Archive/"))
+        assertEquals("Rock/Archive", SupportedMediaFormats.normalizeRelativePath("../Rock/./Archive/.."))
     }
 }

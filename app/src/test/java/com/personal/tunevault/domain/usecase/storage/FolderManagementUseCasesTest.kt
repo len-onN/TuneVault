@@ -86,18 +86,18 @@ class FolderManagementUseCasesTest {
 
     @Test
     fun `rename rejects root, invalid name, unchanged name, and sibling conflict`() = runTest {
-        val env = createEnv(subfolders = listOf("Rock", "Rock/Pink Floyd", "Rock/Led Zeppelin"))
+        val env = createEnv(subfolders = listOf("Rock", "Rock/Open Archive", "Rock/Acoustic Commons"))
 
         val rootErr = env.renameUseCase("", "NewName")
         assertTrue(rootErr is AppResult.Failure && rootErr.error is DomainError.InvalidInput)
 
-        val badCharErr = env.renameUseCase("Rock/Pink Floyd", "Pink/Floyd")
+        val badCharErr = env.renameUseCase("Rock/Open Archive", "Open/Archive")
         assertTrue(badCharErr is AppResult.Failure && badCharErr.error is DomainError.InvalidInput)
 
-        val sameNameErr = env.renameUseCase("Rock/Pink Floyd", "Pink Floyd")
+        val sameNameErr = env.renameUseCase("Rock/Open Archive", "Open Archive")
         assertTrue(sameNameErr is AppResult.Failure && sameNameErr.error is DomainError.InvalidInput)
 
-        val conflictErr = env.renameUseCase("Rock/Pink Floyd", "led zeppelin")
+        val conflictErr = env.renameUseCase("Rock/Open Archive", "acoustic commons")
         assertTrue(conflictErr is AppResult.Failure && conflictErr.error is DomainError.InvalidInput)
 
         assertEquals(0, env.storage.renameCalls.size)
@@ -107,14 +107,14 @@ class FolderManagementUseCasesTest {
     @Test
     fun `rename blocks active download or active slicing job targeting folder or descendant`() = runTest {
         val envDownload = createEnv(
-            subfolders = listOf("Rock", "Rock/Pink Floyd"),
+            subfolders = listOf("Rock", "Rock/Open Archive"),
             tasks = listOf(
                 DownloadTask(
                     id = "t1",
                     youtubeUrl = "https://www.youtube.com/watch?v=abc123def45",
-                    title = "Time",
+                    title = "Nocturne",
                     mode = DownloadMode.SINGLE_AUDIO,
-                    targetRelativePath = "Rock/Pink Floyd",
+                    targetRelativePath = "Rock/Open Archive",
                     status = DownloadStatus.DOWNLOADING
                 )
             )
@@ -124,13 +124,13 @@ class FolderManagementUseCasesTest {
         assertTrue(blockedByDownload is AppResult.Failure && blockedByDownload.error.message.contains("download ativo"))
 
         val envSlice = createEnv(
-            subfolders = listOf("Rock", "Rock/Pink Floyd"),
+            subfolders = listOf("Rock", "Rock/Open Archive"),
             drafts = listOf(
                 SlicingDraft(
                     id = 7L,
                     sourceFilePath = "/tmp/raw.m4a",
-                    albumTitle = "Animals",
-                    targetRelativePath = "Rock/Pink Floyd"
+                    albumTitle = "Field Notes",
+                    targetRelativePath = "Rock/Open Archive"
                 )
             )
         )
@@ -143,14 +143,14 @@ class FolderManagementUseCasesTest {
     @Test
     fun `rename allows terminal tasks, updates all prefixes, preserves mediaIds, and reconciles`() = runTest {
         val env = createEnv(
-            subfolders = listOf("Rock", "Rock/Pink Floyd", "Rockabilly"),
+            subfolders = listOf("Rock", "Rock/Open Archive", "Rockabilly"),
             mediaItems = listOf(
                 media(1L, "Rock"),
-                media(2L, "Rock/Pink Floyd"),
+                media(2L, "Rock/Open Archive"),
                 media(3L, "Rockabilly")
             ),
             drafts = listOf(
-                SlicingDraft(id = 10L, sourceFilePath = "/tmp/a.m4a", albumTitle = "A", targetRelativePath = "Rock/Pink Floyd"),
+                SlicingDraft(id = 10L, sourceFilePath = "/tmp/a.m4a", albumTitle = "A", targetRelativePath = "Rock/Open Archive"),
                 SlicingDraft(id = 11L, sourceFilePath = "/tmp/b.m4a", albumTitle = "B", targetRelativePath = "Rockabilly")
             ),
             tasks = listOf(
@@ -159,7 +159,7 @@ class FolderManagementUseCasesTest {
                     youtubeUrl = "https://www.youtube.com/watch?v=abc123def45",
                     title = "Done",
                     mode = DownloadMode.SINGLE_AUDIO,
-                    targetRelativePath = "Rock/Pink Floyd",
+                    targetRelativePath = "Rock/Open Archive",
                     status = DownloadStatus.COMPLETED
                 )
             )
@@ -172,11 +172,11 @@ class FolderManagementUseCasesTest {
         assertEquals(1, env.scanner.scanCount)
 
         assertEquals("Classic Rock", env.mediaRepo.getMediaById(1L)?.relativePath)
-        assertEquals("Classic Rock/Pink Floyd", env.mediaRepo.getMediaById(2L)?.relativePath)
+        assertEquals("Classic Rock/Open Archive", env.mediaRepo.getMediaById(2L)?.relativePath)
         assertEquals("Rockabilly", env.mediaRepo.getMediaById(3L)?.relativePath)
-        assertEquals("Classic Rock/Pink Floyd", env.draftRepo.getDraftById(10L)?.targetRelativePath)
+        assertEquals("Classic Rock/Open Archive", env.draftRepo.getDraftById(10L)?.targetRelativePath)
         assertEquals("Rockabilly", env.draftRepo.getDraftById(11L)?.targetRelativePath)
-        assertEquals("Classic Rock/Pink Floyd", env.taskRepo.getTaskById("done")?.targetRelativePath)
+        assertEquals("Classic Rock/Open Archive", env.taskRepo.getTaskById("done")?.targetRelativePath)
     }
 
     @Test
@@ -204,14 +204,14 @@ class FolderManagementUseCasesTest {
     @Test
     fun `delete with moveContentsToParent preserves mediaIds and moves nested or top-level contents`() = runTest {
         val env = createEnv(
-            subfolders = listOf("Rock", "Rock/Pink Floyd", "Rock/Pink Floyd/Dark Side"),
+            subfolders = listOf("Rock", "Rock/Open Archive", "Rock/Open Archive/Open Session"),
             mediaItems = listOf(
-                media(1L, "Rock/Pink Floyd"),
-                media(2L, "Rock/Pink Floyd/Dark Side"),
+                media(1L, "Rock/Open Archive"),
+                media(2L, "Rock/Open Archive/Open Session"),
                 media(3L, "Rock")
             ),
             drafts = listOf(
-                SlicingDraft(id = 5L, sourceFilePath = "/tmp/a.m4a", albumTitle = "A", targetRelativePath = "Rock/Pink Floyd/Dark Side")
+                SlicingDraft(id = 5L, sourceFilePath = "/tmp/a.m4a", albumTitle = "A", targetRelativePath = "Rock/Open Archive/Open Session")
             ),
             tasks = listOf(
                 DownloadTask(
@@ -219,18 +219,18 @@ class FolderManagementUseCasesTest {
                     youtubeUrl = "https://www.youtube.com/watch?v=abc123def45",
                     title = "Done",
                     mode = DownloadMode.SINGLE_AUDIO,
-                    targetRelativePath = "Rock/Pink Floyd",
+                    targetRelativePath = "Rock/Open Archive",
                     status = DownloadStatus.COMPLETED
                 )
             )
         )
 
-        val nestedResult = env.deleteUseCase("Rock/Pink Floyd", moveContentsToParent = true)
+        val nestedResult = env.deleteUseCase("Rock/Open Archive", moveContentsToParent = true)
         assertTrue(nestedResult is AppResult.Success)
         assertEquals("Rock", (nestedResult as AppResult.Success).data.movedToParentPath)
         assertEquals("Rock", env.mediaRepo.getMediaById(1L)?.relativePath)
-        assertEquals("Rock/Dark Side", env.mediaRepo.getMediaById(2L)?.relativePath)
-        assertEquals("Rock/Dark Side", env.draftRepo.getDraftById(5L)?.targetRelativePath)
+        assertEquals("Rock/Open Session", env.mediaRepo.getMediaById(2L)?.relativePath)
+        assertEquals("Rock/Open Session", env.draftRepo.getDraftById(5L)?.targetRelativePath)
         assertEquals("Rock", env.taskRepo.getTaskById("t1")?.targetRelativePath)
         assertEquals(1, env.scanner.scanCount)
 
@@ -239,7 +239,7 @@ class FolderManagementUseCasesTest {
         assertTrue(topResult is AppResult.Success)
         assertEquals("", (topResult as AppResult.Success).data.movedToParentPath)
         assertEquals("", env.mediaRepo.getMediaById(1L)?.relativePath)
-        assertEquals("Dark Side", env.mediaRepo.getMediaById(2L)?.relativePath)
+        assertEquals("Open Session", env.mediaRepo.getMediaById(2L)?.relativePath)
         assertEquals("", env.mediaRepo.getMediaById(3L)?.relativePath)
         assertEquals(2, env.scanner.scanCount)
     }

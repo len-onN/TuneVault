@@ -78,7 +78,7 @@ class SliceSegmentsSerializerTest {
             SliceSegment(
                 id = "seg_1",
                 trackNumber = 1,
-                title = "Speak to Me",
+                title = "Opening Theme",
                 startMs = 0L,
                 endMs = 60_000L,
                 referenceDurationMs = 65_000L,
@@ -87,7 +87,7 @@ class SliceSegmentsSerializerTest {
             SliceSegment(
                 id = "seg_2",
                 trackNumber = 2,
-                title = "Eclipse",
+                title = "Closing Theme",
                 startMs = 60_000L,
                 endMs = 180_000L,
                 referenceDurationMs = 124_000L,

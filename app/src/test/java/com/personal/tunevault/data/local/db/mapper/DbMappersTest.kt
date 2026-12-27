@@ -44,19 +44,19 @@ class DbMappersTest {
         val domain = MediaItem(
             id = 42L,
             documentUri = "content://tree/doc/42",
-            relativePath = "/Rock/Pink Floyd/",
-            fileName = "01 - Speak to Me.m4a",
-            title = "Speak to Me",
-            artist = "Pink Floyd",
-            album = "The Dark Side of the Moon",
+            relativePath = "/Rock/Open Archive/",
+            fileName = "01 - Opening Theme.m4a",
+            title = "Opening Theme",
+            artist = "Open Archive",
+            album = "Open Session Suite",
             trackNumber = 1,
             mediaType = MediaType.AUDIO,
             durationMs = 90_500L,
             fileSizeBytes = 2_456_789L,
             partialHashHex = "0123456789abcdef",
             thumbnailPath = "/cache/covers/dsotm.jpg",
-            sourceYoutubeId = "dQw4w9WgXcQ",
-            rawDescription = "00:00 Intro\n01:30 Breathe",
+            sourceYoutubeId = "cc0TestVid1",
+            rawDescription = "00:00 Intro\n01:30 Horizon",
             lastPlayedPositionMs = 12_300L,
             chapterCount = 2,
             isMissing = false,
@@ -69,11 +69,11 @@ class DbMappersTest {
         val withCount = MediaItemWithChapterCount(mediaItem = entity, chapterCount = 2)
         val restored = withCount.toDomain()
 
-        assertEquals("Rock/Pink Floyd", entity.relativePath)
+        assertEquals("Rock/Open Archive", entity.relativePath)
         assertEquals("AUDIO", entity.mediaType)
         assertEquals("OPUS", entity.audioCodec)
         assertEquals(156, entity.audioBitrateKbps)
-        assertEquals(domain.copy(relativePath = "Rock/Pink Floyd"), restored)
+        assertEquals(domain.copy(relativePath = "Rock/Open Archive"), restored)
     }
 
     @Test
@@ -151,14 +151,14 @@ class DbMappersTest {
             id = 11L,
             sourceFilePath = "/cache/downloads/album.m4a",
             sourceYoutubeUrl = "https://www.youtube.com/watch?v=xyz",
-            albumTitle = "Animals",
-            artistName = "Pink Floyd",
-            coverArtPath = "/cache/covers/animals.jpg",
-            targetRelativePath = "/Rock/Animals/",
+            albumTitle = "Field Notes",
+            artistName = "Open Archive",
+            coverArtPath = "/cache/covers/field_notes.jpg",
+            targetRelativePath = "/Rock/Field Notes/",
             createPlaylist = true,
             segments = listOf(
-                SliceSegment("s1", 1, "Pigs on the Wing 1", 0L, 85_000L),
-                SliceSegment("s2", 2, "Dogs", 85_000L, 1_109_000L)
+                SliceSegment("s1", 1, "Prelude", 0L, 85_000L),
+                SliceSegment("s2", 2, "Chapter One", 85_000L, 1_109_000L)
             ),
             updatedAtEpochMs = 1_700_000_003_000L
         )
@@ -166,8 +166,8 @@ class DbMappersTest {
         val entity = domain.toEntity(serializer)
         val restored = entity.toDomain(serializer)
 
-        assertEquals("Rock/Animals", entity.targetRelativePath)
-        assertEquals(domain.copy(targetRelativePath = "Rock/Animals"), restored)
+        assertEquals("Rock/Field Notes", entity.targetRelativePath)
+        assertEquals(domain.copy(targetRelativePath = "Rock/Field Notes"), restored)
     }
 
     @Test(expected = IllegalArgumentException::class)
@@ -192,7 +192,7 @@ class DbMappersTest {
         assertEquals("", normalizeRelativePath(""))
         assertEquals("", normalizeRelativePath("/"))
         assertEquals("", normalizeRelativePath("  ///  "))
-        assertEquals("Rock/Pink Floyd/Live", normalizeRelativePath("/Rock//Pink Floyd\\ Live /"))
+        assertEquals("Rock/Open Archive/Live", normalizeRelativePath("/Rock//Open Archive\\ Live /"))
     }
 
     @Test

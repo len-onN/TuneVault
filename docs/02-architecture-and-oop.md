@@ -407,7 +407,7 @@ erDiagram
     MEDIA_ITEMS {
         long id PK
         string documentUri UK
-        string relativePath "'' = Pasta Geral, 'Rock/Floyd' = Subpasta"
+        string relativePath "'' = Pasta Geral, 'Ambient/OpenArchive' = Subpasta"
         string fileName
         string title
         string artist

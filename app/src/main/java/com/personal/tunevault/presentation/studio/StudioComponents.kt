@@ -1298,7 +1298,7 @@ fun PasteTracklistDialog(
                 OutlinedTextField(
                     value = state.rawText,
                     onValueChange = onTextChanged,
-                    placeholder = { Text("00:00 Speak to Me\n01:08 Breathe\n03:57 On the Run") },
+                    placeholder = { Text("00:00 Opening Theme\n01:08 Horizon\n03:57 Drift") },
                     minLines = 5,
                     maxLines = 10,
                     modifier = Modifier.fillMaxWidth()

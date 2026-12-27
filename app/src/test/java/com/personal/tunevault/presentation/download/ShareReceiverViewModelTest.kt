@@ -93,16 +93,16 @@ class ShareReceiverViewModelTest {
         advanceUntilIdle()
 
         viewModel.handleSharedText(
-            "Meu Vídeo no Firefox\nhttps://m.youtube.com/watch?v=dQw4w9WgXcQ&list=RDdQw4w9WgXcQ&pp=ygU"
+            "Meu Vídeo no Firefox\nhttps://m.youtube.com/watch?v=cc0TestVid1&list=RDcc0TestVid1&pp=ygU"
         )
         advanceUntilIdle()
 
         assertNull(viewModel.uiState.value.invalidUrlMessage)
         assertEquals(
-            "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
+            "https://www.youtube.com/watch?v=cc0TestVid1",
             viewModel.uiState.value.configState.canonicalUrl
         )
-        assertEquals("dQw4w9WgXcQ", viewModel.uiState.value.configState.youtubeId)
+        assertEquals("cc0TestVid1", viewModel.uiState.value.configState.youtubeId)
 
         viewModel.onModeSelected(DownloadMode.VIDEO)
         viewModel.events.test {
@@ -114,7 +114,7 @@ class ShareReceiverViewModelTest {
 
         val task = taskRepo.getTaskById("ff-1")
         assertNotNull(task)
-        assertEquals("https://www.youtube.com/watch?v=dQw4w9WgXcQ", task?.youtubeUrl)
+        assertEquals("https://www.youtube.com/watch?v=cc0TestVid1", task?.youtubeUrl)
         assertEquals(DownloadMode.VIDEO, task?.mode)
         assertEquals(listOf("ff-1" to false), scheduler.enqueued)
     }
@@ -211,13 +211,13 @@ class ShareReceiverViewModelTest {
         )
         advanceUntilIdle()
 
-        viewModel.handleSharedText("https://m.youtube.com/watch?v=dQw4w9WgXcQ")
+        viewModel.handleSharedText("https://m.youtube.com/watch?v=cc0TestVid1")
         runCurrent()
         quickDeferred.complete(
             AppResult.Success(
                 VideoQuickPreview(
-                    youtubeId = "dQw4w9WgXcQ",
-                    canonicalUrl = "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
+                    youtubeId = "cc0TestVid1",
+                    canonicalUrl = "https://www.youtube.com/watch?v=cc0TestVid1",
                     title = "Fast Overlay Title",
                     uploader = "Firefox Channel"
                 )
@@ -253,8 +253,8 @@ class ShareReceiverViewModelTest {
 
         val extractor = FakeDownloadExtractorGateway(
             videoInfo = VideoInfo(
-                youtubeId = "dQw4w9WgXcQ",
-                canonicalUrl = "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
+                youtubeId = "cc0TestVid1",
+                canonicalUrl = "https://www.youtube.com/watch?v=cc0TestVid1",
                 title = "Dubbed Firefox Video",
                 uploader = "Global Creator",
                 durationMs = 420_000L,
@@ -296,7 +296,7 @@ class ShareReceiverViewModelTest {
         )
         advanceUntilIdle()
 
-        viewModel.handleSharedText("https://m.youtube.com/watch?v=dQw4w9WgXcQ")
+        viewModel.handleSharedText("https://m.youtube.com/watch?v=cc0TestVid1")
         advanceUntilIdle()
 
         assertEquals(listOf("orig:en-US"), viewModel.uiState.value.configState.selectedAudioTrackKeys)

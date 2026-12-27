@@ -122,7 +122,7 @@ Ambiente para validar e ajustar cirurgicamente as minutagens contra o áudio rea
   - No primeiro uso, o usuário escolhe uma **Pasta Raiz Pública** via _Storage Access Framework_ (ex: `Music/TuneVault`), nunca ficando preso em `Android/data` (que é bloqueada pelos gerenciadores nativos no Android 13–16). O usuário também pode vincular pastas externas adicionais como "Pastas Monitoradas".
 - **RN-D02 (Pasta Geral, Subpastas e Gestão Completa de Pastas):**
   - Arquivos salvos sem subpasta ficam na **Pasta Geral** (raiz).
-  - Subpastas criadas no app (suportando múltiplos níveis, ex.: `Rock/Pink Floyd/Dark Side`) são diretórios reais no armazenamento do dispositivo.
+  - Subpastas criadas no app (suportando múltiplos níveis, ex.: `Ambient/Open Archive/Live Session`) são diretórios reais no armazenamento do dispositivo.
   - Tanto na aba _Pastas_ da Biblioteca quanto no Seletor Hierárquico (`RN-A03`), o usuário conta com _breadcrumbs_ (`Pasta Geral › Banda › Álbum`) e menu `⋮` em cada subpasta para:
     - **`+ Criar subpasta aqui`:** cria diretamente no nível aberto (sem exigir digitar `/`);
     - **`✏️ Renomear`:** renomeia o diretório real no SAF preservando **100% das Playlists e Capítulos** (via reconciliação/_Auto-Healing_) e atualizando rascunhos/tarefas pendentes;
@@ -199,13 +199,13 @@ A interface utiliza **Material 3 Adaptive (Jetpack Compose)** com tema escuro/cl
 |  Chips: [Todos] [🎵 Músicas] [🎬 Vídeos] |
 +------------------------------------------+
 |  📁 Pasta Geral (14 itens)          [▶]  |
-|  📁 Rock / Pink Floyd (2 álbuns)    [▶]  |
+|  📁 Ambient / Open Archive (2 sets) [▶]  |
 |  📁 Shows Ao Vivo (4 vídeos)        [▶]  |
 |  📁 Podcasts & Aulas (9 itens)      [▶]  |
 |                                    [+]   |
 |                                          |
 +------------------------------------------+
-| [Capa] Time - Pink Floyd       [⏮][⏸][⏭] |  <-- Mini-Player persistente
+| [Capa] Nocturne - Open Archive [⏮][⏸][⏭] |  <-- Mini-Player persistente
 +------------------------------------------+
 |  [📚 Bibl.] [⬇ Baixar] [✂ Estúdio] [⚙]   |  <-- NavigationBar inferior
 +------------------------------------------+
@@ -223,16 +223,16 @@ No tablet (Android 15/16), a `NavigationBar` inferior transforma-se automaticame
 
 ```text
 +------+-------------------------------+------------------------------------+
-|      | Biblioteca          [🔍] [⟳]  | 📁 Rock / Pink Floyd / Dark Side   |
+|      | Biblioteca          [🔍] [⟳]  | 📁 Ambient / Open Archive / Live   |
 | [📚] | [Tudo] [Pastas*] [Playlists]  | [▶ Tocar Pasta] [🔀 Aleatório]     |
 | Bibl.|-------------------------------|------------------------------------|
-|      | 📁 Pasta Geral           (14) | 01. Speak to Me              01:08 |
-| [⬇]  | 📂 Rock                       | 02. Breathe (In the Air)     02:49 |
-| Baix.|   ┣ 📁 Pink Floyd *      (19) | 03. On the Run               03:35 |
-|      |   ┗ 📁 Led Zeppelin      (12) | 04. Time  (Tocando 🔊)       06:53 |
-| [✂]  | 📁 Shows Ao Vivo          (4) | 05. The Great Gig in the Sky 04:44 |
+|      | 📁 Pasta Geral           (14) | 01. Opening Theme            01:08 |
+| [⬇]  | 📂 Ambient                    | 02. Horizon                  02:49 |
+| Baix.|   ┣ 📁 Open Archive *    (19) | 03. Drift                    03:35 |
+|      |   ┗ 📁 Acoustic CC       (12) | 04. Nocturne (Tocando 🔊)    06:53 |
+| [✂]  | 📁 Palestras & Aulas      (4) | 05. Interlude                04:44 |
 | Estú.| 📁 Podcasts & Aulas       (9) |------------------------------------|
-|      |                               | [Capa/Vídeo] 04. Time              |
+|      |                               | [Capa/Vídeo] 04. Nocturne          |
 | [⚙]  | [+ Nova Subpasta]             | ━━━●━━━━━━━━━━ 02:14 / 06:53       |
 | Ajus.|                               |    [🔀]  [⏮]   [⏸]   [⏭]  [🔁]     |
 +------+-------------------------------+------------------------------------+
@@ -242,19 +242,19 @@ No tablet (Android 15/16), a `NavigationBar` inferior transforma-se automaticame
 
 ```text
 +------+-------------------------------+------------------------------------+
-|      | ✂ Estúdio: Pink Floyd Album   | Tracklist (10 faixas)              |
+|      | ✂ Estúdio: Open Session (CC)  | Tracklist (10 faixas)              |
 | [📚] |-------------------------------| Importar: [YT Desc] [💬 Com.] [🎵MB]|
 |      | [   Prévia Áudio Local   ]    | [🪄 Alinhar aos Silêncios] [↩]     |
 | [⬇]  | ━━━━━|━━━━●━━|━━━━|━━━━━━     |------------------------------------|
-|      | 03:41.2 / 42:58.0   [⏸]       | #01 Speak to Me                    |
+|      | 03:41.2 / 42:58.0   [⏸]       | #01 Opening Theme                  |
 | [✂]* |                               |   Início: 00:03.5 [-.1][+.1] [▶In] |
 |      | Testando virada #02 -> #03    |   Fim:    01:11.0 [-.1][+.1] [▶Fim]|
 | [⚙]  | [⇄ Ouvir Transição (-3s/+4s)] |         [⇄ Testar Transição #1→#2] |
-|      |                               | #02 Breathe                        |
+|      |                               | #02 Horizon                        |
 |      | [x] Propagar ajuste (Cascata) |   Início: 01:11.2 [-.1][+.1]       |
 |      | Offset rápido: [-1s] [+1s]    |   Fim:    03:59.8 [-.1][+.1]       |
 |      |-------------------------------|------------------------------------|
-|      | Destino: 📁 Rock/Pink Floyd   | [x] Criar Playlist  [✂ FATIAR (10)]|
+|      | Destino: 📁 Open Archive      | [x] Criar Playlist  [✂ FATIAR (10)]|
 +------+-------------------------------+------------------------------------+
 ```
 

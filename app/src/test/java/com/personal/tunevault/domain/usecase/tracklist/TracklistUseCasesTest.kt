@@ -101,7 +101,7 @@ class TracklistUseCasesTest {
     fun `DiscoverTracklistsUseCase returns NotFound for unregistered source`() = runTest {
         val useCase = DiscoverTracklistsUseCase(emptySet())
 
-        val result = useCase(SegmentSource.MUSICBRAINZ, TracklistQuery(albumQuery = "Meddle"))
+        val result = useCase(SegmentSource.MUSICBRAINZ, TracklistQuery(albumQuery = "Echo Suite"))
 
         assertTrue(result is AppResult.Failure)
         assertTrue((result as AppResult.Failure).error is DomainError.NotFound)

@@ -89,8 +89,8 @@ class SlicingStudioViewModelTest {
         val draft = SlicingDraft(
             id = 1L,
             sourceFilePath = "/tmp/album.m4a",
-            sourceYoutubeUrl = "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
-            albumTitle = "Pink Floyd - Dark Side (Full Album)",
+            sourceYoutubeUrl = "https://www.youtube.com/watch?v=cc0TestVid1",
+            albumTitle = "Open Archive - Open Session (Full Album)",
             artistName = null,
             targetRelativePath = "Rock",
             segments = listOf(
@@ -142,8 +142,8 @@ class SlicingStudioViewModelTest {
                 TracklistCandidate(
                     providerLabel = "Descrição YT",
                     segments = listOf(
-                        TimeSegment("Speak", 0L, 60_000L, SegmentSource.YOUTUBE_DESCRIPTION),
-                        TimeSegment("Breathe", 60_000L, 180_000L, SegmentSource.YOUTUBE_DESCRIPTION)
+                        TimeSegment("Opening", 0L, 60_000L, SegmentSource.YOUTUBE_DESCRIPTION),
+                        TimeSegment("Horizon", 60_000L, 180_000L, SegmentSource.YOUTUBE_DESCRIPTION)
                     ),
                     source = SegmentSource.YOUTUBE_DESCRIPTION
                 )
@@ -165,8 +165,8 @@ class SlicingStudioViewModelTest {
                     providerLabel = "MusicBrainz: US 1973 CD (2 faixas)",
                     coverArtUrl = "https://coverartarchive.org/release/mbid-1/front-500",
                     segments = listOf(
-                        TimeSegment("Speak to Me", 0L, 62_000L, SegmentSource.MUSICBRAINZ),
-                        TimeSegment("Breathe", 62_000L, 190_000L, SegmentSource.MUSICBRAINZ)
+                        TimeSegment("Opening Theme", 0L, 62_000L, SegmentSource.MUSICBRAINZ),
+                        TimeSegment("Horizon", 62_000L, 190_000L, SegmentSource.MUSICBRAINZ)
                     ),
                     source = SegmentSource.MUSICBRAINZ,
                     releaseId = "mbid-1"
@@ -189,8 +189,8 @@ class SlicingStudioViewModelTest {
             releases = listOf(
                 AlbumReleaseSummary(
                     releaseId = "mbid-1",
-                    title = "Dark Side",
-                    artistName = "Pink Floyd",
+                    title = "Open Session",
+                    artistName = "Open Archive",
                     releaseYear = "1973",
                     country = "US",
                     mediaFormat = "CD",
@@ -204,8 +204,8 @@ class SlicingStudioViewModelTest {
                         providerLabel = "MusicBrainz: US 1973 CD (2 faixas)",
                         coverArtUrl = "https://coverartarchive.org/release/mbid-1/front-500",
                         segments = listOf(
-                            TimeSegment("Speak to Me", 0L, 62_000L, SegmentSource.MUSICBRAINZ),
-                            TimeSegment("Breathe", 62_000L, 190_000L, SegmentSource.MUSICBRAINZ)
+                            TimeSegment("Opening Theme", 0L, 62_000L, SegmentSource.MUSICBRAINZ),
+                            TimeSegment("Horizon", 62_000L, 190_000L, SegmentSource.MUSICBRAINZ)
                         ),
                         source = SegmentSource.MUSICBRAINZ,
                         releaseId = "mbid-1"
@@ -252,7 +252,7 @@ class SlicingStudioViewModelTest {
         // 2. Import from YouTube Description
         viewModel.onImportYoutubeDescription()
         advanceUntilIdle()
-        assertEquals(listOf("Speak", "Breathe"), viewModel.uiState.value.timeline.segments.map { it.title })
+        assertEquals(listOf("Opening", "Horizon"), viewModel.uiState.value.timeline.segments.map { it.title })
 
         // 3. Import from Comments
         viewModel.onOpenCommentsDialog()
@@ -264,8 +264,8 @@ class SlicingStudioViewModelTest {
 
         // 4. Import from MusicBrainz in 2 on-demand steps (search summaries -> fetch selected detail)
         viewModel.onOpenMusicBrainzDialog()
-        assertEquals("Pink Floyd", viewModel.uiState.value.musicBrainzDialog.artistQuery)
-        assertEquals("Dark Side", viewModel.uiState.value.musicBrainzDialog.albumQuery)
+        assertEquals("Open Archive", viewModel.uiState.value.musicBrainzDialog.artistQuery)
+        assertEquals("Open Session", viewModel.uiState.value.musicBrainzDialog.albumQuery)
         viewModel.onSearchMusicBrainz()
         advanceUntilIdle()
         assertEquals(1, releaseCatalog.searchCalls)
@@ -280,8 +280,8 @@ class SlicingStudioViewModelTest {
             "https://coverartarchive.org/release/mbid-1/front-500",
             viewModel.uiState.value.activeDraft?.coverArtPath
         )
-        assertEquals("Pink Floyd", viewModel.uiState.value.activeDraft?.artistName)
-        assertEquals("Dark Side", viewModel.uiState.value.activeDraft?.albumTitle)
+        assertEquals("Open Archive", viewModel.uiState.value.activeDraft?.artistName)
+        assertEquals("Open Session", viewModel.uiState.value.activeDraft?.albumTitle)
 
         // 5. Cascade nudge +1s on Track 1 start shifts both tracks
         viewModel.onAdjustSegmentStart(0, 1_000L)
@@ -352,8 +352,8 @@ class SlicingStudioViewModelTest {
         val draft = SlicingDraft(
             id = 1L,
             sourceFilePath = "/tmp/album.m4a",
-            albumTitle = "Wish You Were Here",
-            artistName = "Pink Floyd",
+            albumTitle = "Winter Acoustic Set",
+            artistName = "Open Archive",
             targetRelativePath = "Rock",
             segments = listOf(SliceSegment("s1", 1, "Existing", 0L, 60_000L))
         )
@@ -378,8 +378,8 @@ class SlicingStudioViewModelTest {
 
         val badRelease = AlbumReleaseSummary(
             releaseId = "mbid-incomplete",
-            title = "Wish You Were Here (Bootleg)",
-            artistName = "Pink Floyd",
+            title = "Winter Acoustic Set (Bootleg)",
+            artistName = "Open Archive",
             releaseYear = "1975",
             country = "US",
             mediaFormat = "Vinyl",
@@ -387,8 +387,8 @@ class SlicingStudioViewModelTest {
         )
         val goodRelease = AlbumReleaseSummary(
             releaseId = "mbid-good",
-            title = "Wish You Were Here",
-            artistName = "Pink Floyd",
+            title = "Winter Acoustic Set",
+            artistName = "Open Archive",
             releaseYear = "1975",
             country = "GB",
             mediaFormat = "CD",
@@ -467,8 +467,8 @@ class SlicingStudioViewModelTest {
                     providerLabel = "MusicBrainz: GB 1975 CD (2 faixas)",
                     coverArtUrl = goodRelease.coverArtUrl,
                     segments = listOf(
-                        TimeSegment("Shine On", 0L, 120_000L, SegmentSource.MUSICBRAINZ),
-                        TimeSegment("Welcome to the Machine", 120_000L, 240_000L, SegmentSource.MUSICBRAINZ)
+                        TimeSegment("Dawn Overture", 0L, 120_000L, SegmentSource.MUSICBRAINZ),
+                        TimeSegment("Signal Processing", 120_000L, 240_000L, SegmentSource.MUSICBRAINZ)
                     ),
                     source = SegmentSource.MUSICBRAINZ,
                     releaseId = "mbid-good"
@@ -478,7 +478,7 @@ class SlicingStudioViewModelTest {
         advanceUntilIdle()
 
         assertEquals(false, viewModel.uiState.value.musicBrainzDialog.isVisible)
-        assertEquals(listOf("Shine On", "Welcome to the Machine"), viewModel.uiState.value.timeline.segments.map { it.title })
+        assertEquals(listOf("Dawn Overture", "Signal Processing"), viewModel.uiState.value.timeline.segments.map { it.title })
         assertEquals(goodRelease.coverArtUrl, viewModel.uiState.value.activeDraft?.coverArtPath)
 
         previewController.release()
@@ -489,8 +489,8 @@ class SlicingStudioViewModelTest {
         val draft = SlicingDraft(
             id = 1L,
             sourceFilePath = "/tmp/album.m4a",
-            albumTitle = "Animals",
-            artistName = "Pink Floyd",
+            albumTitle = "Field Notes",
+            artistName = "Open Archive",
             targetRelativePath = "",
             segments = emptyList()
         )
@@ -575,10 +575,10 @@ class SlicingStudioViewModelTest {
         val draft = SlicingDraft(
             id = 1L,
             sourceFilePath = "/tmp/album.m4a",
-            albumTitle = "Dark Side (Full Album)",
-            artistName = "Pink Floyd",
+            albumTitle = "Open Session (Full Album)",
+            artistName = "Open Archive",
             targetRelativePath = "Rock",
-            segments = listOf(SliceSegment("s1", 1, "Speak", 0L, 60_000L))
+            segments = listOf(SliceSegment("s1", 1, "Opening", 0L, 60_000L))
         )
         val draftRepo = FakeStudioDraftRepo(listOf(draft))
         val mediaRepo = FakeStudioMediaRepo(emptyList())
@@ -629,33 +629,33 @@ class SlicingStudioViewModelTest {
 
         viewModel.openDraft(1L)
         advanceUntilIdle()
-        assertEquals("Pink Floyd/Dark Side", viewModel.uiState.value.suggestedExportFolderPath)
+        assertEquals("Open Archive/Open Session", viewModel.uiState.value.suggestedExportFolderPath)
 
         viewModel.onOpenExportDialog()
-        viewModel.onApplySuggestedExportFolder("Pink Floyd/Dark Side")
+        viewModel.onApplySuggestedExportFolder("Open Archive/Open Session")
         advanceUntilIdle()
-        assertEquals("Pink Floyd/Dark Side", viewModel.uiState.value.exportDialog.targetRelativePath)
-        assertTrue("Pink Floyd/Dark Side" in viewModel.uiState.value.stagedFolders)
+        assertEquals("Open Archive/Open Session", viewModel.uiState.value.exportDialog.targetRelativePath)
+        assertTrue("Open Archive/Open Session" in viewModel.uiState.value.stagedFolders)
         assertTrue(storage.createSubfolderCalls.isEmpty())
 
-        viewModel.onRenameFolder("Pink Floyd", "Floyd")
+        viewModel.onRenameFolder("Open Archive", "Archive")
         advanceUntilIdle()
         assertTrue(storage.renameSubfolderCalls.isEmpty())
-        assertEquals("Floyd/Dark Side", viewModel.uiState.value.exportDialog.targetRelativePath)
-        assertTrue("Floyd/Dark Side" in viewModel.uiState.value.availableFolders)
-        assertTrue("Floyd/Dark Side" in viewModel.uiState.value.stagedFolders)
-        assertTrue("Pink Floyd/Dark Side" !in viewModel.uiState.value.availableFolders)
+        assertEquals("Archive/Open Session", viewModel.uiState.value.exportDialog.targetRelativePath)
+        assertTrue("Archive/Open Session" in viewModel.uiState.value.availableFolders)
+        assertTrue("Archive/Open Session" in viewModel.uiState.value.stagedFolders)
+        assertTrue("Open Archive/Open Session" !in viewModel.uiState.value.availableFolders)
 
-        viewModel.onRequestDeleteFolder("Floyd/Dark Side")
+        viewModel.onRequestDeleteFolder("Archive/Open Session")
         advanceUntilIdle()
         assertTrue(storage.inspectSubfolderCalls.isEmpty())
 
-        viewModel.onConfirmDeleteFolder("Floyd/Dark Side", moveContentsToParent = false)
+        viewModel.onConfirmDeleteFolder("Archive/Open Session", moveContentsToParent = false)
         advanceUntilIdle()
         assertTrue(storage.deleteSubfolderCalls.isEmpty())
-        assertEquals("Floyd", viewModel.uiState.value.exportDialog.targetRelativePath)
-        assertTrue("Floyd/Dark Side" !in viewModel.uiState.value.availableFolders)
-        assertTrue("Floyd/Dark Side" !in viewModel.uiState.value.stagedFolders)
+        assertEquals("Archive", viewModel.uiState.value.exportDialog.targetRelativePath)
+        assertTrue("Archive/Open Session" !in viewModel.uiState.value.availableFolders)
+        assertTrue("Archive/Open Session" !in viewModel.uiState.value.stagedFolders)
 
         // Physical folder operations still delegate to SAF use cases.
         viewModel.onRenameFolder("Rock", "Classic Rock")

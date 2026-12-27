@@ -47,8 +47,8 @@ class TracklistProvidersTest {
         val provider = YoutubeMetadataTracklistProvider()
         val query = TracklistQuery(
             nativeChapters = listOf(
-                TimeSegment("Breathe", 65_000L, 234_000L, SegmentSource.YOUTUBE_NATIVE),
-                TimeSegment("Speak to Me", 0L, null, SegmentSource.YOUTUBE_NATIVE)
+                TimeSegment("Horizon", 65_000L, 234_000L, SegmentSource.YOUTUBE_NATIVE),
+                TimeSegment("Opening Theme", 0L, null, SegmentSource.YOUTUBE_NATIVE)
             ),
             rawDescription = "00:00 Wrong A\n02:00 Wrong B",
             totalDurationMs = 300_000L
@@ -60,10 +60,10 @@ class TracklistProvidersTest {
         val candidate = (result as AppResult.Success).data.single()
         assertEquals(SegmentSource.YOUTUBE_NATIVE, candidate.source)
         assertEquals(2, candidate.segments.size)
-        assertEquals("Speak to Me", candidate.segments[0].title)
+        assertEquals("Opening Theme", candidate.segments[0].title)
         assertEquals(0L, candidate.segments[0].startMs)
         assertEquals(65_000L, candidate.segments[0].endMs)
-        assertEquals("Breathe", candidate.segments[1].title)
+        assertEquals("Horizon", candidate.segments[1].title)
     }
 
     @Test
@@ -74,9 +74,9 @@ class TracklistProvidersTest {
             youtubeUrl = "https://m.youtube.com/watch?v=abc123def45&list=RDabc123def45",
             rawDescription = """
                 Full album upload!
-                00:00 Speak to Me
-                01:05 Breathe
-                03:54 On the Run
+                00:00 Opening Theme
+                01:05 Horizon
+                03:54 Drift
             """.trimIndent(),
             totalDurationMs = 600_000L
         )
@@ -98,8 +98,8 @@ class TracklistProvidersTest {
         val fakeExtractor = FakeVideoExtractorGateway(
             videoInfoResult = AppResult.Success(
                 VideoInfo(
-                    youtubeId = "dQw4w9WgXcQ",
-                    canonicalUrl = "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
+                    youtubeId = "cc0TestVid1",
+                    canonicalUrl = "https://www.youtube.com/watch?v=cc0TestVid1",
                     title = "Live Set",
                     durationMs = 300_000L,
                     chapters = listOf(
@@ -112,11 +112,11 @@ class TracklistProvidersTest {
         val provider = YoutubeMetadataTracklistProvider(fakeExtractor)
 
         val result = provider.discover(
-            TracklistQuery(youtubeUrl = "Check this\nhttps://m.youtube.com/watch?v=dQw4w9WgXcQ&pp=xyz")
+            TracklistQuery(youtubeUrl = "Check this\nhttps://m.youtube.com/watch?v=cc0TestVid1&pp=xyz")
         )
 
         assertTrue(result is AppResult.Success)
-        assertEquals("https://www.youtube.com/watch?v=dQw4w9WgXcQ", fakeExtractor.lastInfoUrl)
+        assertEquals("https://www.youtube.com/watch?v=cc0TestVid1", fakeExtractor.lastInfoUrl)
         val candidate = (result as AppResult.Success).data.single()
         assertEquals(SegmentSource.YOUTUBE_NATIVE, candidate.source)
         assertEquals(2, candidate.segments.size)
@@ -144,7 +144,7 @@ class TracklistProvidersTest {
                     VideoComment(
                         id = "c3",
                         author = "@RockFan",
-                        text = "Tracklist:\n00:00 Speak to Me\n01:05 Breathe\n03:54 On the Run",
+                        text = "Tracklist:\n00:00 Opening Theme\n01:05 Horizon\n03:54 Drift",
                         likeCount = 420,
                         isPinned = false
                     ),
@@ -169,7 +169,7 @@ class TracklistProvidersTest {
 
         val result = provider.discover(
             TracklistQuery(
-                youtubeUrl = "Pink Floyd\nhttps://youtu.be/abc123def45?si=tracking",
+                youtubeUrl = "Open Archive\nhttps://youtu.be/abc123def45?si=tracking",
                 totalDurationMs = 600_000L
             )
         )
@@ -236,7 +236,7 @@ class TracklistProvidersTest {
         val provider = MusicBrainzTracklistProvider(apiClient)
 
         val result = provider.discover(
-            TracklistQuery(artistQuery = "Pink Floyd", albumQuery = "The Dark Side of the Moon")
+            TracklistQuery(artistQuery = "Open Archive", albumQuery = "Open Session Suite")
         )
 
         assertTrue("Expected Success but got $result", result is AppResult.Success)
@@ -260,8 +260,8 @@ class TracklistProvidersTest {
         // Track 1: 65_000 -> 234_000
         assertEquals(65_000L, candidate.segments[1].startMs)
         assertEquals(234_000L, candidate.segments[1].endMs)
-        // Track 9 ("Eclipse"): uses recording.length fallback (124_000)
-        assertEquals("Eclipse", candidate.segments[9].title)
+        // Track 9 ("Closing Theme"): uses recording.length fallback (124_000)
+        assertEquals("Closing Theme", candidate.segments[9].title)
         assertEquals(124_000L, candidate.segments[9].durationMs)
         assertEquals(2_553_000L, candidate.segments[9].endMs)
     }
@@ -324,15 +324,15 @@ class TracklistProvidersTest {
         }
         val provider = MusicBrainzTracklistProvider(MusicBrainzApiClient(client, clock = { 0L }, delayFn = {}))
 
-        val result = provider.searchReleases(artist = "Pink Floyd", album = "Dark Side")
+        val result = provider.searchReleases(artist = "Open Archive", album = "Open Session")
 
         assertTrue("Expected Success but got $result", result is AppResult.Success)
         assertEquals(listOf("/ws/2/release"), paths)
         val summaries = (result as AppResult.Success).data
         assertEquals(2, summaries.size)
         assertEquals("f5093c06-23e3-404f-aeaa-40f72885ee3a", summaries[0].releaseId)
-        assertEquals("The Dark Side of the Moon", summaries[0].title)
-        assertEquals("Pink Floyd", summaries[0].artistName)
+        assertEquals("Open Session Suite", summaries[0].title)
+        assertEquals("Open Archive", summaries[0].artistName)
         assertEquals("1973", summaries[0].releaseYear)
         assertEquals("GB", summaries[0].country)
         assertEquals("Vinyl", summaries[0].mediaFormat)
@@ -461,7 +461,7 @@ class TracklistProvidersTest {
         assertEquals("Disco 2", inspection.candidates[1].discLabel)
         assertEquals("Todos os discos (2)", inspection.candidates[2].discLabel)
         assertEquals(1, inspection.recommendedIndex)
-        assertEquals(listOf("Hey You"), inspection.recommendedCandidate.segments.map { it.title })
+        assertEquals(listOf("Disc Two Theme"), inspection.recommendedCandidate.segments.map { it.title })
     }
 
     @Test
@@ -523,16 +523,16 @@ class TracklistProvidersTest {
         assertTrue((emptyResult as AppResult.Success).data.isEmpty())
 
         val pasted = """
-            01. In the Flesh? [00:00]
-            02. The Thin Ice [03:19]
-            03. Another Brick in the Wall, Pt. 1 - 05:48
+            01. Opening Prelude? [00:00]
+            02. Quiet Harbor [03:19]
+            03. Night Crossing, Pt. 1 - 05:48
         """.trimIndent()
         val result = provider.discover(TracklistQuery(pastedText = pasted, totalDurationMs = 540_000L))
         assertTrue(result is AppResult.Success)
         val candidate = (result as AppResult.Success).data.single()
         assertEquals(SegmentSource.USER_MANUAL, candidate.source)
         assertEquals("Texto colado (3 faixas)", candidate.providerLabel)
-        assertEquals("In the Flesh?", candidate.segments[0].title)
+        assertEquals("Opening Prelude?", candidate.segments[0].title)
         assertEquals(199_000L, candidate.segments[1].startMs)
         assertEquals(540_000L, candidate.segments[2].endMs)
     }
@@ -584,7 +584,7 @@ class TracklistProvidersTest {
         private val INCOMPLETE_RELEASE_JSON = """
             {
               "id": "b84ee12a-09ef-421b-82de-0441a926375b",
-              "title": "The Dark Side of the Moon",
+              "title": "Open Session Suite",
               "country": "US",
               "date": "1994",
               "media": [
@@ -592,8 +592,8 @@ class TracklistProvidersTest {
                   "position": 1,
                   "format": "CD",
                   "tracks": [
-                    { "position": 1, "title": "Speak to Me", "length": 65000 },
-                    { "position": 2, "title": "Breathe", "length": null }
+                    { "position": 1, "title": "Opening Theme", "length": 65000 },
+                    { "position": 2, "title": "Horizon", "length": null }
                   ]
                 }
               ]
@@ -671,15 +671,15 @@ class TracklistProvidersTest {
                   "position": 2,
                   "format": "CD",
                   "tracks": [
-                    { "position": 1, "title": "Hey You", "length": 180000 }
+                    { "position": 1, "title": "Disc Two Theme", "length": 180000 }
                   ]
                 },
                 {
                   "position": 1,
                   "format": "CD",
                   "tracks": [
-                    { "position": 2, "title": "The Thin Ice", "length": 120000 },
-                    { "position": 1, "title": "In the Flesh?", "length": 180000 }
+                    { "position": 2, "title": "Quiet Harbor", "length": 120000 },
+                    { "position": 1, "title": "Opening Prelude?", "length": 180000 }
                   ]
                 }
               ]

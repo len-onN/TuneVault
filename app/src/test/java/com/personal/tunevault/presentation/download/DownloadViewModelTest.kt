@@ -288,7 +288,7 @@ class DownloadViewModelTest {
         )
         val taskRepo = InMemoryDownloadTaskRepository()
         val scheduler = RecordingDownloadScheduler()
-        val storage = FakeDownloadStorageGateway(initialSubfolders = listOf("Pink Floyd", "Pink Floyd/Animals"))
+        val storage = FakeDownloadStorageGateway(initialSubfolders = listOf("Open Archive", "Open Archive/Field Notes"))
         val mediaRepo = FakeDownloadMediaRepository()
         val drafts = FakeSlicingDraftRepository()
         val idleSliceScheduler = object : AlbumSliceScheduler {
@@ -305,7 +305,7 @@ class DownloadViewModelTest {
             videoInfo = VideoInfo(
                 youtubeId = "xyz123abc45",
                 canonicalUrl = "https://www.youtube.com/watch?v=xyz123abc45",
-                title = "Pink Floyd - Wish You Were Here (Full Album)",
+                title = "Open Archive - Winter Acoustic Set (Full Album)",
                 uploader = "Classic Rock Channel",
                 durationMs = 2_600_000L
             )
@@ -335,33 +335,33 @@ class DownloadViewModelTest {
         viewModel.onSubmitUrl("https://www.youtube.com/watch?v=xyz123abc45")
         advanceUntilIdle()
         assertEquals(
-            "Pink Floyd/Wish You Were Here",
+            "Open Archive/Winter Acoustic Set",
             viewModel.uiState.value.configState.suggestedFolderPath
         )
 
-        viewModel.onApplySuggestedFolder("Pink Floyd/Wish You Were Here")
+        viewModel.onApplySuggestedFolder("Open Archive/Winter Acoustic Set")
         advanceUntilIdle()
-        assertEquals("Pink Floyd/Wish You Were Here", viewModel.uiState.value.configState.selectedRelativePath)
+        assertEquals("Open Archive/Winter Acoustic Set", viewModel.uiState.value.configState.selectedRelativePath)
         assertEquals(0, storage.createSubfolderCalls.size)
-        assertTrue("Pink Floyd/Wish You Were Here" in viewModel.uiState.value.configState.stagedFolders)
+        assertTrue("Open Archive/Winter Acoustic Set" in viewModel.uiState.value.configState.stagedFolders)
 
-        viewModel.onRenameFolder("Pink Floyd", "Floyd")
+        viewModel.onRenameFolder("Open Archive", "Archive")
         advanceUntilIdle()
-        assertEquals(listOf("Pink Floyd" to "Floyd"), storage.renameSubfolderCalls)
-        assertEquals("Floyd/Wish You Were Here", viewModel.uiState.value.configState.selectedRelativePath)
-        assertTrue("Floyd/Wish You Were Here" in viewModel.uiState.value.configState.availableFolders)
-        assertTrue("Floyd/Wish You Were Here" in viewModel.uiState.value.configState.stagedFolders)
-        assertFalse("Pink Floyd/Wish You Were Here" in viewModel.uiState.value.configState.availableFolders)
+        assertEquals(listOf("Open Archive" to "Archive"), storage.renameSubfolderCalls)
+        assertEquals("Archive/Winter Acoustic Set", viewModel.uiState.value.configState.selectedRelativePath)
+        assertTrue("Archive/Winter Acoustic Set" in viewModel.uiState.value.configState.availableFolders)
+        assertTrue("Archive/Winter Acoustic Set" in viewModel.uiState.value.configState.stagedFolders)
+        assertFalse("Open Archive/Winter Acoustic Set" in viewModel.uiState.value.configState.availableFolders)
 
-        viewModel.onRequestDeleteFolder("Floyd/Wish You Were Here")
+        viewModel.onRequestDeleteFolder("Archive/Winter Acoustic Set")
         advanceUntilIdle()
         assertTrue(storage.inspectSubfolderCalls.isEmpty())
-        viewModel.onConfirmDeleteFolder("Floyd/Wish You Were Here", moveContentsToParent = false)
+        viewModel.onConfirmDeleteFolder("Archive/Winter Acoustic Set", moveContentsToParent = false)
         advanceUntilIdle()
         assertTrue(storage.deleteSubfolderCalls.isEmpty())
-        assertEquals("Floyd", viewModel.uiState.value.configState.selectedRelativePath)
-        assertFalse("Floyd/Wish You Were Here" in viewModel.uiState.value.configState.availableFolders)
-        assertFalse("Floyd/Wish You Were Here" in viewModel.uiState.value.configState.stagedFolders)
+        assertEquals("Archive", viewModel.uiState.value.configState.selectedRelativePath)
+        assertFalse("Archive/Winter Acoustic Set" in viewModel.uiState.value.configState.availableFolders)
+        assertFalse("Archive/Winter Acoustic Set" in viewModel.uiState.value.configState.stagedFolders)
     }
 
     @Test
@@ -414,27 +414,27 @@ class DownloadViewModelTest {
         assertTrue(viewModel.uiState.value.configState.stagedFolders.isEmpty())
 
         // Create nested virtual folder and verify zero SAF writes.
-        viewModel.onCreateSubfolder("Pink Floyd/Animals")
+        viewModel.onCreateSubfolder("Open Archive/Field Notes")
         advanceUntilIdle()
-        assertEquals("Pink Floyd/Animals", viewModel.uiState.value.configState.selectedRelativePath)
-        assertEquals(setOf("Pink Floyd/Animals"), viewModel.uiState.value.configState.stagedFolders)
+        assertEquals("Open Archive/Field Notes", viewModel.uiState.value.configState.selectedRelativePath)
+        assertEquals(setOf("Open Archive/Field Notes"), viewModel.uiState.value.configState.stagedFolders)
         assertTrue(storage.createSubfolderCalls.isEmpty())
 
-        // Rename derived virtual parent "Pink Floyd" -> "Floyd" in memory.
-        viewModel.onRenameFolder("Pink Floyd", "Floyd")
+        // Rename derived virtual parent "Open Archive" -> "Archive" in memory.
+        viewModel.onRenameFolder("Open Archive", "Archive")
         advanceUntilIdle()
-        assertEquals("Floyd/Animals", viewModel.uiState.value.configState.selectedRelativePath)
-        assertEquals(setOf("Floyd/Animals"), viewModel.uiState.value.configState.stagedFolders)
+        assertEquals("Archive/Field Notes", viewModel.uiState.value.configState.selectedRelativePath)
+        assertEquals(setOf("Archive/Field Notes"), viewModel.uiState.value.configState.stagedFolders)
         assertTrue(storage.renameSubfolderCalls.isEmpty())
 
         // Sibling conflict with physical folder "Podcasts" is rejected in memory.
-        viewModel.onRenameFolder("Floyd", "Podcasts")
+        viewModel.onRenameFolder("Archive", "Podcasts")
         advanceUntilIdle()
         assertNotNull(viewModel.uiState.value.configState.folderManagement.errorMessage)
-        assertEquals(setOf("Floyd/Animals"), viewModel.uiState.value.configState.stagedFolders)
+        assertEquals(setOf("Archive/Field Notes"), viewModel.uiState.value.configState.stagedFolders)
 
-        // Inspect & delete virtual parent moving child to parent ("Animals").
-        viewModel.onRequestDeleteFolder("Floyd")
+        // Inspect & delete virtual parent moving child to parent ("Field Notes").
+        viewModel.onRequestDeleteFolder("Archive")
         advanceUntilIdle()
         assertTrue(storage.inspectSubfolderCalls.isEmpty())
         val prompt = viewModel.uiState.value.configState.folderManagement.deletePrompt
@@ -442,14 +442,14 @@ class DownloadViewModelTest {
         assertEquals(0, prompt.inspection.totalFileCount)
         assertEquals(1, prompt.inspection.totalSubfolderCount)
 
-        viewModel.onConfirmDeleteFolder("Floyd", moveContentsToParent = true)
+        viewModel.onConfirmDeleteFolder("Archive", moveContentsToParent = true)
         advanceUntilIdle()
         assertTrue(storage.deleteSubfolderCalls.isEmpty())
-        assertEquals("Animals", viewModel.uiState.value.configState.selectedRelativePath)
-        assertEquals(setOf("Animals"), viewModel.uiState.value.configState.stagedFolders)
+        assertEquals("Field Notes", viewModel.uiState.value.configState.selectedRelativePath)
+        assertEquals(setOf("Field Notes"), viewModel.uiState.value.configState.stagedFolders)
 
         // Delete remaining virtual folder completely.
-        viewModel.onConfirmDeleteFolder("Animals", moveContentsToParent = false)
+        viewModel.onConfirmDeleteFolder("Field Notes", moveContentsToParent = false)
         advanceUntilIdle()
         assertTrue(storage.deleteSubfolderCalls.isEmpty())
         assertEquals("", viewModel.uiState.value.configState.selectedRelativePath)
@@ -592,8 +592,8 @@ class DownloadViewModelTest {
         val playlistInfo = PlaylistInfo(
             playlistId = "OLAK5uy_test",
             canonicalUrl = "https://www.youtube.com/playlist?list=OLAK5uy_test",
-            title = "Album - Animals",
-            uploader = "Pink Floyd - Topic",
+            title = "Album - Field Notes",
+            uploader = "Open Archive - Topic",
             entries = listOf(
                 PlaylistEntryInfo(1, "trk00000001", "https://www.youtube.com/watch?v=trk00000001", "Track 1", durationMs = 60_000L),
                 PlaylistEntryInfo(2, "trk00000002", "https://www.youtube.com/watch?v=trk00000002", "Track 2", durationMs = 120_000L)
@@ -616,11 +616,11 @@ class DownloadViewModelTest {
             mode = DownloadMode.SINGLE_AUDIO,
             status = DownloadStatus.COMPLETED,
             batchId = "batch-old",
-            batchTitle = "Animals",
+            batchTitle = "Field Notes",
             sourcePlaylistUrl = "https://www.youtube.com/playlist?list=OLAK5uy_test",
-            targetRelativePath = "Pink Foyd/Animals",
-            albumOverride = "Animals Remaster",
-            artistOverride = "Pink Floyd",
+            targetRelativePath = "Open Archve/Field Notes",
+            albumOverride = "Field Notes Remaster",
+            artistOverride = "Open Archive",
             requestedQuality = AudioFormat.MP3.name,
             trackNumber = 1,
             trackTotal = 2
@@ -632,11 +632,11 @@ class DownloadViewModelTest {
             mode = DownloadMode.SINGLE_AUDIO,
             status = DownloadStatus.CANCELLED,
             batchId = "batch-old",
-            batchTitle = "Animals",
+            batchTitle = "Field Notes",
             sourcePlaylistUrl = "https://www.youtube.com/playlist?list=OLAK5uy_test",
-            targetRelativePath = "Pink Foyd/Animals",
-            albumOverride = "Animals Remaster",
-            artistOverride = "Pink Floyd",
+            targetRelativePath = "Open Archve/Field Notes",
+            albumOverride = "Field Notes Remaster",
+            artistOverride = "Open Archive",
             requestedQuality = AudioFormat.MP3.name,
             trackNumber = 2,
             trackTotal = 2
@@ -678,17 +678,17 @@ class DownloadViewModelTest {
         val cfg = viewModel.uiState.value.configState
         assertTrue(cfg.isPlaylistMode)
         assertEquals("https://www.youtube.com/playlist?list=OLAK5uy_test", cfg.playlistUrl)
-        assertEquals("Pink Foyd/Animals", cfg.selectedRelativePath)
-        assertTrue("Pink Foyd/Animals" in cfg.stagedFolders)
-        assertEquals("Animals Remaster", cfg.playlistAlbumTitleInput)
-        assertEquals("Pink Floyd", cfg.playlistArtistInput)
+        assertEquals("Open Archve/Field Notes", cfg.selectedRelativePath)
+        assertTrue("Open Archve/Field Notes" in cfg.stagedFolders)
+        assertEquals("Field Notes Remaster", cfg.playlistAlbumTitleInput)
+        assertEquals("Open Archive", cfg.playlistArtistInput)
         assertEquals(AudioFormat.MP3, cfg.selectedAudioFormat)
         assertEquals(setOf("b-cancel"), cfg.reconfiguringTaskIds)
         assertEquals(1, extractor.playlistInfoCalls)
 
-        viewModel.onRenameFolder("Pink Foyd", "Pink Floyd")
+        viewModel.onRenameFolder("Open Archve", "Open Archive")
         advanceUntilIdle()
-        assertEquals("Pink Floyd/Animals", viewModel.uiState.value.configState.selectedRelativePath)
+        assertEquals("Open Archive/Field Notes", viewModel.uiState.value.configState.selectedRelativePath)
         assertTrue(storage.renameSubfolderCalls.isEmpty())
 
         viewModel.onConfirmDownload()
@@ -699,7 +699,7 @@ class DownloadViewModelTest {
         assertNotNull(taskRepo.getTaskById("b-done"))
         val newTasks = taskRepo.getAllTasksSnapshot().filter { it.batchId != "batch-old" }
         assertEquals(2, newTasks.size)
-        assertTrue(newTasks.all { it.targetRelativePath == "Pink Floyd/Animals" })
+        assertTrue(newTasks.all { it.targetRelativePath == "Open Archive/Field Notes" })
     }
 
     @Test
@@ -791,9 +791,9 @@ class DownloadViewModelTest {
         val existingTrack = MediaItem(
             id = 5L,
             documentUri = "content://doc/t1",
-            relativePath = "Pink Floyd/Animals",
-            fileName = "01 - Pigs on the Wing 1.m4a",
-            title = "Pigs on the Wing 1",
+            relativePath = "Open Archive/Field Notes",
+            fileName = "01 - Prelude.m4a",
+            title = "Prelude",
             mediaType = MediaType.AUDIO,
             durationMs = 85_000L,
             fileSizeBytes = 1_000_000L,
@@ -802,14 +802,14 @@ class DownloadViewModelTest {
         )
         val mediaRepo = FakeDownloadMediaRepository(existingItems = listOf(existingTrack))
         val playlistInfo = PlaylistInfo(
-            playlistId = "OLAK5uy_animals",
-            canonicalUrl = "https://www.youtube.com/playlist?list=OLAK5uy_animals",
-            title = "Album - Animals",
-            uploader = "Pink Floyd - Topic",
+            playlistId = "OLAK5uy_fieldnotes",
+            canonicalUrl = "https://www.youtube.com/playlist?list=OLAK5uy_fieldnotes",
+            title = "Album - Field Notes",
+            uploader = "Open Archive - Topic",
             entries = listOf(
-                PlaylistEntryInfo(1, "trk00000001", "https://www.youtube.com/watch?v=trk00000001", "Pigs on the Wing 1", durationMs = 85_000L),
-                PlaylistEntryInfo(2, "trk00000002", "https://www.youtube.com/watch?v=trk00000002", "Dogs", durationMs = 1_024_000L),
-                PlaylistEntryInfo(3, "trk00000003", "https://www.youtube.com/watch?v=trk00000003", "Sheep", durationMs = 620_000L)
+                PlaylistEntryInfo(1, "trk00000001", "https://www.youtube.com/watch?v=trk00000001", "Prelude", durationMs = 85_000L),
+                PlaylistEntryInfo(2, "trk00000002", "https://www.youtube.com/watch?v=trk00000002", "Chapter One", durationMs = 1_024_000L),
+                PlaylistEntryInfo(3, "trk00000003", "https://www.youtube.com/watch?v=trk00000003", "Chapter Two", durationMs = 620_000L)
             )
         )
         val extractor = FakeDownloadExtractorGateway(playlistInfo = playlistInfo)
@@ -850,7 +850,7 @@ class DownloadViewModelTest {
         )
         advanceUntilIdle()
 
-        viewModel.onSubmitUrl("https://music.youtube.com/watch?v=trk00000002&list=OLAK5uy_animals")
+        viewModel.onSubmitUrl("https://music.youtube.com/watch?v=trk00000002&list=OLAK5uy_fieldnotes")
         advanceUntilIdle()
         assertTrue(viewModel.uiState.value.configState.isVideoInPlaylist)
         assertFalse(viewModel.uiState.value.configState.isPlaylistMode)
@@ -859,9 +859,9 @@ class DownloadViewModelTest {
         advanceUntilIdle()
         val cfg = viewModel.uiState.value.configState
         assertTrue(cfg.isPlaylistMode)
-        assertEquals("Animals", cfg.playlistAlbumTitleInput)
-        assertEquals("Pink Floyd", cfg.playlistArtistInput)
-        assertEquals("Pink Floyd/Animals", cfg.suggestedFolderPath)
+        assertEquals("Field Notes", cfg.playlistAlbumTitleInput)
+        assertEquals("Open Archive", cfg.playlistArtistInput)
+        assertEquals("Open Archive/Field Notes", cfg.suggestedFolderPath)
         // Track 1 already exists in library so only tracks 2 & 3 are pre-selected.
         assertEquals(setOf("trk00000002", "trk00000003"), cfg.selectedPlaylistEntryIds)
 
@@ -1037,8 +1037,8 @@ class DownloadViewModelTest {
                 VideoQuickPreview(
                     youtubeId = "abc123def45",
                     canonicalUrl = "https://www.youtube.com/watch?v=abc123def45",
-                    title = "Pink Floyd - Time",
-                    uploader = "Pink Floyd",
+                    title = "Open Archive - Nocturne",
+                    uploader = "Open Archive",
                     thumbnailUrl = "https://i.ytimg.com/vi/abc123def45/hqdefault.jpg"
                 )
             )
@@ -1048,9 +1048,9 @@ class DownloadViewModelTest {
         val partialState = viewModel.uiState.value.configState
         assertFalse(partialState.isInspecting)
         assertTrue(partialState.isRefiningMetadata)
-        assertEquals("Pink Floyd - Time", partialState.videoInfo?.title)
+        assertEquals("Open Archive - Nocturne", partialState.videoInfo?.title)
         assertEquals(true, partialState.videoInfo?.isPartialPreview)
-        assertEquals("Pink Floyd/Time", partialState.suggestedFolderPath)
+        assertEquals("Open Archive/Nocturne", partialState.suggestedFolderPath)
 
         // Full yt-dlp completes later: enriches duration, availableHeights & chapters.
         fullDeferred.complete(
@@ -1058,13 +1058,13 @@ class DownloadViewModelTest {
                 VideoInfo(
                     youtubeId = "abc123def45",
                     canonicalUrl = "https://www.youtube.com/watch?v=abc123def45",
-                    title = "Pink Floyd - Time (Remastered)",
-                    uploader = "Pink Floyd",
+                    title = "Open Archive - Nocturne (Remastered)",
+                    uploader = "Open Archive",
                     durationMs = 413_000L,
                     thumbnailUrl = "https://i.ytimg.com/vi/abc123def45/maxresdefault.jpg",
                     availableHeights = listOf(1080, 720, 480),
                     chapters = listOf(
-                        VideoChapterInfo("Clocks Intro", 0L, 120_000L),
+                        VideoChapterInfo("Ambient Intro", 0L, 120_000L),
                         VideoChapterInfo("Main Verse", 120_000L, 413_000L)
                     )
                 )
@@ -1182,8 +1182,8 @@ class DownloadViewModelTest {
                 VideoQuickPreview(
                     youtubeId = "abc123def45",
                     canonicalUrl = "https://www.youtube.com/watch?v=abc123def45",
-                    title = "Pink Floyd - Money",
-                    uploader = "Pink Floyd"
+                    title = "Open Archive - Pulse",
+                    uploader = "Open Archive"
                 )
             )
         )
@@ -1196,13 +1196,13 @@ class DownloadViewModelTest {
         assertFalse(state.isInspecting)
         assertFalse(state.isRefiningMetadata)
         assertNull("Must not pollute card with fatal error when quickPreview already succeeded", state.inspectError)
-        assertEquals("Pink Floyd - Money", state.videoInfo?.title)
-        assertEquals("Pink Floyd/Money", state.suggestedFolderPath)
+        assertEquals("Open Archive - Pulse", state.videoInfo?.title)
+        assertEquals("Open Archive/Pulse", state.suggestedFolderPath)
         assertTrue(state.canConfirm)
 
         viewModel.onConfirmDownload()
         advanceUntilIdle()
-        assertEquals("Pink Floyd - Money", taskRepo.getTaskById("prog-job-1")?.title)
+        assertEquals("Open Archive - Pulse", taskRepo.getTaskById("prog-job-1")?.title)
     }
 
     @Test

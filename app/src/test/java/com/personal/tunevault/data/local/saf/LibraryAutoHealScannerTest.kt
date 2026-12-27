@@ -65,9 +65,9 @@ class LibraryAutoHealScannerTest {
     fun `fast-path skips hashing and metadata extraction for unchanged files`() = runTest {
         val item = seedMedia(
             id = 10L,
-            uri = "content://saf/doc/time.m4a",
-            relativePath = "Rock/Pink Floyd",
-            fileName = "04 - Time.m4a",
+            uri = "content://saf/doc/nocturne.m4a",
+            relativePath = "Rock/Open Archive",
+            fileName = "04 - Nocturne.m4a",
             sizeBytes = 6_500_000L,
             hash = "hash_time_04"
         )
@@ -102,9 +102,9 @@ class LibraryAutoHealScannerTest {
     fun `external move to another subfolder heals location while preserving mediaId playlists and chapters`() = runTest {
         val original = seedMedia(
             id = 42L,
-            uri = "content://saf/doc/root/time.m4a",
+            uri = "content://saf/doc/root/nocturne.m4a",
             relativePath = "",
-            fileName = "Time.m4a",
+            fileName = "Nocturne.m4a",
             sizeBytes = 8_123_456L,
             hash = "sha256_time_fp",
             sourceYoutubeId = "yt_abc12345",
@@ -117,14 +117,14 @@ class LibraryAutoHealScannerTest {
         val chapterMediaIds = listOf(42L, 42L)
 
         // User moved the file in Samsung My Files to a new subfolder with a brand-new SAF URI.
-        val movedUri = "content://saf/doc/rock_floyd/time.m4a"
+        val movedUri = "content://saf/doc/rock_archive/nocturne.m4a"
         storage.setRootFiles(
             primaryRootUri,
             listOf(
                 SafFileEntry(
                     documentUri = movedUri,
-                    relativePath = "Rock/Pink Floyd",
-                    fileName = "Time.m4a",
+                    relativePath = "Rock/Open Archive",
+                    fileName = "Nocturne.m4a",
                     fileSizeBytes = original.fileSizeBytes,
                     mediaType = MediaType.AUDIO
                 )
@@ -147,8 +147,8 @@ class LibraryAutoHealScannerTest {
         assertNotNull(healed)
         assertEquals(42L, healed!!.id)
         assertEquals(movedUri, healed.documentUri)
-        assertEquals("Rock/Pink Floyd", healed.relativePath)
-        assertEquals("Time.m4a", healed.fileName)
+        assertEquals("Rock/Open Archive", healed.relativePath)
+        assertEquals("Nocturne.m4a", healed.fileName)
         assertFalse(healed.isMissing)
         assertEquals("yt_abc12345", healed.sourceYoutubeId)
         assertEquals("00:00 Intro\n02:15 Solo", healed.rawDescription)
@@ -167,10 +167,10 @@ class LibraryAutoHealScannerTest {
             uri = "content://saf/doc/old_name.mp4",
             relativePath = "Shows",
             fileName = "live_raw.mp4",
-            title = "Live at Pompeii",
+            title = "Live Commons Session",
             mediaType = MediaType.VIDEO,
             sizeBytes = 500_000_000L,
-            hash = "sha256_pompeii_fp"
+            hash = "sha256_commons_fp"
         )
 
         val renamedUri = "content://saf/doc/new_name.mp4"
@@ -180,7 +180,7 @@ class LibraryAutoHealScannerTest {
                 SafFileEntry(
                     documentUri = renamedUri,
                     relativePath = "Shows",
-                    fileName = "Pink Floyd - Live at Pompeii (1972).mp4",
+                    fileName = "Open Archive - Live Commons Session (2024).mp4",
                     fileSizeBytes = original.fileSizeBytes,
                     mediaType = MediaType.VIDEO
                 )
@@ -197,8 +197,8 @@ class LibraryAutoHealScannerTest {
         val updated = repository.getMediaById(77L)!!
         assertEquals(77L, updated.id)
         assertEquals(renamedUri, updated.documentUri)
-        assertEquals("Pink Floyd - Live at Pompeii (1972).mp4", updated.fileName)
-        assertEquals("Live at Pompeii", updated.title)
+        assertEquals("Open Archive - Live Commons Session (2024).mp4", updated.fileName)
+        assertEquals("Live Commons Session", updated.title)
         assertFalse(updated.isMissing)
     }
 
@@ -212,7 +212,7 @@ class LibraryAutoHealScannerTest {
             listOf(
                 SafFileEntry(
                     documentUri = taggedUri,
-                    relativePath = "/Jazz/Miles/",
+                    relativePath = "/Jazz/Quartet/",
                     fileName = "01 - So What.mp3",
                     fileSizeBytes = 9_000_000L,
                     mediaType = MediaType.AUDIO
@@ -231,7 +231,7 @@ class LibraryAutoHealScannerTest {
         storage.metadataByUri[taggedUri] = AppResult.Success(
             LocalMediaMetadata(
                 title = "So What",
-                artist = "Miles Davis",
+                artist = "Open Quartet",
                 album = "Kind of Blue",
                 trackNumber = 1,
                 durationMs = 562_000L,
@@ -252,9 +252,9 @@ class LibraryAutoHealScannerTest {
         assertEquals(0, report.missingCount)
 
         val tagged = repository.getMediaByDocumentUri(taggedUri)!!
-        assertEquals("Jazz/Miles", tagged.relativePath)
+        assertEquals("Jazz/Quartet", tagged.relativePath)
         assertEquals("So What", tagged.title)
-        assertEquals("Miles Davis", tagged.artist)
+        assertEquals("Open Quartet", tagged.artist)
         assertEquals("Kind of Blue", tagged.album)
         assertEquals(1, tagged.trackNumber)
         assertEquals(562_000L, tagged.durationMs)

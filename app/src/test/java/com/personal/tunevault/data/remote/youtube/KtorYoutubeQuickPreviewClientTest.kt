@@ -48,8 +48,8 @@ class KtorYoutubeQuickPreviewClientTest {
             jsonResponse(
                 """
                 {
-                  "title": "Pink Floyd - Time (Official Audio)",
-                  "author_name": "Pink Floyd",
+                  "title": "Open Archive - Nocturne (Official Audio)",
+                  "author_name": "Open Archive",
                   "thumbnail_url": "https://i.ytimg.com/vi/abc123def45/hqdefault.jpg"
                 }
                 """.trimIndent()
@@ -67,8 +67,8 @@ class KtorYoutubeQuickPreviewClientTest {
         val preview = (result as AppResult.Success).data
         assertEquals("abc123def45", preview.youtubeId)
         assertEquals("https://www.youtube.com/watch?v=abc123def45", preview.canonicalUrl)
-        assertEquals("Pink Floyd - Time (Official Audio)", preview.title)
-        assertEquals("Pink Floyd", preview.uploader)
+        assertEquals("Open Archive - Nocturne (Official Audio)", preview.title)
+        assertEquals("Open Archive", preview.uploader)
         assertEquals("https://i.ytimg.com/vi/abc123def45/hqdefault.jpg", preview.thumbnailUrl)
 
         val partialInfo = preview.toPartialVideoInfo()

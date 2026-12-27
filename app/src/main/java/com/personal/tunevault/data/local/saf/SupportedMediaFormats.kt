@@ -92,7 +92,7 @@ object SupportedMediaFormats {
     }
 
     /**
-     * Normalizes a relative SAF folder path (`""` for root / Pasta Geral, `"Rock/Pink Floyd"` for subfolders)
+     * Normalizes a relative SAF folder path (`""` for root / Pasta Geral, `"Ambient/Open Session"` for subfolders)
      * and strips traversal segments (`.`, `..`).
      */
     fun normalizeRelativePath(rawPath: String): String =
