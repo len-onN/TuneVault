@@ -30,6 +30,9 @@ android {
 
     buildTypes {
         release {
+            // Personal-use MVP signing: reuses local debug.keystore so release APKs install
+            // directly and update over existing debug builds (switch to a release keystore if publishing).
+            signingConfig = signingConfigs.getByName("debug")
             isMinifyEnabled = true
             isShrinkResources = true
             proguardFiles(
