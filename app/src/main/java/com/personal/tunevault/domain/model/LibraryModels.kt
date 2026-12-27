@@ -1,5 +1,7 @@
 package com.personal.tunevault.domain.model
 
+import com.personal.tunevault.domain.util.AudioQualityClassifier
+
 /**
  * Indexed offline media item stored in a public SAF folder.
  * `relativePath == ""` represents the root ("Pasta Geral").
@@ -23,7 +25,9 @@ data class MediaItem(
     val lastPlayedPositionMs: Long = 0L,
     val chapterCount: Int = 0,
     val isMissing: Boolean = false,
-    val createdAtEpochMs: Long = 0L
+    val createdAtEpochMs: Long = 0L,
+    val audioCodec: String? = null,
+    val audioBitrateKbps: Int? = null
 ) {
     init {
         require(durationMs >= 0L) { "durationMs cannot be negative: $durationMs" }
@@ -39,6 +43,15 @@ data class MediaItem(
 
     val hasChapters: Boolean
         get() = chapterCount > 0
+
+    val audioQualityTier: AudioQualityTier
+        get() = AudioQualityClassifier.classify(audioCodec, audioBitrateKbps)
+
+    val compactQualityLabel: String?
+        get() = AudioQualityClassifier.formatBadge(audioCodec, audioBitrateKbps, audioQualityTier)
+
+    val detailedQualityLabel: String?
+        get() = AudioQualityClassifier.formatDetailedLabel(audioCodec, audioBitrateKbps, audioQualityTier)
 }
 
 /**

@@ -59,6 +59,10 @@ class AudioQualityClassifierTest {
         assertEquals(AudioQualityTier.UNKNOWN, AudioQualityClassifier.classify("", 0))
         assertEquals(AudioQualityTier.UNKNOWN, AudioQualityClassifier.classify("OPUS", null))
         assertEquals(AudioQualityTier.UNKNOWN, AudioQualityClassifier.classify("AAC", null))
+        assertEquals(AudioQualityTier.UNKNOWN, AudioQualityClassifier.classify("UNKNOWN", null))
+        assertNull(AudioQualityClassifier.normalizeCodec("UNKNOWN"))
+        assertNull(AudioQualityClassifier.formatBadge("UNKNOWN", null))
+        assertNull(AudioQualityClassifier.formatDetailedLabel("UNKNOWN", null))
     }
 
     @Test

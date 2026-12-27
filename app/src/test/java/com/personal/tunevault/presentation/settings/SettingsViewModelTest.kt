@@ -1,6 +1,7 @@
 package com.personal.tunevault.presentation.settings
 
 import com.personal.tunevault.core.common.AppResult
+import com.personal.tunevault.core.common.DispatcherProvider
 import com.personal.tunevault.core.common.DomainError
 import com.personal.tunevault.domain.model.AudioFormat
 import com.personal.tunevault.domain.model.DiagnosticCategory
@@ -10,7 +11,10 @@ import com.personal.tunevault.domain.model.DownloadProgress
 import com.personal.tunevault.domain.model.DownloadRequest
 import com.personal.tunevault.domain.model.ExtractorUpdateStatus
 import com.personal.tunevault.domain.model.LocalMediaMetadata
+import com.personal.tunevault.domain.model.MediaItem
+import com.personal.tunevault.domain.model.MediaType
 import com.personal.tunevault.domain.model.MonitoredRoot
+import com.personal.tunevault.domain.model.PlayScope
 import com.personal.tunevault.domain.model.ReconciliationReport
 import com.personal.tunevault.domain.model.SafFileEntry
 import com.personal.tunevault.domain.model.SubfolderInspection
@@ -19,19 +23,28 @@ import com.personal.tunevault.domain.model.VideoComment
 import com.personal.tunevault.domain.model.VideoInfo
 import com.personal.tunevault.domain.model.VideoQuality
 import com.personal.tunevault.domain.repository.DiagnosticLogRepository
+import com.personal.tunevault.domain.repository.MediaRepository
 import com.personal.tunevault.domain.service.LibraryScannerGateway
 import com.personal.tunevault.domain.service.StorageGateway
 import com.personal.tunevault.domain.service.VideoExtractorGateway
 import com.personal.tunevault.domain.usecase.ReconcileLibraryUseCase
 import com.personal.tunevault.domain.usecase.download.UpdateExtractorUseCase
+import com.personal.tunevault.domain.usecase.storage.AuditLibraryAudioQualityUseCase
 import com.personal.tunevault.domain.usecase.storage.ConfigureMonitoredRootUseCase
 import com.personal.tunevault.domain.usecase.storage.InMemoryPreferencesRepository
 import com.personal.tunevault.domain.usecase.storage.InMemoryRootsMediaRepository
 import com.personal.tunevault.testing.MainDispatcherRule
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.emptyFlow
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.test.advanceUntilIdle
+import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
@@ -76,7 +89,12 @@ class SettingsViewModelTest {
             ),
             updateExtractorUseCase = UpdateExtractorUseCase(extractor, prefsRepo),
             videoExtractorGateway = extractor,
-            diagnosticLogRepository = FakeSettingsDiagnosticLogRepository()
+            diagnosticLogRepository = FakeSettingsDiagnosticLogRepository(),
+            auditLibraryAudioQualityUseCase = AuditLibraryAudioQualityUseCase(
+                mediaRepository = mediaRepo,
+                storageGateway = FakeSettingsStorageGateway(),
+                dispatchers = SettingsTestDispatchers
+            )
         )
         advanceUntilIdle()
 
@@ -125,7 +143,12 @@ class SettingsViewModelTest {
             ),
             updateExtractorUseCase = UpdateExtractorUseCase(extractor, prefsRepo),
             videoExtractorGateway = extractor,
-            diagnosticLogRepository = FakeSettingsDiagnosticLogRepository()
+            diagnosticLogRepository = FakeSettingsDiagnosticLogRepository(),
+            auditLibraryAudioQualityUseCase = AuditLibraryAudioQualityUseCase(
+                mediaRepository = mediaRepo,
+                storageGateway = FakeSettingsStorageGateway(),
+                dispatchers = SettingsTestDispatchers
+            )
         )
         advanceUntilIdle()
 
@@ -160,7 +183,12 @@ class SettingsViewModelTest {
             ),
             updateExtractorUseCase = UpdateExtractorUseCase(extractor, prefsRepo),
             videoExtractorGateway = extractor,
-            diagnosticLogRepository = FakeSettingsDiagnosticLogRepository()
+            diagnosticLogRepository = FakeSettingsDiagnosticLogRepository(),
+            auditLibraryAudioQualityUseCase = AuditLibraryAudioQualityUseCase(
+                mediaRepository = mediaRepo,
+                storageGateway = FakeSettingsStorageGateway(),
+                dispatchers = SettingsTestDispatchers
+            )
         )
 
         viewModel.onPrimaryRootPicked("content://tree/Main")
@@ -247,7 +275,12 @@ class SettingsViewModelTest {
             ),
             updateExtractorUseCase = UpdateExtractorUseCase(extractor, prefsRepo),
             videoExtractorGateway = extractor,
-            diagnosticLogRepository = logRepo
+            diagnosticLogRepository = logRepo,
+            auditLibraryAudioQualityUseCase = AuditLibraryAudioQualityUseCase(
+                mediaRepository = mediaRepo,
+                storageGateway = FakeSettingsStorageGateway(),
+                dispatchers = SettingsTestDispatchers
+            )
         )
         advanceUntilIdle()
 
@@ -287,6 +320,139 @@ class SettingsViewModelTest {
         assertNull(viewModel.uiState.value.selectedDiagnosticEntry)
         assertEquals("Histórico de diagnóstico limpo.", viewModel.uiState.value.diagnosticInfoMessage)
     }
+
+    @Test
+    fun `audio quality audit reports counts clears pending and supports cancellation`() = runTest {
+        val prefsRepo = InMemoryPreferencesRepository(UserPreferences(primaryRootUri = "content://tree/Main"))
+        val mediaRepo = FakeSettingsAuditMediaRepository(
+            listOf(
+                MediaItem(1L, "content://doc/1", "", "a.opus", "A", mediaType = MediaType.AUDIO, durationMs = 100_000L, fileSizeBytes = 1000L, partialHashHex = "h1"),
+                MediaItem(2L, "content://doc/2", "", "b.m4a", "B", mediaType = MediaType.AUDIO, durationMs = 100_000L, fileSizeBytes = 1000L, partialHashHex = "h2")
+            )
+        )
+        val extractor = FakeVideoExtractorGateway()
+        val storage = FakeSettingsStorageGateway(
+            metadataByUri = mapOf(
+                "content://doc/1" to AppResult.Success(LocalMediaMetadata("A", null, null, null, 100_000L, "OPUS", 160)),
+                "content://doc/2" to AppResult.Success(LocalMediaMetadata("B", null, null, null, 100_000L, "HE-AAC", 48))
+            )
+        )
+
+        val viewModel = SettingsViewModel(
+            preferencesRepository = prefsRepo,
+            mediaRepository = mediaRepo,
+            configureMonitoredRootUseCase = ConfigureMonitoredRootUseCase(storage, mediaRepo, prefsRepo),
+            reconcileLibraryUseCase = ReconcileLibraryUseCase(object : LibraryScannerGateway {
+                override suspend fun scanAndReconcile() = AppResult.Success(ReconciliationReport(0, 0, 0, 0, 0))
+            }),
+            updateExtractorUseCase = UpdateExtractorUseCase(extractor, prefsRepo),
+            videoExtractorGateway = extractor,
+            diagnosticLogRepository = FakeSettingsDiagnosticLogRepository(),
+            auditLibraryAudioQualityUseCase = AuditLibraryAudioQualityUseCase(
+                mediaRepository = mediaRepo,
+                storageGateway = storage,
+                dispatchers = SettingsTestDispatchers
+            )
+        )
+        advanceUntilIdle()
+
+        assertEquals(2, viewModel.uiState.value.pendingAudioAuditCount)
+
+        viewModel.onStartAudioQualityAudit()
+        advanceUntilIdle()
+
+        assertEquals(false, viewModel.uiState.value.isAuditingAudioQuality)
+        assertEquals(0, viewModel.uiState.value.pendingAudioAuditCount)
+        val report = viewModel.uiState.value.lastAudioAuditReport
+        assertNotNull(report)
+        assertEquals(2, report!!.inspectedCount)
+        assertEquals(1, report.highOrStandardCount)
+        assertEquals(1, report.lowQualityCount)
+        assertEquals(0, report.unreadableOrSkippedCount)
+
+        // Cancellation test with a suspended metadata call
+        val gate = CompletableDeferred<AppResult<LocalMediaMetadata, DomainError>>()
+        val slowMediaRepo = FakeSettingsAuditMediaRepository(
+            listOf(
+                MediaItem(10L, "content://doc/10", "", "slow.opus", "Slow", mediaType = MediaType.AUDIO, durationMs = 100_000L, fileSizeBytes = 1000L, partialHashHex = "h10")
+            )
+        )
+        val slowStorage = FakeSettingsStorageGateway(deferredByUri = mapOf("content://doc/10" to gate))
+        val slowViewModel = SettingsViewModel(
+            preferencesRepository = prefsRepo,
+            mediaRepository = slowMediaRepo,
+            configureMonitoredRootUseCase = ConfigureMonitoredRootUseCase(slowStorage, slowMediaRepo, prefsRepo),
+            reconcileLibraryUseCase = ReconcileLibraryUseCase(object : LibraryScannerGateway {
+                override suspend fun scanAndReconcile() = AppResult.Success(ReconciliationReport(0, 0, 0, 0, 0))
+            }),
+            updateExtractorUseCase = UpdateExtractorUseCase(extractor, prefsRepo),
+            videoExtractorGateway = extractor,
+            diagnosticLogRepository = FakeSettingsDiagnosticLogRepository(),
+            auditLibraryAudioQualityUseCase = AuditLibraryAudioQualityUseCase(
+                mediaRepository = slowMediaRepo,
+                storageGateway = slowStorage,
+                dispatchers = SettingsTestDispatchers
+            )
+        )
+        runCurrent()
+        slowViewModel.onStartAudioQualityAudit()
+        runCurrent()
+        assertTrue(slowViewModel.uiState.value.isAuditingAudioQuality)
+
+        slowViewModel.onCancelAudioQualityAudit()
+        runCurrent()
+        assertEquals(false, slowViewModel.uiState.value.isAuditingAudioQuality)
+        assertEquals(1, slowViewModel.uiState.value.pendingAudioAuditCount)
+        gate.complete(AppResult.Success(LocalMediaMetadata("Slow", null, null, null, 100_000L, "OPUS", 160)))
+        advanceUntilIdle()
+        assertEquals(1, slowViewModel.uiState.value.pendingAudioAuditCount)
+    }
+}
+
+private object SettingsTestDispatchers : DispatcherProvider {
+    override val main: CoroutineDispatcher = Dispatchers.Unconfined
+    override val io: CoroutineDispatcher = Dispatchers.Unconfined
+    override val default: CoroutineDispatcher = Dispatchers.Unconfined
+    override val unconfined: CoroutineDispatcher = Dispatchers.Unconfined
+}
+
+private class FakeSettingsAuditMediaRepository(initial: List<MediaItem>) : MediaRepository {
+    private val items = MutableStateFlow(initial)
+    private val roots = MutableStateFlow<List<MonitoredRoot>>(emptyList())
+
+    override fun observeAllMedia(mediaTypeFilter: MediaType?, includeMissing: Boolean): Flow<List<MediaItem>> = items
+    override fun observeMediaByFolder(relativePath: String, includeSubfolders: Boolean, mediaTypeFilter: MediaType?): Flow<List<MediaItem>> = items
+    override fun observeMediaById(mediaId: Long): Flow<MediaItem?> = items.map { list -> list.firstOrNull { it.id == mediaId } }
+    override fun searchMedia(query: String, mediaTypeFilter: MediaType?): Flow<List<MediaItem>> = items
+    override fun observeDistinctFolderPaths(): Flow<List<String>> = emptyFlow()
+    override fun observeMonitoredRoots(): Flow<List<MonitoredRoot>> = roots
+    override suspend fun getMediaById(mediaId: Long): MediaItem? = items.value.firstOrNull { it.id == mediaId }
+    override suspend fun getMediaByDocumentUri(documentUri: String): MediaItem? = items.value.firstOrNull { it.documentUri == documentUri }
+    override suspend fun getAllMediaSnapshot(includeMissing: Boolean): List<MediaItem> = items.value
+    override suspend fun getMediaForScope(scope: PlayScope): List<MediaItem> = items.value
+    override suspend fun upsertMedia(item: MediaItem): Long = item.id
+    override suspend fun upsertAllMedia(items: List<MediaItem>): List<Long> = items.map { it.id }
+    override suspend fun updateMediaLocation(mediaId: Long, documentUri: String, relativePath: String, fileName: String, isMissing: Boolean) = Unit
+    override suspend fun updateRelativePathPrefix(oldPrefix: String, newPrefix: String): Int = 0
+    override suspend fun markMissing(mediaIds: List<Long>, isMissing: Boolean) = Unit
+    override suspend fun updateLastPlayedPosition(mediaId: Long, positionMs: Long) = Unit
+    override suspend fun updateRawDescription(mediaId: Long, rawDescription: String?) = Unit
+    override fun observeMissingAudioQualityCount(): Flow<Int> =
+        items.map { list -> list.count { !it.isMissing && it.audioCodec == null && it.audioBitrateKbps == null } }
+    override suspend fun getItemsMissingAudioQuality(limit: Int): List<MediaItem> =
+        items.value.filter { !it.isMissing && it.audioCodec == null && it.audioBitrateKbps == null }.take(limit)
+    override suspend fun updateAudioQuality(mediaId: Long, audioCodec: String?, audioBitrateKbps: Int?) {
+        items.update { list ->
+            list.map { if (it.id == mediaId) it.copy(audioCodec = audioCodec, audioBitrateKbps = audioBitrateKbps) else it }
+        }
+    }
+    override suspend fun deleteMediaById(mediaId: Long) = Unit
+    override suspend fun deleteMediaByFolderPrefix(relativePathPrefix: String): Int = 0
+    override suspend fun deleteMissingMedia(): Int = 0
+    override suspend fun getMonitoredRootsSnapshot(): List<MonitoredRoot> = roots.value
+    override suspend fun upsertMonitoredRoot(root: MonitoredRoot): Long = root.id
+    override suspend fun deleteMonitoredRoot(rootId: Long) = Unit
+    override suspend fun setPrimaryRoot(rootId: Long) = Unit
 }
 
 private class FakeSettingsDiagnosticLogRepository(
@@ -332,7 +498,10 @@ private class FakeVideoExtractorGateway(
     override suspend fun getExtractorVersion(): String? = initialVersion
 }
 
-private class FakeSettingsStorageGateway : StorageGateway {
+private class FakeSettingsStorageGateway(
+    private val metadataByUri: Map<String, AppResult<LocalMediaMetadata, DomainError>> = emptyMap(),
+    private val deferredByUri: Map<String, CompletableDeferred<AppResult<LocalMediaMetadata, DomainError>>> = emptyMap()
+) : StorageGateway {
     override suspend fun persistTreePermission(treeUri: String): AppResult<MonitoredRoot, DomainError> =
         AppResult.Success(
             MonitoredRoot(
@@ -377,6 +546,8 @@ private class FakeSettingsStorageGateway : StorageGateway {
     override suspend fun computeFastContentHash(documentUri: String, fileSizeBytes: Long): AppResult<String, DomainError> =
         error("Not used")
 
-    override suspend fun extractLocalMetadata(documentUri: String): AppResult<LocalMediaMetadata, DomainError> =
-        error("Not used")
+    override suspend fun extractLocalMetadata(documentUri: String): AppResult<LocalMediaMetadata, DomainError> {
+        deferredByUri[documentUri]?.let { return it.await() }
+        return metadataByUri[documentUri] ?: error("Not used")
+    }
 }

@@ -2,6 +2,7 @@ package com.personal.tunevault.presentation.studio
 
 import com.personal.tunevault.domain.model.AlbumReleaseSummary
 import com.personal.tunevault.domain.model.AudioFormat
+import com.personal.tunevault.domain.model.AudioQualityTier
 import com.personal.tunevault.domain.model.MediaItem
 import com.personal.tunevault.domain.model.Playlist
 import com.personal.tunevault.domain.model.ReleaseTracklistInspection
@@ -10,6 +11,7 @@ import com.personal.tunevault.domain.model.SlicingDraft
 import com.personal.tunevault.domain.model.SlicingTimeline
 import com.personal.tunevault.domain.model.TracklistCandidate
 import com.personal.tunevault.domain.service.AlbumSliceWorkState
+import com.personal.tunevault.domain.util.AudioQualityClassifier
 import com.personal.tunevault.domain.util.FolderPathUtils
 import com.personal.tunevault.playback.controller.PreviewPlaybackState
 import com.personal.tunevault.presentation.common.FolderManagementUiState
@@ -117,6 +119,8 @@ data class SlicingStudioUiState(
     val primaryRootUri: String? = null,
     val activeDraft: SlicingDraft? = null,
     val linkedLibraryMedia: MediaItem? = null,
+    val sourceAudioCodec: String? = null,
+    val sourceAudioBitrateKbps: Int? = null,
     val realAudioDurationMs: Long = 0L,
     val timeline: SlicingTimeline = SlicingTimeline(totalDurationMs = 0L, segments = emptyList()),
     val previewState: PreviewPlaybackState = PreviewPlaybackState(),
@@ -183,5 +187,15 @@ data class SlicingStudioUiState(
         get() = FolderPathUtils.suggestArtistAlbumPath(
             artist = activeDraft?.artistName,
             albumOrTitle = activeDraft?.albumTitle
+        )
+
+    val sourceAudioQualityTier: AudioQualityTier
+        get() = AudioQualityClassifier.classify(sourceAudioCodec, sourceAudioBitrateKbps)
+
+    val sourceDetailedQualityLabel: String?
+        get() = AudioQualityClassifier.formatDetailedLabel(
+            sourceAudioCodec,
+            sourceAudioBitrateKbps,
+            sourceAudioQualityTier
         )
 }

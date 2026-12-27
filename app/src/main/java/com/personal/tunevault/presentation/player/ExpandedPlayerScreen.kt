@@ -75,6 +75,7 @@ import com.personal.tunevault.core.designsystem.TuneVaultBadgePill
 import com.personal.tunevault.core.designsystem.TuneVaultSpacing
 import com.personal.tunevault.core.designsystem.TuneVaultStatusBanner
 import com.personal.tunevault.core.designsystem.rememberAdaptivePaneTier
+import com.personal.tunevault.domain.model.AudioQualityTier
 import com.personal.tunevault.domain.model.MediaChapter
 import com.personal.tunevault.domain.model.MediaItem
 import com.personal.tunevault.domain.model.MediaType
@@ -467,6 +468,14 @@ private fun PlayerControlsPane(
             maxLines = 1,
             overflow = TextOverflow.Ellipsis
         )
+
+        item.detailedQualityLabel?.let { qualityLabel ->
+            Spacer(Modifier.height(4.dp))
+            TuneVaultBadgePill(
+                text = qualityLabel,
+                isWarning = item.audioQualityTier == AudioQualityTier.LOW
+            )
+        }
 
         playback.activeChapter?.let { chapter ->
             Spacer(Modifier.height(6.dp))

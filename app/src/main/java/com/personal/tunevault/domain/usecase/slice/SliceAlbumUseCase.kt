@@ -11,6 +11,7 @@ import com.personal.tunevault.domain.repository.PlaylistRepository
 import com.personal.tunevault.domain.repository.SlicingDraftRepository
 import com.personal.tunevault.domain.service.AudioSlicerGateway
 import com.personal.tunevault.domain.service.StorageGateway
+import com.personal.tunevault.domain.util.AudioQualityClassifier
 
 data class AlbumSliceJobSpec(
     val request: SliceRequest,
@@ -89,6 +90,9 @@ class SliceAlbumUseCase(
 
         val now = clock()
         val mediaItems = completedOutputs.map { output ->
+            val resolvedAudioCodec = AudioQualityClassifier.normalizeCodec(output.audioProbe.audioCodec)
+                ?: AudioQualityClassifier.codecFromExtension(output.safEntry.fileName)
+            val resolvedAudioBitrateKbps = output.audioProbe.audioBitrateKbps?.takeIf { it > 0 }
             MediaItem(
                 documentUri = output.safEntry.documentUri,
                 relativePath = output.safEntry.relativePath,
@@ -103,7 +107,9 @@ class SliceAlbumUseCase(
                 partialHashHex = output.partialHashHex,
                 thumbnailPath = spec.thumbnailPath,
                 sourceYoutubeId = spec.sourceYoutubeId,
-                createdAtEpochMs = now
+                createdAtEpochMs = now,
+                audioCodec = resolvedAudioCodec,
+                audioBitrateKbps = resolvedAudioBitrateKbps
             )
         }
         val createdMediaIds = mediaRepository.upsertAllMedia(mediaItems)

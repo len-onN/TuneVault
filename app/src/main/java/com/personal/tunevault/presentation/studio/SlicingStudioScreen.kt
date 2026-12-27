@@ -81,6 +81,7 @@ import com.personal.tunevault.core.designsystem.TuneVaultSpacing
 import com.personal.tunevault.core.designsystem.TuneVaultStatusBanner
 import com.personal.tunevault.core.designsystem.rememberAdaptivePaneTier
 import com.personal.tunevault.domain.model.AlbumReleaseSummary
+import com.personal.tunevault.domain.model.AudioQualityTier
 import com.personal.tunevault.domain.model.MediaItem
 import com.personal.tunevault.domain.model.MediaType
 import com.personal.tunevault.domain.model.SlicingDraft
@@ -945,6 +946,13 @@ private fun StudioEditorTwoPane(
                             overflow = TextOverflow.Ellipsis
                         )
                     }
+                    uiState.sourceDetailedQualityLabel?.let { qualityLabel ->
+                        Spacer(Modifier.height(2.dp))
+                        TuneVaultBadgePill(
+                            text = qualityLabel,
+                            isWarning = uiState.sourceAudioQualityTier == AudioQualityTier.LOW
+                        )
+                    }
                 }
                 IconButton(onClick = onOpenMetadataDialog) {
                     Icon(Icons.Outlined.Edit, contentDescription = "Editar metadados")
@@ -1238,6 +1246,13 @@ private fun StudioEditorCompact(
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
+                        uiState.sourceDetailedQualityLabel?.let { qualityLabel ->
+                            Spacer(Modifier.height(2.dp))
+                            TuneVaultBadgePill(
+                                text = qualityLabel,
+                                isWarning = uiState.sourceAudioQualityTier == AudioQualityTier.LOW
+                            )
+                        }
                     }
                     IconButton(onClick = onOpenMetadataDialog, modifier = Modifier.size(36.dp)) {
                         Icon(Icons.Outlined.Edit, contentDescription = "Metadados", modifier = Modifier.size(18.dp))

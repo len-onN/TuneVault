@@ -31,7 +31,7 @@ import com.personal.tunevault.data.local.db.entity.SlicingDraftEntity
         SlicingDraftEntity::class,
         DiagnosticLogEntity::class
     ],
-    version = 3,
+    version = 4,
     exportSchema = true
 )
 abstract class TuneVaultDatabase : RoomDatabase() {
@@ -100,6 +100,17 @@ abstract class TuneVaultDatabase : RoomDatabase() {
                 db.execSQL(
                     "CREATE INDEX IF NOT EXISTS `index_diagnostic_logs_batchId` ON `diagnostic_logs` (`batchId`)"
                 )
+            }
+        }
+
+        /**
+         * Non-destructive migration adding nullable `audioCodec` and `audioBitrateKbps` columns
+         * to `media_items` for audio fidelity telemetry and backlog auditing (Session 21, ADR-07).
+         */
+        val MIGRATION_3_4: Migration = object : Migration(3, 4) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE `media_items` ADD COLUMN `audioCodec` TEXT")
+                db.execSQL("ALTER TABLE `media_items` ADD COLUMN `audioBitrateKbps` INTEGER")
             }
         }
     }

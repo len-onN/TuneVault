@@ -62,6 +62,7 @@ import androidx.compose.ui.unit.dp
 import com.personal.tunevault.core.common.TimeFormatters
 import com.personal.tunevault.core.designsystem.TuneVaultBadgePill
 import com.personal.tunevault.core.designsystem.TuneVaultSpacing
+import com.personal.tunevault.domain.model.AudioQualityTier
 import com.personal.tunevault.domain.model.MediaItem
 import com.personal.tunevault.domain.model.Playlist
 import com.personal.tunevault.presentation.common.MediaArtworkImage
@@ -86,11 +87,18 @@ fun MediaItemRow(
 ) {
     var menuExpanded by remember { mutableStateOf(false) }
 
+    val qualityTier = item.audioQualityTier
+    val compactQuality = item.compactQualityLabel
+    val isLowQuality = qualityTier == AudioQualityTier.LOW && compactQuality != null
+
     val subtitleParts = buildList {
         item.artist?.takeIf { it.isNotBlank() }?.let(::add)
         add(if (item.isInGeneralFolder) LibraryFolderBuilder.GENERAL_FOLDER_DISPLAY_NAME else item.relativePath)
         if (item.durationMs > 0L) {
             add(TimeFormatters.formatDisplay(item.durationMs))
+        }
+        if ((qualityTier == AudioQualityTier.HIGH || qualityTier == AudioQualityTier.STANDARD) && compactQuality != null) {
+            add(compactQuality)
         }
     }
 
@@ -172,6 +180,12 @@ fun MediaItemRow(
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f, fill = false)
                     )
+                    if (isLowQuality) {
+                        TuneVaultBadgePill(
+                            text = compactQuality,
+                            isWarning = true
+                        )
+                    }
                     if (item.chapterCount > 0) {
                         TuneVaultBadgePill(
                             text = if (item.chapterCount == 1) {

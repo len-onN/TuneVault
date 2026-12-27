@@ -355,6 +355,11 @@ fun DownloadConfigSheetContent(
                             )
                         }
                     }
+                    Text(
+                        text = state.selectedAudioFormat.shortHint,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
 
                     if (!state.isPlaylistMode) {
                         Surface(
@@ -469,6 +474,11 @@ fun DownloadConfigSheetContent(
                             )
                         }
                     }
+                    Text(
+                        text = state.selectedAudioFormat.shortHint,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
                     TuneVaultStatusBanner(
                         message = "O áudio completo será baixado e salvo como rascunho no Estúdio de Fatiamento (com capítulos/descrição pré-carregados quando disponíveis).",
                         tone = BannerTone.INFO

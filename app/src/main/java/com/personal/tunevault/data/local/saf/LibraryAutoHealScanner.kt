@@ -9,6 +9,7 @@ import com.personal.tunevault.domain.model.SafFileEntry
 import com.personal.tunevault.domain.repository.MediaRepository
 import com.personal.tunevault.domain.service.LibraryScannerGateway
 import com.personal.tunevault.domain.service.StorageGateway
+import com.personal.tunevault.domain.util.AudioQualityClassifier
 import javax.inject.Inject
 import javax.inject.Singleton
 import kotlinx.coroutines.sync.Mutex
@@ -225,7 +226,11 @@ class LibraryAutoHealScanner internal constructor(
                         durationMs = metadata?.durationMs?.takeIf { it > 0L } ?: existingAtUri.durationMs,
                         fileSizeBytes = entry.fileSizeBytes,
                         partialHashHex = partialHashHex,
-                        isMissing = false
+                        isMissing = false,
+                        audioCodec = AudioQualityClassifier.normalizeCodec(metadata?.audioCodec)
+                            ?: existingAtUri.audioCodec,
+                        audioBitrateKbps = metadata?.audioBitrateKbps?.takeIf { it > 0 }
+                            ?: existingAtUri.audioBitrateKbps
                     )
                     mediaRepository.upsertMedia(refreshed)
                     resolvedExistingIds += existingAtUri.id
@@ -246,7 +251,9 @@ class LibraryAutoHealScanner internal constructor(
                         fileSizeBytes = entry.fileSizeBytes,
                         partialHashHex = partialHashHex,
                         isMissing = false,
-                        createdAtEpochMs = clock()
+                        createdAtEpochMs = clock(),
+                        audioCodec = AudioQualityClassifier.normalizeCodec(metadata?.audioCodec),
+                        audioBitrateKbps = metadata?.audioBitrateKbps?.takeIf { it > 0 }
                     )
                     mediaRepository.upsertMedia(newItem)
                     newlyImportedCount++

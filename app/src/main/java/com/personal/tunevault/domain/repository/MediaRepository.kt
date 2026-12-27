@@ -5,6 +5,7 @@ import com.personal.tunevault.domain.model.MediaType
 import com.personal.tunevault.domain.model.MonitoredRoot
 import com.personal.tunevault.domain.model.PlayScope
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.map
 
 interface MediaRepository {
     fun observeAllMedia(
@@ -65,6 +66,26 @@ interface MediaRepository {
     suspend fun updateLastPlayedPosition(mediaId: Long, positionMs: Long)
 
     suspend fun updateRawDescription(mediaId: Long, rawDescription: String?)
+
+    fun observeMissingAudioQualityCount(): Flow<Int> =
+        observeAllMedia(mediaTypeFilter = null, includeMissing = false)
+            .map { items -> items.count { !it.isMissing && it.audioCodec == null && it.audioBitrateKbps == null } }
+
+    suspend fun getItemsMissingAudioQuality(limit: Int): List<MediaItem> =
+        if (limit <= 0) {
+            emptyList()
+        } else {
+            getAllMediaSnapshot(includeMissing = false)
+                .filter { !it.isMissing && it.audioCodec == null && it.audioBitrateKbps == null }
+                .sortedWith(compareByDescending<MediaItem> { it.createdAtEpochMs }.thenByDescending { it.id })
+                .take(limit)
+        }
+
+    suspend fun updateAudioQuality(
+        mediaId: Long,
+        audioCodec: String?,
+        audioBitrateKbps: Int?
+    ) = Unit
 
     suspend fun deleteMediaById(mediaId: Long)
 

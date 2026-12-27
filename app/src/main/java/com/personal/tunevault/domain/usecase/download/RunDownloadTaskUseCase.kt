@@ -32,6 +32,7 @@ import com.personal.tunevault.domain.service.DiagnosticLogger
 import com.personal.tunevault.domain.service.NoOpDiagnosticLogger
 import com.personal.tunevault.domain.service.StorageGateway
 import com.personal.tunevault.domain.service.VideoExtractorGateway
+import com.personal.tunevault.domain.util.AudioQualityClassifier
 import com.personal.tunevault.domain.util.TimestampParser
 import com.personal.tunevault.domain.util.YoutubeUrlSanitizer
 
@@ -388,6 +389,15 @@ class RunDownloadTaskUseCase(
             ?: localMeta?.durationMs?.takeIf { it > 0L }
             ?: info?.durationMs
             ?: 0L
+        val resolvedAudioCodec = AudioQualityClassifier.normalizeCodec(result.audioProbe.audioCodec)
+            ?: AudioQualityClassifier.normalizeCodec(localMeta?.audioCodec)
+            ?: if (result.mediaType == MediaType.AUDIO) {
+                AudioQualityClassifier.codecFromExtension(safEntry.fileName)
+            } else {
+                null
+            }
+        val resolvedAudioBitrateKbps = result.audioProbe.audioBitrateKbps?.takeIf { it > 0 }
+            ?: localMeta?.audioBitrateKbps?.takeIf { it > 0 }
 
         val mediaItem = MediaItem(
             documentUri = safEntry.documentUri,
@@ -405,7 +415,9 @@ class RunDownloadTaskUseCase(
             sourceYoutubeId = resolvedYoutubeId,
             // RN-A05: always persist raw YouTube description for 100% offline chapter extraction.
             rawDescription = info?.description,
-            createdAtEpochMs = clock()
+            createdAtEpochMs = clock(),
+            audioCodec = resolvedAudioCodec,
+            audioBitrateKbps = resolvedAudioBitrateKbps
         )
         val mediaId = mediaRepository.upsertMedia(mediaItem)
 

@@ -12,10 +12,13 @@ import com.personal.tunevault.domain.repository.PreferencesRepository
 import com.personal.tunevault.domain.service.VideoExtractorGateway
 import com.personal.tunevault.domain.usecase.ReconcileLibraryUseCase
 import com.personal.tunevault.domain.usecase.download.UpdateExtractorUseCase
+import com.personal.tunevault.domain.usecase.storage.AuditLibraryAudioQualityUseCase
 import com.personal.tunevault.domain.usecase.storage.ConfigureMonitoredRootUseCase
 import com.personal.tunevault.domain.util.DiagnosticReportFormatter
 import dagger.hilt.android.lifecycle.HiltViewModel
 import javax.inject.Inject
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -33,11 +36,14 @@ class SettingsViewModel @Inject constructor(
     private val reconcileLibraryUseCase: ReconcileLibraryUseCase,
     private val updateExtractorUseCase: UpdateExtractorUseCase,
     private val videoExtractorGateway: VideoExtractorGateway,
-    private val diagnosticLogRepository: DiagnosticLogRepository
+    private val diagnosticLogRepository: DiagnosticLogRepository,
+    private val auditLibraryAudioQualityUseCase: AuditLibraryAudioQualityUseCase
 ) : ViewModel() {
 
     private val _uiState = MutableStateFlow(SettingsUiState())
     val uiState: StateFlow<SettingsUiState> = _uiState.asStateFlow()
+
+    private var audioAuditJob: Job? = null
 
     init {
         combine(
@@ -62,6 +68,12 @@ class SettingsViewModel @Inject constructor(
         diagnosticLogRepository.observeLogs(category = null)
             .onEach { logs ->
                 _uiState.update { state -> state.copy(diagnosticLogs = logs) }
+            }
+            .launchIn(viewModelScope)
+
+        mediaRepository.observeMissingAudioQualityCount()
+            .onEach { pendingCount ->
+                _uiState.update { state -> state.copy(pendingAudioAuditCount = pendingCount) }
             }
             .launchIn(viewModelScope)
 
@@ -234,6 +246,80 @@ class SettingsViewModel @Inject constructor(
         viewModelScope.launch {
             preferencesRepository.setDefaultAudioFormat(format)
         }
+    }
+
+    fun onStartAudioQualityAudit() {
+        if (_uiState.value.isAuditingAudioQuality) return
+        audioAuditJob?.cancel()
+        audioAuditJob = viewModelScope.launch {
+            _uiState.update {
+                it.copy(
+                    isAuditingAudioQuality = true,
+                    audioAuditProgressCurrent = 0,
+                    audioAuditProgressTotal = it.pendingAudioAuditCount,
+                    audioAuditCurrentTitle = null,
+                    audioAuditErrorMessage = null
+                )
+            }
+            try {
+                auditLibraryAudioQualityUseCase().collect { progress ->
+                    val report = progress.report
+                    if (report != null) {
+                        _uiState.update {
+                            it.copy(
+                                isAuditingAudioQuality = false,
+                                audioAuditProgressCurrent = progress.currentIndex,
+                                audioAuditProgressTotal = progress.totalCount,
+                                audioAuditCurrentTitle = null,
+                                lastAudioAuditReport = report,
+                                audioAuditErrorMessage = null
+                            )
+                        }
+                    } else {
+                        _uiState.update {
+                            it.copy(
+                                audioAuditProgressCurrent = progress.currentIndex,
+                                audioAuditProgressTotal = progress.totalCount,
+                                audioAuditCurrentTitle = progress.currentTitle
+                            )
+                        }
+                    }
+                }
+            } catch (e: CancellationException) {
+                _uiState.update {
+                    it.copy(
+                        isAuditingAudioQuality = false,
+                        audioAuditCurrentTitle = null
+                    )
+                }
+                throw e
+            } catch (e: Exception) {
+                _uiState.update {
+                    it.copy(
+                        isAuditingAudioQuality = false,
+                        audioAuditCurrentTitle = null,
+                        audioAuditErrorMessage = e.message ?: "Falha ao auditar qualidade de áudio."
+                    )
+                }
+            } finally {
+                audioAuditJob = null
+            }
+        }
+    }
+
+    fun onCancelAudioQualityAudit() {
+        audioAuditJob?.cancel()
+        audioAuditJob = null
+        _uiState.update {
+            it.copy(
+                isAuditingAudioQuality = false,
+                audioAuditCurrentTitle = null
+            )
+        }
+    }
+
+    fun onDismissAudioAuditError() {
+        _uiState.update { it.copy(audioAuditErrorMessage = null) }
     }
 
     fun onUpdateExtractor() {

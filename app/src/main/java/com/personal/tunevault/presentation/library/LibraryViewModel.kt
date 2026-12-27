@@ -3,6 +3,7 @@ package com.personal.tunevault.presentation.library
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.personal.tunevault.core.common.AppResult
+import com.personal.tunevault.domain.model.AudioQualityTier
 import com.personal.tunevault.domain.model.MediaItem
 import com.personal.tunevault.domain.model.PlayScope
 import com.personal.tunevault.domain.model.Playlist
@@ -53,6 +54,7 @@ class LibraryViewModel @Inject constructor(
 
     private val selectedTab = MutableStateFlow(LibraryTab.ALL)
     private val mediaFilter = MutableStateFlow(MediaFilter.ALL)
+    private val onlyLowQualityAudio = MutableStateFlow(false)
     private val searchQuery = MutableStateFlow("")
     private val includeSubfolders = MutableStateFlow(false)
     private val selectedDetail = MutableStateFlow<LibraryDetailSelection>(LibraryDetailSelection.None)
@@ -62,13 +64,24 @@ class LibraryViewModel @Inject constructor(
     private var lastLoadedRootUri: String? = null
 
     init {
-        val allTabMediaFlow: Flow<List<MediaItem>> = combine(searchQuery, mediaFilter) { query, filter ->
-            query.trim() to filter
-        }.flatMapLatest { (query, filter) ->
-            if (query.isNotEmpty()) {
+        val allTabMediaFlow: Flow<List<MediaItem>> = combine(
+            searchQuery,
+            mediaFilter,
+            onlyLowQualityAudio
+        ) { query, filter, lowOnly ->
+            Triple(query.trim(), filter, lowOnly)
+        }.flatMapLatest { (query, filter, lowOnly) ->
+            val baseFlow = if (query.isNotEmpty()) {
                 mediaRepository.searchMedia(query, filter.domainType)
             } else {
                 mediaRepository.observeAllMedia(filter.domainType, includeMissing = false)
+            }
+            if (lowOnly) {
+                baseFlow.map { items ->
+                    items.filter { it.audioQualityTier == AudioQualityTier.LOW }
+                }
+            } else {
+                baseFlow
             }
         }
 
@@ -108,9 +121,10 @@ class LibraryViewModel @Inject constructor(
             selectedDetail,
             includeSubfolders,
             mediaFilter,
-            searchQuery
-        ) { detail, includeSubs, filter, query ->
-            DetailQuery(detail, includeSubs, filter, query.trim())
+            searchQuery,
+            onlyLowQualityAudio
+        ) { detail, includeSubs, filter, query, lowOnly ->
+            DetailQuery(detail, includeSubs, filter, query.trim(), lowOnly)
         }.flatMapLatest { q ->
             when (val detail = q.detail) {
                 LibraryDetailSelection.None -> flowOf(DetailPayload())
@@ -122,10 +136,9 @@ class LibraryViewModel @Inject constructor(
                             mediaTypeFilter = q.filter.domainType
                         )
                         .map { items ->
-                            val filtered = if (q.query.isEmpty()) {
-                                items
-                            } else {
-                                items.filter { it.matchesQuery(q.query) }
+                            val filtered = items.filter { item ->
+                                (q.query.isEmpty() || item.matchesQuery(q.query)) &&
+                                    (!q.onlyLowQualityAudio || item.audioQualityTier == AudioQualityTier.LOW)
                             }
                             DetailPayload(folderItems = filtered)
                         }
@@ -154,6 +167,13 @@ class LibraryViewModel @Inject constructor(
             )
         }
             .onEach { snapshot ->
+                val lowQualityCount = snapshot.pickerMedia.count {
+                    it.audioQualityTier == AudioQualityTier.LOW
+                }
+                val keepLowFilter = lowQualityCount > 0 && onlyLowQualityAudio.value
+                if (onlyLowQualityAudio.value && !keepLowFilter) {
+                    onlyLowQualityAudio.value = false
+                }
                 _uiState.update { current ->
                     val resolvedDetail = when (val detail = current.selectedDetail) {
                         is LibraryDetailSelection.PlaylistDetail ->
@@ -176,7 +196,9 @@ class LibraryViewModel @Inject constructor(
                         selectedDetail = resolvedDetail,
                         selectedFolderItems = snapshot.detailPayload.folderItems,
                         selectedPlaylistDetail = snapshot.detailPayload.playlistDetail,
-                        allAvailableMediaForPicker = snapshot.pickerMedia
+                        allAvailableMediaForPicker = snapshot.pickerMedia,
+                        lowQualityAudioCount = lowQualityCount,
+                        onlyLowQualityAudio = keepLowFilter
                     )
                 }
             }
@@ -220,6 +242,12 @@ class LibraryViewModel @Inject constructor(
     fun onSelectMediaFilter(filter: MediaFilter) {
         mediaFilter.value = filter
         _uiState.update { it.copy(mediaFilter = filter) }
+    }
+
+    fun onToggleOnlyLowQualityAudio() {
+        val next = !onlyLowQualityAudio.value
+        onlyLowQualityAudio.value = next
+        _uiState.update { it.copy(onlyLowQualityAudio = next) }
     }
 
     fun onSearchActiveChanged(active: Boolean) {
@@ -820,7 +848,8 @@ class LibraryViewModel @Inject constructor(
         val detail: LibraryDetailSelection,
         val includeSubfolders: Boolean,
         val filter: MediaFilter,
-        val query: String
+        val query: String,
+        val onlyLowQualityAudio: Boolean
     )
 
     private data class DetailPayload(

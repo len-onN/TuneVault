@@ -1,5 +1,6 @@
 package com.personal.tunevault.core.di
 
+import com.personal.tunevault.core.common.DispatcherProvider
 import com.personal.tunevault.data.local.saf.LibraryAutoHealScanner
 import com.personal.tunevault.data.local.saf.SafStorageManager
 import com.personal.tunevault.domain.repository.DownloadTaskRepository
@@ -10,6 +11,7 @@ import com.personal.tunevault.domain.service.AlbumSliceScheduler
 import com.personal.tunevault.domain.service.LibraryScannerGateway
 import com.personal.tunevault.domain.service.StorageGateway
 import com.personal.tunevault.domain.usecase.ReconcileLibraryUseCase
+import com.personal.tunevault.domain.usecase.storage.AuditLibraryAudioQualityUseCase
 import com.personal.tunevault.domain.usecase.storage.ConfigureMonitoredRootUseCase
 import com.personal.tunevault.domain.usecase.storage.DeleteFolderUseCase
 import com.personal.tunevault.domain.usecase.storage.RenameFolderUseCase
@@ -41,6 +43,17 @@ object StorageUseCasesModule {
     fun provideReconcileLibraryUseCase(
         libraryScannerGateway: LibraryScannerGateway
     ): ReconcileLibraryUseCase = ReconcileLibraryUseCase(libraryScannerGateway)
+
+    @Provides
+    fun provideAuditLibraryAudioQualityUseCase(
+        mediaRepository: MediaRepository,
+        storageGateway: StorageGateway,
+        dispatchers: DispatcherProvider
+    ): AuditLibraryAudioQualityUseCase = AuditLibraryAudioQualityUseCase(
+        mediaRepository = mediaRepository,
+        storageGateway = storageGateway,
+        dispatchers = dispatchers
+    )
 
     @Provides
     fun provideConfigureMonitoredRootUseCase(

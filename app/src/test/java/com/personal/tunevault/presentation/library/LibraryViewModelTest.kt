@@ -59,7 +59,14 @@ class LibraryViewModelTest {
     @get:Rule
     val mainDispatcherRule = MainDispatcherRule()
 
-    private fun sampleItem(id: Long, title: String, path: String = "", type: MediaType = MediaType.AUDIO) =
+    private fun sampleItem(
+        id: Long,
+        title: String,
+        path: String = "",
+        type: MediaType = MediaType.AUDIO,
+        audioCodec: String? = null,
+        audioBitrateKbps: Int? = null
+    ) =
         MediaItem(
             id = id,
             documentUri = "content://doc/$id",
@@ -70,7 +77,9 @@ class LibraryViewModelTest {
             durationMs = 200_000L,
             fileSizeBytes = 2048L,
             partialHashHex = "h$id",
-            chapterCount = if (id == 3L) 5 else 0
+            chapterCount = if (id == 3L) 5 else 0,
+            audioCodec = audioCodec,
+            audioBitrateKbps = audioBitrateKbps
         )
 
     @Test
@@ -214,6 +223,66 @@ class LibraryViewModelTest {
         assertEquals(FolderDeletePromptState.Idle, viewModel.uiState.value.folderManagement.deletePrompt)
         assertEquals(LibraryDetailSelection.FolderDetail("Rock"), viewModel.uiState.value.selectedDetail)
         assertEquals("Rock", mediaRepo.getMediaById(1L)?.relativePath)
+    }
+
+    @Test
+    fun `filters low quality audio across ALL and FOLDERS and resets automatically when none remain`() = runTest {
+        val highOpus = sampleItem(1, "Clean Opus", path = "Rock", audioCodec = "OPUS", audioBitrateKbps = 160)
+        val lowHeAac = sampleItem(2, "Degraded 48k", path = "Rock", audioCodec = "HE-AAC", audioBitrateKbps = 48)
+        val lowAac = sampleItem(3, "Degraded 64k", path = "Pop", audioCodec = "AAC", audioBitrateKbps = 64)
+
+        val mediaRepo = FakeLibraryMediaRepository(listOf(highOpus, lowHeAac, lowAac))
+        val playlistRepo = FakeLibraryPlaylistRepository()
+        val prefsRepo = InMemoryPreferencesRepository(
+            UserPreferences(onboardingCompleted = true, primaryRootUri = "content://tree/TuneVault")
+        )
+        val playback = FakeLibraryPlaybackController()
+        val storage = FakeLibraryStorageGateway(subfolders = listOf("Rock", "Pop"))
+        val reconcileUseCase = ReconcileLibraryUseCase(object : LibraryScannerGateway {
+            override suspend fun scanAndReconcile() = AppResult.Success(ReconciliationReport(3, 3, 0, 0, 0))
+        })
+        val draftRepo = NoOpLibraryDraftRepository()
+        val taskRepo = NoOpLibraryTaskRepository()
+        val sliceScheduler = IdleLibrarySliceScheduler
+
+        val viewModel = LibraryViewModel(
+            mediaRepository = mediaRepo,
+            playlistRepository = playlistRepo,
+            preferencesRepository = prefsRepo,
+            storageGateway = storage,
+            reconcileLibraryUseCase = reconcileUseCase,
+            playScopeUseCase = PlayScopeUseCase(mediaRepo, playback),
+            playbackController = playback,
+            renameFolderUseCase = RenameFolderUseCase(
+                prefsRepo, storage, mediaRepo, draftRepo, taskRepo, sliceScheduler, reconcileUseCase
+            ),
+            deleteFolderUseCase = DeleteFolderUseCase(
+                prefsRepo, storage, mediaRepo, draftRepo, taskRepo, sliceScheduler, reconcileUseCase
+            )
+        )
+        advanceUntilIdle()
+
+        assertEquals(2, viewModel.uiState.value.lowQualityAudioCount)
+        assertEquals(false, viewModel.uiState.value.onlyLowQualityAudio)
+
+        viewModel.onToggleOnlyLowQualityAudio()
+        advanceUntilIdle()
+        assertTrue(viewModel.uiState.value.onlyLowQualityAudio)
+        assertEquals(listOf(2L, 3L), viewModel.uiState.value.allMedia.map { it.id })
+
+        // Folder detail also honors the low-quality chip
+        viewModel.onSelectTab(LibraryTab.FOLDERS)
+        viewModel.onSelectFolder("Rock")
+        advanceUntilIdle()
+        assertEquals(listOf(2L), viewModel.uiState.value.selectedFolderItems.map { it.id })
+
+        // Removing remaining low-quality items hides chip & resets filter automatically
+        viewModel.onDeleteMedia(lowHeAac, deletePhysicalFile = false)
+        viewModel.onDeleteMedia(lowAac, deletePhysicalFile = false)
+        advanceUntilIdle()
+        assertEquals(0, viewModel.uiState.value.lowQualityAudioCount)
+        assertEquals(false, viewModel.uiState.value.onlyLowQualityAudio)
+        assertEquals(listOf(1L), viewModel.uiState.value.allMedia.map { it.id })
     }
 }
 

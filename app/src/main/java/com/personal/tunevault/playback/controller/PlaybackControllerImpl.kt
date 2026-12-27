@@ -1,18 +1,24 @@
 package com.personal.tunevault.playback.controller
 
 import androidx.media3.common.Player
+import com.personal.tunevault.core.common.AppResult
 import com.personal.tunevault.core.common.DispatcherProvider
 import com.personal.tunevault.domain.model.MediaItem
+import com.personal.tunevault.domain.model.MediaType
 import com.personal.tunevault.domain.model.PlaybackState
 import com.personal.tunevault.domain.model.RepeatMode
 import com.personal.tunevault.domain.model.SleepTimerOption
 import com.personal.tunevault.domain.repository.ChapterRepository
 import com.personal.tunevault.domain.repository.MediaRepository
 import com.personal.tunevault.domain.service.PlaybackController
+import com.personal.tunevault.domain.service.StorageGateway
+import com.personal.tunevault.domain.usecase.storage.AuditLibraryAudioQualityUseCase
+import com.personal.tunevault.domain.util.AudioQualityClassifier
 import com.personal.tunevault.domain.util.PlaybackResumePolicy
 import java.util.concurrent.ConcurrentHashMap
 import javax.inject.Inject
 import javax.inject.Singleton
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
@@ -53,7 +59,8 @@ class PlaybackControllerImpl(
     private val mediaRepository: MediaRepository,
     private val chapterRepository: ChapterRepository,
     private val dispatcherProvider: DispatcherProvider,
-    private val clockMs: () -> Long = System::currentTimeMillis
+    private val clockMs: () -> Long = System::currentTimeMillis,
+    private val storageGateway: StorageGateway? = null
 ) : PlaybackController, Media3PlayerProvider {
 
     @Inject
@@ -61,13 +68,15 @@ class PlaybackControllerImpl(
         connector: MediaControllerConnector,
         mediaRepository: MediaRepository,
         chapterRepository: ChapterRepository,
+        storageGateway: StorageGateway,
         dispatcherProvider: DispatcherProvider
     ) : this(
         connector = connector,
         mediaRepository = mediaRepository,
         chapterRepository = chapterRepository,
         dispatcherProvider = dispatcherProvider,
-        clockMs = System::currentTimeMillis
+        clockMs = System::currentTimeMillis,
+        storageGateway = storageGateway
     )
 
     private val scope = CoroutineScope(SupervisorJob() + dispatcherProvider.main)
@@ -81,6 +90,7 @@ class PlaybackControllerImpl(
 
     private val currentMediaIdFlow = MutableStateFlow<Long?>(null)
     private val itemsById = ConcurrentHashMap<Long, MediaItem>()
+    private val probedMediaIds: MutableSet<Long> = ConcurrentHashMap.newKeySet()
 
     @Volatile
     private var adapter: PlaybackPlayerAdapter? = null
@@ -440,6 +450,8 @@ class PlaybackControllerImpl(
             currentMediaIdFlow.value = currentItem?.id
         }
 
+        currentItem?.let(::maybeLazyProbeAudioQuality)
+
         _state.update { current ->
             current.copy(
                 currentItem = currentItem,
@@ -466,6 +478,56 @@ class PlaybackControllerImpl(
                         itemsById[item.id] = item
                     }
                 }
+            }
+        }
+    }
+
+    private fun maybeLazyProbeAudioQuality(item: MediaItem) {
+        val gateway = storageGateway ?: return
+        if (item.id <= 0L || item.mediaType != MediaType.AUDIO) return
+        if (item.audioCodec != null || item.audioBitrateKbps != null || item.documentUri.isBlank()) return
+        if (!probedMediaIds.add(item.id)) return
+
+        scope.launch {
+            val probed = withContext(dispatcherProvider.io) {
+                val metadata = try {
+                    when (val result = gateway.extractLocalMetadata(item.documentUri)) {
+                        is AppResult.Success -> result.data
+                        is AppResult.Failure -> null
+                    }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Throwable) {
+                    null
+                }
+                val codec = AudioQualityClassifier.normalizeCodec(metadata?.audioCodec)
+                    ?: AuditLibraryAudioQualityUseCase.deriveFallbackCodec(item)
+                val bitrate = metadata?.audioBitrateKbps?.takeIf { it > 0 }
+                runCatching {
+                    mediaRepository.updateAudioQuality(item.id, codec, bitrate)
+                }
+                codec to bitrate
+            }
+
+            val (codec, bitrate) = probed
+            itemsById[item.id]?.let { latest ->
+                itemsById[item.id] = latest.copy(audioCodec = codec, audioBitrateKbps = bitrate)
+            }
+            if (trackedItem?.id == item.id) {
+                trackedItem = trackedItem?.copy(audioCodec = codec, audioBitrateKbps = bitrate)
+            }
+            _state.update { current ->
+                val updatedCurrent = current.currentItem?.let { ci ->
+                    if (ci.id == item.id) ci.copy(audioCodec = codec, audioBitrateKbps = bitrate) else ci
+                }
+                val updatedQueue = if (current.queue.any { it.id == item.id }) {
+                    current.queue.map { q ->
+                        if (q.id == item.id) q.copy(audioCodec = codec, audioBitrateKbps = bitrate) else q
+                    }
+                } else {
+                    current.queue
+                }
+                current.copy(currentItem = updatedCurrent, queue = updatedQueue)
             }
         }
     }

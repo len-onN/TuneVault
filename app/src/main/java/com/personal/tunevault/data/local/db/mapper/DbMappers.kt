@@ -60,7 +60,9 @@ fun MediaItemEntity.toDomain(chapterCount: Int = 0): MediaItem = MediaItem(
     lastPlayedPositionMs = lastPlayedPositionMs,
     chapterCount = chapterCount,
     isMissing = isMissing,
-    createdAtEpochMs = createdAtEpochMs
+    createdAtEpochMs = createdAtEpochMs,
+    audioCodec = audioCodec,
+    audioBitrateKbps = audioBitrateKbps
 )
 
 fun MediaItem.toEntity(): MediaItemEntity = MediaItemEntity(
@@ -81,7 +83,9 @@ fun MediaItem.toEntity(): MediaItemEntity = MediaItemEntity(
     rawDescription = rawDescription,
     lastPlayedPositionMs = lastPlayedPositionMs,
     isMissing = isMissing,
-    createdAtEpochMs = createdAtEpochMs
+    createdAtEpochMs = createdAtEpochMs,
+    audioCodec = audioCodec,
+    audioBitrateKbps = audioBitrateKbps
 )
 
 fun MediaChapterEntity.toDomain(): MediaChapter = MediaChapter(

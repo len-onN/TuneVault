@@ -1,17 +1,23 @@
 package com.personal.tunevault.playback.controller
 
 import androidx.media3.common.Player
+import com.personal.tunevault.core.common.AppResult
 import com.personal.tunevault.core.common.DispatcherProvider
+import com.personal.tunevault.core.common.DomainError
+import com.personal.tunevault.domain.model.LocalMediaMetadata
 import com.personal.tunevault.domain.model.MediaChapter
 import com.personal.tunevault.domain.model.MediaItem
 import com.personal.tunevault.domain.model.MediaType
 import com.personal.tunevault.domain.model.MonitoredRoot
 import com.personal.tunevault.domain.model.PlayScope
 import com.personal.tunevault.domain.model.RepeatMode
+import com.personal.tunevault.domain.model.SafFileEntry
 import com.personal.tunevault.domain.model.SegmentSource
 import com.personal.tunevault.domain.model.SleepTimerOption
+import com.personal.tunevault.domain.model.SubfolderInspection
 import com.personal.tunevault.domain.repository.ChapterRepository
 import com.personal.tunevault.domain.repository.MediaRepository
+import com.personal.tunevault.domain.service.StorageGateway
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.Flow
@@ -308,6 +314,64 @@ class PlaybackControllerImplTest {
         fileSizeBytes = 1024L,
         partialHashHex = "hash_$id"
     )
+
+    @Test
+    fun `lazily probes audio quality once for AUDIO items missing telemetry and skips VIDEO`() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val fakeAdapter = FakePlaybackPlayerAdapter()
+        val mediaRepo = InMemoryPlaybackMediaRepository()
+        val chapterRepo = InMemoryChapterRepository()
+        val extractedUris = mutableListOf<String>()
+        val fakeStorage = object : StorageGateway {
+            override suspend fun persistTreePermission(treeUri: String): AppResult<MonitoredRoot, DomainError> = error("unused")
+            override suspend fun listSubfolders(treeUri: String): AppResult<List<String>, DomainError> = error("unused")
+            override suspend fun createSubfolder(treeUri: String, relativePath: String): AppResult<String, DomainError> = error("unused")
+            override suspend fun inspectSubfolder(treeUri: String, relativePath: String): AppResult<SubfolderInspection, DomainError> = error("unused")
+            override suspend fun renameSubfolder(treeUri: String, oldRelativePath: String, newFolderName: String): AppResult<String, DomainError> = error("unused")
+            override suspend fun deleteSubfolder(treeUri: String, relativePath: String, moveContentsToParent: Boolean): AppResult<Unit, DomainError> = error("unused")
+            override suspend fun listSupportedFiles(treeUri: String): AppResult<List<SafFileEntry>, DomainError> = error("unused")
+            override suspend fun copyLocalFileToSaf(localFilePath: String, treeUri: String, relativePath: String, targetFileName: String, mimeType: String): AppResult<SafFileEntry, DomainError> = error("unused")
+            override suspend fun copySafFileToLocal(documentUri: String, localDestPath: String): AppResult<String, DomainError> = error("unused")
+            override suspend fun deleteDocument(documentUri: String): AppResult<Unit, DomainError> = error("unused")
+            override suspend fun computeFastContentHash(documentUri: String, fileSizeBytes: Long): AppResult<String, DomainError> = error("unused")
+            override suspend fun extractLocalMetadata(documentUri: String): AppResult<LocalMediaMetadata, DomainError> {
+                extractedUris += documentUri
+                return AppResult.Success(LocalMediaMetadata(null, null, null, null, 180_000L, "OPUS", 156))
+            }
+        }
+
+        val controller = PlaybackControllerImpl(
+            connector = object : MediaControllerConnector {
+                override suspend fun connect(): PlaybackPlayerAdapter = fakeAdapter
+            },
+            mediaRepository = mediaRepo,
+            chapterRepository = chapterRepo,
+            dispatcherProvider = TestDispatcherProvider(dispatcher),
+            clockMs = { testScheduler.currentTime },
+            storageGateway = fakeStorage
+        )
+
+        val audioItem = sampleItem(101L, durationMs = 180_000L, mediaType = MediaType.AUDIO)
+        val videoItem = sampleItem(102L, durationMs = 180_000L, mediaType = MediaType.VIDEO)
+
+        controller.connect()
+        controller.playQueue(listOf(audioItem, videoItem), startIndex = 0, startPositionMs = 0L)
+        runCurrent()
+
+        assertEquals(listOf("content://tunevault/101"), extractedUris)
+        assertEquals("OPUS" to 156, mediaRepo.savedQualities[101L])
+        assertEquals("OPUS", controller.state.value.currentItem?.audioCodec)
+        assertEquals(156, controller.state.value.currentItem?.audioBitrateKbps)
+
+        // Switching to VIDEO must not probe; switching back to AUDIO must not re-probe
+        controller.skipToNext()
+        runCurrent()
+        controller.skipToPrevious()
+        runCurrent()
+        assertEquals(listOf("content://tunevault/101"), extractedUris)
+
+        controller.release()
+    }
 }
 
 private class TestDispatcherProvider(
@@ -481,11 +545,16 @@ private class InMemoryPlaybackMediaRepository(
     private val items: Map<Long, MediaItem> = emptyMap()
 ) : MediaRepository {
     val savedPositions = mutableMapOf<Long, Long>()
+    val savedQualities = mutableMapOf<Long, Pair<String?, Int?>>()
 
     override suspend fun getMediaById(mediaId: Long): MediaItem? = items[mediaId]
 
     override suspend fun updateLastPlayedPosition(mediaId: Long, positionMs: Long) {
         savedPositions[mediaId] = positionMs
+    }
+
+    override suspend fun updateAudioQuality(mediaId: Long, audioCodec: String?, audioBitrateKbps: Int?) {
+        savedQualities[mediaId] = audioCodec to audioBitrateKbps
     }
 
     override fun observeAllMedia(mediaTypeFilter: MediaType?, includeMissing: Boolean): Flow<List<MediaItem>> = emptyFlow()

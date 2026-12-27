@@ -173,6 +173,14 @@ data class AudioStreamProbe(
     val wasReencoded: Boolean = false
 )
 
+data class AudioQualityAuditReport(
+    val inspectedCount: Int,
+    val highOrStandardCount: Int,
+    val lowQualityCount: Int,
+    val unreadableOrSkippedCount: Int,
+    val durationMs: Long
+)
+
 data class DownloadRequest(
     val processId: String,
     val url: String,

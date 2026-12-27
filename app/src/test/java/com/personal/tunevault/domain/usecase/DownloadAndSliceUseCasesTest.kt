@@ -3,6 +3,7 @@ package com.personal.tunevault.domain.usecase
 import com.personal.tunevault.core.common.AppResult
 import com.personal.tunevault.core.common.DomainError
 import com.personal.tunevault.domain.model.AudioFormat
+import com.personal.tunevault.domain.model.AudioStreamProbe
 import com.personal.tunevault.domain.model.DiagnosticCategory
 import com.personal.tunevault.domain.model.DiagnosticLogEntry
 import com.personal.tunevault.domain.model.DownloadMode
@@ -88,6 +89,11 @@ class DownloadAndSliceUseCasesTest {
                         VideoChapterInfo("Intro", 0L, 120_000L),
                         VideoChapterInfo("Arquitetura", 120_000L, 600_000L)
                     )
+                ),
+                audioProbe = AudioStreamProbe(
+                    audioCodec = "OPUS",
+                    audioBitrateKbps = 156,
+                    sourceFormatId = "251"
                 )
             )
         )
@@ -125,6 +131,8 @@ class DownloadAndSliceUseCasesTest {
         assertEquals("Descrição completa para uso offline.", savedMedia!!.rawDescription)
         assertEquals("abc123def45", savedMedia.sourceYoutubeId)
         assertEquals("Podcasts", savedMedia.relativePath)
+        assertEquals("OPUS", savedMedia.audioCodec)
+        assertEquals(156, savedMedia.audioBitrateKbps)
 
         val savedChapters = chapterRepo.getChapters(mediaId)
         assertEquals(2, savedChapters.size)
@@ -387,7 +395,8 @@ class DownloadAndSliceUseCasesTest {
                                 fileSizeBytes = 1_000_000L,
                                 mediaType = MediaType.AUDIO
                             ),
-                            partialHashHex = "hash1"
+                            partialHashHex = "hash1",
+                            audioProbe = AudioStreamProbe(audioCodec = "AAC", audioBitrateKbps = 128)
                         ),
                         SlicedTrackOutput(
                             segment = seg2,
@@ -398,7 +407,8 @@ class DownloadAndSliceUseCasesTest {
                                 fileSizeBytes = 2_000_000L,
                                 mediaType = MediaType.AUDIO
                             ),
-                            partialHashHex = "hash2"
+                            partialHashHex = "hash2",
+                            audioProbe = AudioStreamProbe(audioCodec = "OPUS", audioBitrateKbps = 160)
                         )
                     )
                 )
@@ -444,6 +454,12 @@ class DownloadAndSliceUseCasesTest {
         assertEquals(summary.createdMediaIds, playlistRepo.entriesByPlaylist[summary.playlistId])
         assertNull(draftRepo.getDraftById(draftId))
         assertEquals(listOf("content://doc/source"), storage.deletedUris)
+        val firstTrack = mediaRepo.getMediaById(summary.createdMediaIds[0])!!
+        val secondTrack = mediaRepo.getMediaById(summary.createdMediaIds[1])!!
+        assertEquals("AAC", firstTrack.audioCodec)
+        assertEquals(128, firstTrack.audioBitrateKbps)
+        assertEquals("OPUS", secondTrack.audioCodec)
+        assertEquals(160, secondTrack.audioBitrateKbps)
     }
 
     @Test

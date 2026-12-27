@@ -31,6 +31,7 @@ import androidx.compose.material.icons.outlined.DeleteSweep
 import androidx.compose.material.icons.outlined.ErrorOutline
 import androidx.compose.material.icons.outlined.Folder
 import androidx.compose.material.icons.outlined.FolderOpen
+import androidx.compose.material.icons.outlined.GraphicEq
 import androidx.compose.material.icons.outlined.HighQuality
 import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.Sync
@@ -46,6 +47,7 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
@@ -73,6 +75,7 @@ import com.personal.tunevault.core.designsystem.TuneVaultSpacing
 import com.personal.tunevault.core.designsystem.TuneVaultStatusBanner
 import com.personal.tunevault.core.designsystem.rememberAdaptivePaneTier
 import com.personal.tunevault.domain.model.AudioFormat
+import com.personal.tunevault.domain.model.AudioQualityAuditReport
 import com.personal.tunevault.domain.model.DiagnosticLogEntry
 import com.personal.tunevault.domain.model.DiagnosticSeverity
 import com.personal.tunevault.domain.model.MonitoredRoot
@@ -113,6 +116,9 @@ fun SettingsRoute(
         onScanAndReconcile = viewModel::onScanAndReconcile,
         onSelectDefaultVideoQuality = viewModel::onSelectDefaultVideoQuality,
         onSelectDefaultAudioFormat = viewModel::onSelectDefaultAudioFormat,
+        onStartAudioQualityAudit = viewModel::onStartAudioQualityAudit,
+        onCancelAudioQualityAudit = viewModel::onCancelAudioQualityAudit,
+        onDismissAudioAuditError = viewModel::onDismissAudioAuditError,
         onUpdateExtractor = viewModel::onUpdateExtractor,
         onDismissStorageError = viewModel::onDismissStorageError,
         onDismissStorageInfo = viewModel::onDismissStorageInfo,
@@ -153,6 +159,9 @@ fun SettingsScreen(
     onDismissScanError: () -> Unit,
     onDismissExtractorFeedback: () -> Unit,
     modifier: Modifier = Modifier,
+    onStartAudioQualityAudit: () -> Unit = {},
+    onCancelAudioQualityAudit: () -> Unit = {},
+    onDismissAudioAuditError: () -> Unit = {},
     onSelectDiagnosticFilter: (DiagnosticFilter) -> Unit = {},
     onOpenDiagnosticDetail: (DiagnosticLogEntry) -> Unit = {},
     onDismissDiagnosticDetail: () -> Unit = {},
@@ -223,6 +232,12 @@ fun SettingsScreen(
                             onSelectVideoQuality = onSelectDefaultVideoQuality,
                             onSelectAudioFormat = onSelectDefaultAudioFormat
                         )
+                        AudioQualityAuditSectionCard(
+                            uiState = uiState,
+                            onStartAudit = onStartAudioQualityAudit,
+                            onCancelAudit = onCancelAudioQualityAudit,
+                            onDismissError = onDismissAudioAuditError
+                        )
                         ExtractorUpdateSectionCard(
                             uiState = uiState,
                             onUpdateExtractor = onUpdateExtractor,
@@ -251,6 +266,12 @@ fun SettingsScreen(
                     defaultAudioFormat = uiState.defaultAudioFormat,
                     onSelectVideoQuality = onSelectDefaultVideoQuality,
                     onSelectAudioFormat = onSelectDefaultAudioFormat
+                )
+                AudioQualityAuditSectionCard(
+                    uiState = uiState,
+                    onStartAudit = onStartAudioQualityAudit,
+                    onCancelAudit = onCancelAudioQualityAudit,
+                    onDismissError = onDismissAudioAuditError
                 )
                 ExtractorUpdateSectionCard(
                     uiState = uiState,
@@ -759,6 +780,168 @@ private fun DefaultQualitySectionCard(
                         label = { Text(format.label) }
                     )
                 }
+            }
+            Text(
+                text = defaultAudioFormat.shortHint,
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+    }
+}
+
+@Composable
+private fun AudioQualityAuditSectionCard(
+    uiState: SettingsUiState,
+    onStartAudit: () -> Unit,
+    onCancelAudit: () -> Unit,
+    onDismissError: () -> Unit
+) {
+    TuneVaultSectionCard(
+        title = "Qualidade e Auditoria de Áudio",
+        subtitle = "Inspeciona arquivos legados sem impactar o Auto-Healing rápido.",
+        icon = Icons.Outlined.GraphicEq
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Text(
+                text = "Itens sem telemetria",
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            TuneVaultBadgePill(
+                text = if (uiState.pendingAudioAuditCount == 0) {
+                    "Acervo auditado"
+                } else {
+                    "${uiState.pendingAudioAuditCount} pendente(s)"
+                },
+                emphasized = uiState.pendingAudioAuditCount == 0
+            )
+        }
+
+        if (uiState.isAuditingAudioQuality) {
+            Column(verticalArrangement = Arrangement.spacedBy(TuneVaultSpacing.Small)) {
+                val total = uiState.audioAuditProgressTotal
+                val current = uiState.audioAuditProgressCurrent.coerceAtLeast(0)
+                Text(
+                    text = if (total > 0) {
+                        "Analisando $current de $total..."
+                    } else {
+                        "Preparando auditoria..."
+                    },
+                    style = MaterialTheme.typography.labelLarge,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+                uiState.audioAuditCurrentTitle?.takeIf { it.isNotBlank() }?.let { title ->
+                    Text(
+                        text = title,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                if (total > 0) {
+                    LinearProgressIndicator(
+                        progress = { (current.toFloat() / total.toFloat()).coerceIn(0f, 1f) },
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                } else {
+                    LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                }
+                OutlinedButton(
+                    onClick = onCancelAudit,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text("Cancelar auditoria")
+                }
+            }
+        } else {
+            FilledTonalButton(
+                onClick = onStartAudit,
+                enabled = uiState.pendingAudioAuditCount > 0,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Icon(
+                    imageVector = Icons.Outlined.GraphicEq,
+                    contentDescription = null,
+                    modifier = Modifier.size(18.dp)
+                )
+                Spacer(modifier = Modifier.width(TuneVaultSpacing.Small))
+                Text(
+                    if (uiState.pendingAudioAuditCount > 0) {
+                        "Auditar Qualidade do Acervo"
+                    } else {
+                        "Acervo 100% Auditado"
+                    }
+                )
+            }
+        }
+
+        if (!uiState.audioAuditErrorMessage.isNullOrBlank()) {
+            TuneVaultStatusBanner(
+                title = "Falha na auditoria",
+                message = uiState.audioAuditErrorMessage,
+                tone = BannerTone.ERROR,
+                onDismiss = onDismissError
+            )
+        }
+
+        uiState.lastAudioAuditReport?.let { report ->
+            AudioQualityAuditReportCard(report = report)
+        }
+    }
+}
+
+@Composable
+private fun AudioQualityAuditReportCard(report: AudioQualityAuditReport) {
+    Surface(
+        shape = RoundedCornerShape(14.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(TuneVaultSpacing.Medium),
+            verticalArrangement = Arrangement.spacedBy(TuneVaultSpacing.Small)
+        ) {
+            Text(
+                text = "Resumo da última auditoria",
+                style = MaterialTheme.typography.titleMedium,
+                color = MaterialTheme.colorScheme.onSurface
+            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(TuneVaultSpacing.Small)
+            ) {
+                MetricTile(
+                    label = "Analisadas",
+                    value = report.inspectedCount.toString(),
+                    modifier = Modifier.weight(1f)
+                )
+                MetricTile(
+                    label = "Alta/Padrão",
+                    value = report.highOrStandardCount.toString(),
+                    highlighted = report.highOrStandardCount > 0,
+                    modifier = Modifier.weight(1f)
+                )
+                MetricTile(
+                    label = "Baixa < 96k",
+                    value = report.lowQualityCount.toString(),
+                    isError = report.lowQualityCount > 0,
+                    modifier = Modifier.weight(1f)
+                )
+            }
+            if (report.unreadableOrSkippedCount > 0) {
+                Text(
+                    text = "${report.unreadableOrSkippedCount} item(ns) sem bitrate legível (marcados para evitar nova varredura).",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
             }
         }
     }

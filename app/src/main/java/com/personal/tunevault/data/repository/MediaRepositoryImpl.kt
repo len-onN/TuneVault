@@ -186,6 +186,28 @@ class MediaRepositoryImpl @Inject constructor(
         mediaItemDao.updateRawDescription(mediaId, rawDescription)
     }
 
+    override fun observeMissingAudioQualityCount(): Flow<Int> =
+        mediaItemDao.observeMissingAudioQualityCount()
+
+    override suspend fun getItemsMissingAudioQuality(limit: Int): List<MediaItem> =
+        if (limit <= 0) {
+            emptyList()
+        } else {
+            mediaItemDao.getItemsMissingAudioQuality(limit).map(MediaItemWithChapterCount::toDomain)
+        }
+
+    override suspend fun updateAudioQuality(
+        mediaId: Long,
+        audioCodec: String?,
+        audioBitrateKbps: Int?
+    ) {
+        mediaItemDao.updateAudioQuality(
+            mediaId = mediaId,
+            audioCodec = audioCodec,
+            audioBitrateKbps = audioBitrateKbps
+        )
+    }
+
     override suspend fun deleteMediaById(mediaId: Long) {
         mediaItemDao.deleteById(mediaId)
     }

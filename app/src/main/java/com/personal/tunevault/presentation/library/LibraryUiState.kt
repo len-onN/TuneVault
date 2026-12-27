@@ -45,6 +45,8 @@ sealed interface LibraryDetailSelection {
 data class LibraryUiState(
     val selectedTab: LibraryTab = LibraryTab.ALL,
     val mediaFilter: MediaFilter = MediaFilter.ALL,
+    val onlyLowQualityAudio: Boolean = false,
+    val lowQualityAudioCount: Int = 0,
     val searchQuery: String = "",
     val isSearchActive: Boolean = false,
     val includeSubfolders: Boolean = false,

@@ -1,6 +1,7 @@
 package com.personal.tunevault.presentation.settings
 
 import com.personal.tunevault.domain.model.AudioFormat
+import com.personal.tunevault.domain.model.AudioQualityAuditReport
 import com.personal.tunevault.domain.model.DiagnosticCategory
 import com.personal.tunevault.domain.model.DiagnosticLogEntry
 import com.personal.tunevault.domain.model.DiagnosticSeverity
@@ -59,6 +60,13 @@ data class SettingsUiState(
     val storageInfoMessage: String? = null,
     val diagnosticLogs: List<DiagnosticLogEntry> = emptyList(),
     val selectedDiagnosticFilter: DiagnosticFilter = DiagnosticFilter.ALL,
+    val pendingAudioAuditCount: Int = 0,
+    val isAuditingAudioQuality: Boolean = false,
+    val audioAuditProgressCurrent: Int = 0,
+    val audioAuditProgressTotal: Int = 0,
+    val audioAuditCurrentTitle: String? = null,
+    val lastAudioAuditReport: AudioQualityAuditReport? = null,
+    val audioAuditErrorMessage: String? = null,
     val selectedDiagnosticEntry: DiagnosticLogEntry? = null,
     val diagnosticInfoMessage: String? = null
 ) {

@@ -60,7 +60,9 @@ class DbMappersTest {
             lastPlayedPositionMs = 12_300L,
             chapterCount = 2,
             isMissing = false,
-            createdAtEpochMs = 1_700_000_001_000L
+            createdAtEpochMs = 1_700_000_001_000L,
+            audioCodec = "OPUS",
+            audioBitrateKbps = 156
         )
 
         val entity = domain.toEntity()
@@ -69,6 +71,8 @@ class DbMappersTest {
 
         assertEquals("Rock/Pink Floyd", entity.relativePath)
         assertEquals("AUDIO", entity.mediaType)
+        assertEquals("OPUS", entity.audioCodec)
+        assertEquals(156, entity.audioBitrateKbps)
         assertEquals(domain.copy(relativePath = "Rock/Pink Floyd"), restored)
     }
 

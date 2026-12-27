@@ -23,7 +23,9 @@ object AudioQualityClassifier {
      * `VORBIS`, `FLAC`, `PCM`, `ALAC`.
      */
     fun normalizeCodec(rawCodec: String?): String? {
-        val cleaned = rawCodec?.trim()?.lowercase()?.takeIf { it.isNotEmpty() && it != "none" }
+        val cleaned = rawCodec?.trim()?.lowercase()?.takeIf {
+            it.isNotEmpty() && it != "none" && it != "unknown"
+        }
             ?: return null
         return when {
             cleaned == "he-aac" ||

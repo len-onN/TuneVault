@@ -31,5 +31,7 @@ data class MediaItemEntity(
     val rawDescription: String?,
     val lastPlayedPositionMs: Long,
     val isMissing: Boolean,
-    val createdAtEpochMs: Long
+    val createdAtEpochMs: Long,
+    val audioCodec: String? = null,
+    val audioBitrateKbps: Int? = null
 )

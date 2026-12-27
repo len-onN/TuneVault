@@ -7,6 +7,7 @@ import com.personal.tunevault.core.common.TimeFormatters
 import com.personal.tunevault.domain.model.AlbumReleaseSummary
 import com.personal.tunevault.domain.model.AudioFormat
 import com.personal.tunevault.domain.model.MediaItem
+import com.personal.tunevault.domain.model.MediaType
 import com.personal.tunevault.domain.model.SegmentBoundaryMode
 import com.personal.tunevault.domain.model.SegmentEditOutcome
 import com.personal.tunevault.domain.model.SegmentSource
@@ -30,9 +31,11 @@ import com.personal.tunevault.domain.service.StorageGateway
 import com.personal.tunevault.domain.usecase.slice.DetectAudioSilencesUseCase
 import com.personal.tunevault.domain.usecase.slice.SaveTimelineAsChaptersSpec
 import com.personal.tunevault.domain.usecase.slice.SaveTimelineAsChaptersUseCase
+import com.personal.tunevault.domain.usecase.storage.AuditLibraryAudioQualityUseCase
 import com.personal.tunevault.domain.usecase.storage.DeleteFolderUseCase
 import com.personal.tunevault.domain.usecase.storage.RenameFolderUseCase
 import com.personal.tunevault.domain.usecase.tracklist.DiscoverTracklistsUseCase
+import com.personal.tunevault.domain.util.AudioQualityClassifier
 import com.personal.tunevault.domain.util.FolderPathUtils
 import com.personal.tunevault.domain.util.TimestampParser
 import com.personal.tunevault.domain.util.YoutubeUrlSanitizer
@@ -241,11 +244,41 @@ class SlicingStudioViewModel @Inject constructor(
         undoStack.clear()
 
         val linkedMedia = knownMedia ?: mediaRepository.getMediaByDocumentUri(draft.sourceFilePath)
-        val metadataDurationMs = when (val meta = storageGateway.extractLocalMetadata(draft.sourceFilePath)) {
-            is AppResult.Success -> meta.data.durationMs
-            is AppResult.Failure -> 0L
+        val extractedMeta = when (val meta = storageGateway.extractLocalMetadata(draft.sourceFilePath)) {
+            is AppResult.Success -> meta.data
+            is AppResult.Failure -> null
         }
-        val knownAudioMs = maxOf(linkedMedia?.durationMs ?: 0L, metadataDurationMs)
+        val metadataDurationMs = extractedMeta?.durationMs ?: 0L
+        val resolvedAudioCodec = AudioQualityClassifier.normalizeCodec(linkedMedia?.audioCodec)
+            ?: AudioQualityClassifier.normalizeCodec(extractedMeta?.audioCodec)
+        val resolvedAudioBitrateKbps = linkedMedia?.audioBitrateKbps?.takeIf { it > 0 }
+            ?: extractedMeta?.audioBitrateKbps?.takeIf { it > 0 }
+
+        val updatedLinkedMedia = if (
+            linkedMedia != null &&
+            linkedMedia.id > 0L &&
+            linkedMedia.mediaType == MediaType.AUDIO &&
+            linkedMedia.audioCodec == null &&
+            linkedMedia.audioBitrateKbps == null &&
+            extractedMeta != null
+        ) {
+            val persistCodec = resolvedAudioCodec ?: AuditLibraryAudioQualityUseCase.deriveFallbackCodec(linkedMedia)
+            runCatching {
+                mediaRepository.updateAudioQuality(
+                    mediaId = linkedMedia.id,
+                    audioCodec = persistCodec,
+                    audioBitrateKbps = resolvedAudioBitrateKbps
+                )
+            }
+            linkedMedia.copy(
+                audioCodec = persistCodec,
+                audioBitrateKbps = resolvedAudioBitrateKbps
+            )
+        } else {
+            linkedMedia
+        }
+
+        val knownAudioMs = maxOf(updatedLinkedMedia?.durationMs ?: 0L, metadataDurationMs)
         val maxSegmentEndMs = draft.segments.maxOfOrNull { it.endMs } ?: 0L
         val resolvedTotalMs = if (knownAudioMs > 0L) knownAudioMs else maxSegmentEndMs
 
@@ -258,7 +291,9 @@ class SlicingStudioViewModel @Inject constructor(
             it.copy(
                 viewMode = StudioViewMode.EDITOR,
                 activeDraft = draft,
-                linkedLibraryMedia = linkedMedia,
+                linkedLibraryMedia = updatedLinkedMedia,
+                sourceAudioCodec = resolvedAudioCodec,
+                sourceAudioBitrateKbps = resolvedAudioBitrateKbps,
                 realAudioDurationMs = knownAudioMs,
                 timeline = safeTimeline,
                 focusedTransitionIndex = 0,
@@ -268,7 +303,7 @@ class SlicingStudioViewModel @Inject constructor(
                 lastSegmentSource = if (safeTimeline.hasReferenceDurations) {
                     SegmentSource.MUSICBRAINZ
                 } else {
-                    inferInitialSource(linkedMedia, draft.segments)
+                    inferInitialSource(updatedLinkedMedia, draft.segments)
                 },
                 isLoadingDraft = false,
                 sliceWorkState = AlbumSliceWorkState.Idle,
@@ -294,6 +329,8 @@ class SlicingStudioViewModel @Inject constructor(
                     viewMode = StudioViewMode.HUB,
                     activeDraft = null,
                     linkedLibraryMedia = null,
+                    sourceAudioCodec = null,
+                    sourceAudioBitrateKbps = null,
                     realAudioDurationMs = 0L,
                     timeline = SlicingTimeline(totalDurationMs = 0L, segments = emptyList()),
                     calibrationControls = CalibrationControlsState(),
@@ -316,6 +353,8 @@ class SlicingStudioViewModel @Inject constructor(
                         viewMode = StudioViewMode.HUB,
                         activeDraft = null,
                         linkedLibraryMedia = null,
+                        sourceAudioCodec = null,
+                        sourceAudioBitrateKbps = null,
                         timeline = SlicingTimeline(0L, emptyList()),
                         undoCount = 0
                     )

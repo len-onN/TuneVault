@@ -45,6 +45,7 @@ import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -99,6 +100,7 @@ fun LibraryRoute(
         uiState = uiState,
         onSelectTab = viewModel::onSelectTab,
         onSelectMediaFilter = viewModel::onSelectMediaFilter,
+        onToggleOnlyLowQualityAudio = viewModel::onToggleOnlyLowQualityAudio,
         onSearchActiveChanged = viewModel::onSearchActiveChanged,
         onSearchQueryChanged = viewModel::onSearchQueryChanged,
         onReconcileLibrary = viewModel::onReconcileLibrary,
@@ -166,7 +168,8 @@ fun LibraryScreen(
     onOpenSettings: () -> Unit,
     onDismissSnackbar: () -> Unit,
     onDismissError: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    onToggleOnlyLowQualityAudio: () -> Unit = {}
 ) {
     val twoPane = rememberAdaptivePaneTier().supportsTwoPane
     val snackbarHostState = remember { SnackbarHostState() }
@@ -251,6 +254,19 @@ fun LibraryScreen(
                             onClick = { onSelectMediaFilter(filter) },
                             label = { Text(filter.label) }
                         )
+                    }
+                    if (uiState.lowQualityAudioCount > 0) {
+                        item(key = "low_quality_filter") {
+                            FilterChip(
+                                selected = uiState.onlyLowQualityAudio,
+                                onClick = onToggleOnlyLowQualityAudio,
+                                label = { Text("⚠️ Baixa qualidade (${uiState.lowQualityAudioCount})") },
+                                colors = FilterChipDefaults.filterChipColors(
+                                    selectedContainerColor = MaterialTheme.colorScheme.errorContainer,
+                                    selectedLabelColor = MaterialTheme.colorScheme.onErrorContainer
+                                )
+                            )
+                        }
                     }
                 }
             }

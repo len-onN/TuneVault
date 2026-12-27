@@ -234,7 +234,9 @@ class LibraryAutoHealScannerTest {
                 artist = "Miles Davis",
                 album = "Kind of Blue",
                 trackNumber = 1,
-                durationMs = 562_000L
+                durationMs = 562_000L,
+                audioCodec = "MP3",
+                audioBitrateKbps = 245
             )
         )
         // Simulate retriever failure on untagged file -> graceful fallback to filename stem
@@ -257,11 +259,15 @@ class LibraryAutoHealScannerTest {
         assertEquals(1, tagged.trackNumber)
         assertEquals(562_000L, tagged.durationMs)
         assertEquals("hash_so_what", tagged.partialHashHex)
+        assertEquals("MP3", tagged.audioCodec)
+        assertEquals(245, tagged.audioBitrateKbps)
 
         val untagged = repository.getMediaByDocumentUri(untaggedUri)!!
         assertEquals("", untagged.relativePath)
         assertEquals("Podcast Ep 12 - Clean Architecture", untagged.title)
         assertEquals(0L, untagged.durationMs)
+        assertEquals(null, untagged.audioCodec)
+        assertEquals(null, untagged.audioBitrateKbps)
     }
 
     @Test
@@ -694,6 +700,27 @@ class LibraryAutoHealScannerTest {
         override suspend fun updateLastPlayedPosition(mediaId: Long, positionMs: Long) = Unit
 
         override suspend fun updateRawDescription(mediaId: Long, rawDescription: String?) = Unit
+
+        override fun observeMissingAudioQualityCount(): Flow<Int> =
+            flowOf(itemsById.values.count { !it.isMissing && it.audioCodec == null && it.audioBitrateKbps == null })
+
+        override suspend fun getItemsMissingAudioQuality(limit: Int): List<MediaItem> =
+            itemsById.values
+                .filter { !it.isMissing && it.audioCodec == null && it.audioBitrateKbps == null }
+                .sortedWith(compareByDescending<MediaItem> { it.createdAtEpochMs }.thenByDescending { it.id })
+                .take(limit.coerceAtLeast(0))
+
+        override suspend fun updateAudioQuality(
+            mediaId: Long,
+            audioCodec: String?,
+            audioBitrateKbps: Int?
+        ) {
+            val current = itemsById[mediaId] ?: return
+            itemsById[mediaId] = current.copy(
+                audioCodec = audioCodec,
+                audioBitrateKbps = audioBitrateKbps
+            )
+        }
 
         override suspend fun deleteMediaById(mediaId: Long) {
             itemsById.remove(mediaId)

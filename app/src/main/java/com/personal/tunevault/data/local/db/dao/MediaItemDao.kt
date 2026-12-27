@@ -259,6 +259,56 @@ interface MediaItemDao {
     @Query("UPDATE media_items SET rawDescription = :rawDescription WHERE id = :mediaId")
     suspend fun updateRawDescription(mediaId: Long, rawDescription: String?)
 
+    @Query(
+        """
+        SELECT m.*,
+               (SELECT COUNT(*) FROM media_chapters c WHERE c.mediaId = m.id) AS chapterCount
+        FROM media_items m
+        WHERE m.isMissing = 0
+          AND m.audioBitrateKbps IS NULL
+          AND m.audioCodec IS NULL
+        ORDER BY m.createdAtEpochMs DESC, m.id DESC
+        LIMIT :limit
+        """
+    )
+    suspend fun getItemsMissingAudioQuality(limit: Int): List<MediaItemWithChapterCount>
+
+    @Query(
+        """
+        SELECT COUNT(*)
+        FROM media_items
+        WHERE isMissing = 0
+          AND audioBitrateKbps IS NULL
+          AND audioCodec IS NULL
+        """
+    )
+    suspend fun countItemsMissingAudioQuality(): Int
+
+    @Query(
+        """
+        SELECT COUNT(*)
+        FROM media_items
+        WHERE isMissing = 0
+          AND audioBitrateKbps IS NULL
+          AND audioCodec IS NULL
+        """
+    )
+    fun observeMissingAudioQualityCount(): Flow<Int>
+
+    @Query(
+        """
+        UPDATE media_items
+        SET audioCodec = :audioCodec,
+            audioBitrateKbps = :audioBitrateKbps
+        WHERE id = :mediaId
+        """
+    )
+    suspend fun updateAudioQuality(
+        mediaId: Long,
+        audioCodec: String?,
+        audioBitrateKbps: Int?
+    )
+
     @Query("DELETE FROM media_items WHERE id = :mediaId")
     suspend fun deleteById(mediaId: Long)
 
