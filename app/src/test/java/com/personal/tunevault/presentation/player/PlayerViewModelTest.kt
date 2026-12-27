@@ -6,6 +6,7 @@ import com.personal.tunevault.domain.model.MediaItem
 import com.personal.tunevault.domain.model.MediaType
 import com.personal.tunevault.domain.model.MonitoredRoot
 import com.personal.tunevault.domain.model.PlayScope
+import com.personal.tunevault.domain.model.PlaybackAudioTrack
 import com.personal.tunevault.domain.model.PlaybackState
 import com.personal.tunevault.domain.model.RepeatMode
 import com.personal.tunevault.domain.model.SegmentSource
@@ -26,6 +27,7 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -145,6 +147,117 @@ class PlayerViewModelTest {
         assertEquals(45_000L, playback.lastSeekPositionMs)
         assertNotNull(viewModel.uiState.value.snackbarMessage)
     }
+
+    @Test
+    fun `audio track sheet toggles switches with snackbar skips redundant selection and auto-closes on single track`() = runTest {
+        val englishTrack = PlaybackAudioTrack(
+            id = "g0_t0",
+            label = "Inglês (Padrão)",
+            shortBadge = "EN",
+            languageCode = "en",
+            codec = "AAC",
+            channelCount = 2,
+            bitrateKbps = 128,
+            isSelected = true,
+            isDefault = true
+        )
+        val portugueseTrack = PlaybackAudioTrack(
+            id = "g1_t0",
+            label = "Português (Brasil)",
+            shortBadge = "PT-BR",
+            languageCode = "pt-BR",
+            codec = "AAC",
+            channelCount = 2,
+            bitrateKbps = 128,
+            isSelected = false
+        )
+        val playback = FakePlayerPlaybackController(
+            PlaybackState(
+                currentItem = podcast,
+                queue = listOf(podcast),
+                currentIndex = 0,
+                isPlaying = true,
+                positionMs = 95_000L,
+                durationMs = podcast.durationMs,
+                audioTracks = listOf(englishTrack, portugueseTrack)
+            )
+        )
+        val mediaRepo = SingleItemMediaRepository(podcast)
+        val chapterRepo = InMemoryChapterRepository(playback)
+        val viewModel = PlayerViewModel(
+            playbackController = playback,
+            media3PlayerProvider = FakeMedia3PlayerProvider(),
+            chapterRepository = chapterRepo,
+            extractOfflineChaptersUseCase = ExtractOfflineChaptersFromDescriptionUseCase(mediaRepo, chapterRepo)
+        )
+        advanceUntilIdle()
+
+        // Open sheet and tap already-active track -> closes without controller call or snackbar
+        viewModel.onToggleAudioTrackSheet(true)
+        assertTrue(viewModel.uiState.value.showAudioTrackSheet)
+
+        viewModel.onSelectAudioTrack(englishTrack)
+        advanceUntilIdle()
+
+        assertFalse(viewModel.uiState.value.showAudioTrackSheet)
+        assertTrue(playback.selectedAudioTrackIds.isEmpty())
+        assertNull(viewModel.uiState.value.snackbarMessage)
+
+        // Open sheet and pick a different track -> calls controller, preserves position, emits snackbar
+        viewModel.onToggleAudioTrackSheet(true)
+        assertTrue(viewModel.uiState.value.showAudioTrackSheet)
+
+        viewModel.onSelectAudioTrack(portugueseTrack)
+        advanceUntilIdle()
+
+        assertFalse(viewModel.uiState.value.showAudioTrackSheet)
+        assertEquals(listOf("g1_t0"), playback.selectedAudioTrackIds)
+        assertEquals("g1_t0", viewModel.uiState.value.playbackState.activeAudioTrack?.id)
+        assertEquals(95_000L, viewModel.uiState.value.playbackState.positionMs)
+        assertEquals("Áudio alterado para Português (Brasil).", viewModel.uiState.value.snackbarMessage)
+
+        // Open sheet again, then transition to single-track media -> sheet auto-closes
+        viewModel.onToggleAudioTrackSheet(true)
+        assertTrue(viewModel.uiState.value.showAudioTrackSheet)
+
+        playback.emitState(
+            viewModel.uiState.value.playbackState.copy(
+                audioTracks = listOf(portugueseTrack.copy(isSelected = true))
+            )
+        )
+        advanceUntilIdle()
+
+        assertFalse(viewModel.uiState.value.showAudioTrackSheet)
+        assertFalse(viewModel.uiState.value.playbackState.hasMultipleAudioTracks)
+    }
+
+    @Test
+    fun `formatAudioTrackTechnicalSubtitle formats codec bitrate and channels cleanly`() {
+        assertEquals(
+            "AAC • 128 kbps • Estéreo",
+            formatAudioTrackTechnicalSubtitle(
+                PlaybackAudioTrack("g0_t0", "Português", "PT", codec = "AAC", bitrateKbps = 128, channelCount = 2)
+            )
+        )
+        assertEquals(
+            "OPUS • Mono",
+            formatAudioTrackTechnicalSubtitle(
+                PlaybackAudioTrack("g0_t0", "Inglês", "EN", codec = "OPUS", bitrateKbps = null, channelCount = 1)
+            )
+        )
+        assertEquals(
+            "EAC3 • 6 canais",
+            formatAudioTrackTechnicalSubtitle(
+                PlaybackAudioTrack("g0_t0", "Espanhol", "ES", codec = "EAC3", bitrateKbps = 0, channelCount = 6)
+            )
+        )
+        assertEquals(
+            "",
+            formatAudioTrackTechnicalSubtitle(
+                PlaybackAudioTrack("g0_t0", "Faixa 1", "ÁUDIO 1")
+            )
+        )
+    }
 }
 
 private class FakeMedia3PlayerProvider : Media3PlayerProvider {
@@ -156,9 +269,14 @@ private class FakePlayerPlaybackController(initial: PlaybackState) : PlaybackCon
     private val _state = MutableStateFlow(initial)
     override val state: StateFlow<PlaybackState> = _state.asStateFlow()
     var lastSeekPositionMs: Long = -1L
+    val selectedAudioTrackIds = mutableListOf<String>()
 
     fun updateChapters(chapters: List<MediaChapter>) {
         _state.update { it.copy(chapters = chapters) }
+    }
+
+    fun emitState(newState: PlaybackState) {
+        _state.value = newState
     }
 
     override suspend fun connect() = Unit
@@ -178,6 +296,16 @@ private class FakePlayerPlaybackController(initial: PlaybackState) : PlaybackCon
     override fun setRepeatMode(repeatMode: RepeatMode) = _state.update { it.copy(repeatMode = repeatMode) }
     override fun setShuffleEnabled(enabled: Boolean) = _state.update { it.copy(shuffleEnabled = enabled) }
     override fun setSleepTimer(option: SleepTimerOption) = _state.update { it.copy(sleepTimer = option) }
+    override fun selectAudioTrack(trackId: String) {
+        selectedAudioTrackIds += trackId
+        _state.update { current ->
+            current.copy(
+                audioTracks = current.audioTracks.map { track ->
+                    track.copy(isSelected = track.id == trackId)
+                }
+            )
+        }
+    }
     override fun enqueueNext(item: MediaItem) = Unit
     override fun enqueueAtEnd(item: MediaItem) = Unit
     override fun removeFromQueue(index: Int) = Unit

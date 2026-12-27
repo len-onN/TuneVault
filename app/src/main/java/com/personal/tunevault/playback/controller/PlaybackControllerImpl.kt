@@ -310,6 +310,12 @@ class PlaybackControllerImpl(
         }
     }
 
+    override fun selectAudioTrack(trackId: String) {
+        val currentAdapter = adapter ?: return
+        currentAdapter.selectAudioTrack(trackId)
+        syncStateFromAdapter()
+    }
+
     override fun enqueueNext(item: MediaItem) {
         itemsById[item.id] = item
         val currentAdapter = adapter ?: return
@@ -366,7 +372,8 @@ class PlaybackControllerImpl(
                 isBuffering = false,
                 positionMs = 0L,
                 durationMs = 0L,
-                chapters = emptyList()
+                chapters = emptyList(),
+                audioTracks = emptyList()
             )
         }
     }
@@ -464,7 +471,8 @@ class PlaybackControllerImpl(
                 playbackSpeed = currentAdapter.playbackSpeed,
                 repeatMode = currentAdapter.repeatMode,
                 shuffleEnabled = currentAdapter.shuffleEnabled,
-                isConnected = true
+                isConnected = true,
+                audioTracks = currentAdapter.audioTracks
             )
         }
     }

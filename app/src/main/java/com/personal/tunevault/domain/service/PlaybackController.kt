@@ -44,6 +44,8 @@ interface PlaybackController {
 
     fun setSleepTimer(option: SleepTimerOption)
 
+    fun selectAudioTrack(trackId: String) {}
+
     fun enqueueNext(item: MediaItem)
 
     fun enqueueAtEnd(item: MediaItem)

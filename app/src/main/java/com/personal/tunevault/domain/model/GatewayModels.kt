@@ -327,7 +327,8 @@ data class PlaybackState(
     val shuffleEnabled: Boolean = false,
     val sleepTimer: SleepTimerOption = SleepTimerOption.Off,
     val chapters: List<MediaChapter> = emptyList(),
-    val isConnected: Boolean = false
+    val isConnected: Boolean = false,
+    val audioTracks: List<PlaybackAudioTrack> = emptyList()
 ) {
     /**
      * Active chapter corresponding to [positionMs], or null when before the first chapter or empty.
@@ -336,4 +337,10 @@ data class PlaybackState(
         get() = chapters.lastOrNull { chapter ->
             positionMs >= chapter.startMs && (chapter.endMs == null || positionMs < chapter.endMs)
         }
+
+    val hasMultipleAudioTracks: Boolean
+        get() = audioTracks.size > 1
+
+    val activeAudioTrack: PlaybackAudioTrack?
+        get() = audioTracks.firstOrNull { it.isSelected } ?: audioTracks.firstOrNull()
 }

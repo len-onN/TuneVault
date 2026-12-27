@@ -4,16 +4,26 @@ import android.content.ComponentName
 import android.content.Context
 import android.os.Handler
 import android.os.Looper
+import androidx.annotation.OptIn
 import androidx.core.content.ContextCompat
 import androidx.media3.common.C
+import androidx.media3.common.Format
 import androidx.media3.common.MediaItem as Media3Item
 import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.Player
+import androidx.media3.common.TrackSelectionOverride
+import androidx.media3.common.TrackSelectionParameters
+import androidx.media3.common.Tracks
+import androidx.media3.common.util.UnstableApi
 import androidx.media3.session.MediaController
 import androidx.media3.session.SessionToken
 import com.google.common.util.concurrent.ListenableFuture
 import com.personal.tunevault.domain.model.MediaItem
+import com.personal.tunevault.domain.model.PlaybackAudioTrack
 import com.personal.tunevault.domain.model.RepeatMode
+import com.personal.tunevault.domain.util.AudioLanguageFormatter
+import com.personal.tunevault.domain.util.AudioQualityClassifier
+import com.personal.tunevault.domain.util.RawPlaybackAudioTrackInput
 import com.personal.tunevault.playback.mapper.PlaybackMediaMapper
 import com.personal.tunevault.playback.service.PlaybackService
 import java.util.concurrent.CancellationException
@@ -38,6 +48,8 @@ interface PlaybackPlayerAdapter {
     val playbackSpeed: Float
     val repeatMode: RepeatMode
     val shuffleEnabled: Boolean
+    val audioTracks: List<PlaybackAudioTrack>
+        get() = emptyList()
 
     fun setListener(listener: Listener?)
     fun setQueue(items: List<MediaItem>, startIndex: Int, startPositionMs: Long)
@@ -50,6 +62,7 @@ interface PlaybackPlayerAdapter {
     fun setPlaybackSpeed(speed: Float)
     fun setRepeatMode(repeatMode: RepeatMode)
     fun setShuffleEnabled(enabled: Boolean)
+    fun selectAudioTrack(trackId: String) {}
     fun addItemAt(index: Int, item: MediaItem)
     fun addItemAtEnd(item: MediaItem)
     fun removeItemAt(index: Int)
@@ -107,11 +120,22 @@ class Media3PlaybackPlayerAdapter(
         }
 
         override fun onMediaItemTransition(mediaItem: Media3Item?, reason: Int) {
+            if (reason != Player.MEDIA_ITEM_TRANSITION_REASON_REPEAT) {
+                clearAudioTrackOverridesOnMain()
+            }
             val isAuto = reason == Player.MEDIA_ITEM_TRANSITION_REASON_AUTO
             activeListener?.onMediaItemTransition(
                 newIndex = controller.currentMediaItemIndex,
                 isAutoTransition = isAuto
             )
+            activeListener?.onSnapshotChanged()
+        }
+
+        override fun onTracksChanged(tracks: Tracks) {
+            activeListener?.onSnapshotChanged()
+        }
+
+        override fun onTrackSelectionParametersChanged(parameters: TrackSelectionParameters) {
             activeListener?.onSnapshotChanged()
         }
 
@@ -191,6 +215,41 @@ class Media3PlaybackPlayerAdapter(
     override val shuffleEnabled: Boolean
         get() = !released && controller.shuffleModeEnabled
 
+    override val audioTracks: List<PlaybackAudioTrack>
+        @OptIn(UnstableApi::class)
+        get() {
+            if (released) return emptyList()
+            val audioGroups = controller.currentTracks.groups
+                .filter { it.type == C.TRACK_TYPE_AUDIO }
+            if (audioGroups.isEmpty()) return emptyList()
+
+            val rawInputs = buildList {
+                audioGroups.forEachIndexed { groupOrdinal, group ->
+                    for (trackIndex in 0 until group.length) {
+                        if (!group.isTrackSupported(trackIndex)) continue
+                        val format = group.getTrackFormat(trackIndex)
+                        val bitrateKbps = format.bitrate
+                            .takeIf { it > 0 }
+                            ?.let { ((it + 500) / 1000).coerceAtLeast(1) }
+                        add(
+                            RawPlaybackAudioTrackInput(
+                                id = "g${groupOrdinal}_t${trackIndex}",
+                                rawLanguage = format.language,
+                                rawLabel = format.label,
+                                codec = extractAudioCodecLabel(format),
+                                channelCount = format.channelCount.takeIf { it > 0 },
+                                bitrateKbps = bitrateKbps,
+                                isSelected = group.isTrackSelected(trackIndex),
+                                isDefault = (format.selectionFlags and C.SELECTION_FLAG_DEFAULT) != 0,
+                                isDescriptive = (format.roleFlags and C.ROLE_FLAG_DESCRIBES_VIDEO) != 0
+                            )
+                        )
+                    }
+                }
+            }
+            return AudioLanguageFormatter.formatPlaybackTracks(rawInputs)
+        }
+
     override fun setListener(listener: PlaybackPlayerAdapter.Listener?) {
         activeListener = listener
     }
@@ -198,6 +257,7 @@ class Media3PlaybackPlayerAdapter(
     override fun setQueue(items: List<MediaItem>, startIndex: Int, startPositionMs: Long) {
         runOnMainThread {
             if (released) return@runOnMainThread
+            clearAudioTrackOverridesOnMain()
             val media3Items = items.map(PlaybackMediaMapper::toMedia3Item)
             val safeIndex = startIndex.coerceIn(0, media3Items.lastIndex)
             controller.setMediaItems(media3Items, safeIndex, startPositionMs.coerceAtLeast(0L))
@@ -279,6 +339,26 @@ class Media3PlaybackPlayerAdapter(
         }
     }
 
+    override fun selectAudioTrack(trackId: String) {
+        val (targetGroupOrdinal, targetTrackIndex) = parseAudioTrackId(trackId) ?: return
+        runOnMainThread {
+            if (released) return@runOnMainThread
+            val audioGroups = controller.currentTracks.groups
+                .filter { it.type == C.TRACK_TYPE_AUDIO }
+            val targetGroup = audioGroups.getOrNull(targetGroupOrdinal) ?: return@runOnMainThread
+            if (targetTrackIndex !in 0 until targetGroup.length) return@runOnMainThread
+            if (!targetGroup.isTrackSupported(targetTrackIndex)) return@runOnMainThread
+
+            controller.trackSelectionParameters = controller.trackSelectionParameters
+                .buildUpon()
+                .setTrackTypeDisabled(C.TRACK_TYPE_AUDIO, false)
+                .setOverrideForType(
+                    TrackSelectionOverride(targetGroup.mediaTrackGroup, listOf(targetTrackIndex))
+                )
+                .build()
+        }
+    }
+
     override fun addItemAt(index: Int, item: MediaItem) {
         runOnMainThread {
             if (released) return@runOnMainThread
@@ -323,6 +403,7 @@ class Media3PlaybackPlayerAdapter(
     override fun stopAndClear() {
         runOnMainThread {
             if (released) return@runOnMainThread
+            clearAudioTrackOverridesOnMain()
             controller.stop()
             controller.clearMediaItems()
         }
@@ -338,11 +419,47 @@ class Media3PlaybackPlayerAdapter(
         }
     }
 
+    private fun clearAudioTrackOverridesOnMain() {
+        if (released) return
+        val params = controller.trackSelectionParameters
+        if (params.overrides.values.any { it.type == C.TRACK_TYPE_AUDIO }) {
+            controller.trackSelectionParameters = params
+                .buildUpon()
+                .clearOverridesOfType(C.TRACK_TYPE_AUDIO)
+                .build()
+        }
+    }
+
     private fun runOnMainThread(block: () -> Unit) {
         if (Looper.myLooper() == Looper.getMainLooper()) {
             block()
         } else {
             mainHandler.post(block)
+        }
+    }
+
+    companion object {
+        private val AUDIO_TRACK_ID_REGEX = Regex("^g(\\d+)_t(\\d+)$")
+
+        internal fun parseAudioTrackId(trackId: String): Pair<Int, Int>? {
+            val match = AUDIO_TRACK_ID_REGEX.matchEntire(trackId) ?: return null
+            val groupOrdinal = match.groupValues[1].toIntOrNull() ?: return null
+            val trackIndex = match.groupValues[2].toIntOrNull() ?: return null
+            return groupOrdinal to trackIndex
+        }
+
+        private fun extractAudioCodecLabel(format: Format): String? {
+            val rawCodec = format.codecs?.takeIf { it.isNotBlank() }
+            val fromCodecs = rawCodec?.let { AudioQualityClassifier.normalizeCodec(it) }
+            if (fromCodecs != null && fromCodecs != rawCodec.uppercase()) return fromCodecs
+
+            val mime = format.sampleMimeType?.takeIf { it.isNotBlank() } ?: return fromCodecs
+            val fromMime = AudioQualityClassifier.normalizeCodec(mime)
+            return if (fromMime != null && !fromMime.startsWith("AUDIO/")) {
+                fromMime
+            } else {
+                mime.substringAfter('/').uppercase().takeIf { it.isNotBlank() }
+            }
         }
     }
 }

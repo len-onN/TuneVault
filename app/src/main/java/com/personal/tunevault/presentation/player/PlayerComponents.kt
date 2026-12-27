@@ -30,6 +30,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -59,6 +60,7 @@ import com.personal.tunevault.core.common.TimeFormatters
 import com.personal.tunevault.core.designsystem.TuneVaultSpacing
 import com.personal.tunevault.domain.model.MediaChapter
 import com.personal.tunevault.domain.model.MediaItem
+import com.personal.tunevault.domain.model.PlaybackAudioTrack
 import com.personal.tunevault.domain.model.SleepTimerOption
 import com.personal.tunevault.presentation.common.MediaArtworkImage
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -580,6 +582,84 @@ fun SleepTimerSheet(
         }
     }
 }
+
+@kotlin.OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun AudioTrackSelectorSheet(
+    tracks: List<PlaybackAudioTrack>,
+    onSelectTrack: (PlaybackAudioTrack) -> Unit,
+    onDismiss: () -> Unit
+) {
+    val activeTrackId = tracks.firstOrNull { it.isSelected }?.id ?: tracks.firstOrNull()?.id
+
+    ModalBottomSheet(onDismissRequest = onDismiss) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(bottom = TuneVaultSpacing.ExtraLarge)
+        ) {
+            Text(
+                text = "Faixa de áudio",
+                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
+                modifier = Modifier.padding(horizontal = TuneVaultSpacing.Large, vertical = TuneVaultSpacing.Small)
+            )
+            tracks.forEach { track ->
+                val isSelected = track.id == activeTrackId
+                val techSubtitle = formatAudioTrackTechnicalSubtitle(track)
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { onSelectTrack(track) }
+                        .padding(horizontal = TuneVaultSpacing.Large, vertical = TuneVaultSpacing.Medium),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    RadioButton(
+                        selected = isSelected,
+                        onClick = null
+                    )
+                    Spacer(Modifier.width(TuneVaultSpacing.Medium))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = track.label,
+                            style = MaterialTheme.typography.bodyLarge.copy(
+                                fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal
+                            ),
+                            color = if (isSelected) {
+                                MaterialTheme.colorScheme.primary
+                            } else {
+                                MaterialTheme.colorScheme.onSurface
+                            },
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        if (techSubtitle.isNotEmpty()) {
+                            Text(
+                                text = techSubtitle,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+internal fun formatAudioTrackTechnicalSubtitle(track: PlaybackAudioTrack): String =
+    listOfNotNull(
+        track.codec?.takeIf { it.isNotBlank() },
+        track.bitrateKbps?.takeIf { it > 0 }?.let { "$it kbps" },
+        track.channelCount?.takeIf { it > 0 }?.let {
+            when (it) {
+                1 -> "Mono"
+                2 -> "Estéreo"
+                else -> "$it canais"
+            }
+        }
+    ).joinToString(" • ")
 
 fun formatSpeedLabel(speed: Float): String =
     String.format(Locale.US, "%.2fx", speed).replace(".00x", ".0x")

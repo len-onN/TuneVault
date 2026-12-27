@@ -10,6 +10,7 @@ import com.personal.tunevault.domain.model.MediaItem
 import com.personal.tunevault.domain.model.MediaType
 import com.personal.tunevault.domain.model.MonitoredRoot
 import com.personal.tunevault.domain.model.PlayScope
+import com.personal.tunevault.domain.model.PlaybackAudioTrack
 import com.personal.tunevault.domain.model.RepeatMode
 import com.personal.tunevault.domain.model.SafFileEntry
 import com.personal.tunevault.domain.model.SegmentSource
@@ -372,6 +373,125 @@ class PlaybackControllerImplTest {
 
         controller.release()
     }
+
+    @Test
+    fun `dual audio video switches live preserving positionMs resets on single-track transition and clears on stop`() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val fakeAdapter = FakePlaybackPlayerAdapter()
+        val mediaRepo = InMemoryPlaybackMediaRepository()
+        val chapterRepo = InMemoryChapterRepository()
+        val dualAudioVideo = sampleItem(201L, durationMs = 1_200_000L, mediaType = MediaType.VIDEO)
+        val singleTrackAudio = sampleItem(202L, durationMs = 240_000L, mediaType = MediaType.AUDIO)
+
+        fakeAdapter.setAudioTracksForMedia(
+            201L,
+            listOf(
+                PlaybackAudioTrack(
+                    id = "g0_t0",
+                    label = "Inglês (Padrão)",
+                    shortBadge = "EN",
+                    languageCode = "en",
+                    codec = "AAC",
+                    channelCount = 2,
+                    bitrateKbps = 128,
+                    isSelected = true,
+                    isDefault = true
+                ),
+                PlaybackAudioTrack(
+                    id = "g1_t0",
+                    label = "Português (Brasil)",
+                    shortBadge = "PT-BR",
+                    languageCode = "pt-BR",
+                    codec = "AAC",
+                    channelCount = 2,
+                    bitrateKbps = 128,
+                    isSelected = false,
+                    isDefault = false
+                )
+            )
+        )
+        fakeAdapter.setAudioTracksForMedia(
+            202L,
+            listOf(
+                PlaybackAudioTrack(
+                    id = "g0_t0",
+                    label = "Português",
+                    shortBadge = "PT",
+                    languageCode = "pt",
+                    codec = "OPUS",
+                    channelCount = 2,
+                    bitrateKbps = 160,
+                    isSelected = true,
+                    isDefault = true
+                )
+            )
+        )
+
+        val controller = PlaybackControllerImpl(
+            connector = object : MediaControllerConnector {
+                override suspend fun connect(): PlaybackPlayerAdapter = fakeAdapter
+            },
+            mediaRepository = mediaRepo,
+            chapterRepository = chapterRepo,
+            dispatcherProvider = TestDispatcherProvider(dispatcher),
+            clockMs = { testScheduler.currentTime }
+        )
+
+        controller.connect()
+        controller.playQueue(listOf(dualAudioVideo, singleTrackAudio), startIndex = 0, startPositionMs = 123_456L)
+        runCurrent()
+
+        val initial = controller.state.value
+        assertTrue(initial.hasMultipleAudioTracks)
+        assertEquals(2, initial.audioTracks.size)
+        assertEquals("g0_t0", initial.activeAudioTrack?.id)
+        assertEquals(123_456L, initial.positionMs)
+
+        // Live switch preserves exact playback position (no reset to 0ms)
+        controller.selectAudioTrack("g1_t0")
+        runCurrent()
+
+        val switched = controller.state.value
+        assertEquals("g1_t0", switched.activeAudioTrack?.id)
+        assertEquals("Português (Brasil)", switched.activeAudioTrack?.label)
+        assertEquals(123_456L, switched.positionMs)
+
+        // Unknown trackId is safely ignored
+        controller.selectAudioTrack("g9_t0")
+        runCurrent()
+        assertEquals("g1_t0", controller.state.value.activeAudioTrack?.id)
+        assertEquals(123_456L, controller.state.value.positionMs)
+
+        // Transitioning to a single-track item clears multi-audio state
+        controller.skipToNext()
+        runCurrent()
+
+        val nextState = controller.state.value
+        assertEquals(1, nextState.audioTracks.size)
+        assertFalse(nextState.hasMultipleAudioTracks)
+        assertEquals("PT", nextState.activeAudioTrack?.shortBadge)
+
+        // stopAndClear wipes audioTracks completely
+        controller.stopAndClear()
+        runCurrent()
+
+        val cleared = controller.state.value
+        assertTrue(cleared.audioTracks.isEmpty())
+        assertFalse(cleared.hasMultipleAudioTracks)
+        assertNull(cleared.activeAudioTrack)
+
+        controller.release()
+    }
+
+    @Test
+    fun `parseAudioTrackId validates strict gGroup_tTrack syntax`() {
+        assertEquals(0 to 0, Media3PlaybackPlayerAdapter.parseAudioTrackId("g0_t0"))
+        assertEquals(2 to 1, Media3PlaybackPlayerAdapter.parseAudioTrackId("g2_t1"))
+        assertNull(Media3PlaybackPlayerAdapter.parseAudioTrackId("invalid"))
+        assertNull(Media3PlaybackPlayerAdapter.parseAudioTrackId("g-1_t0"))
+        assertNull(Media3PlaybackPlayerAdapter.parseAudioTrackId("g0_t"))
+        assertNull(Media3PlaybackPlayerAdapter.parseAudioTrackId("g0_t0_extra"))
+    }
 }
 
 private class TestDispatcherProvider(
@@ -386,6 +506,7 @@ private class TestDispatcherProvider(
 private class FakePlaybackPlayerAdapter : PlaybackPlayerAdapter {
     private val queue = mutableListOf<Long>()
     private val durationsById = mutableMapOf<Long, Long>()
+    private val audioTracksById = mutableMapOf<Long, List<PlaybackAudioTrack>>()
     private var listener: PlaybackPlayerAdapter.Listener? = null
 
     override val media3Player: Player? = null
@@ -403,6 +524,12 @@ private class FakePlaybackPlayerAdapter : PlaybackPlayerAdapter {
     override val playbackSpeed: Float get() = _playbackSpeed
     override val repeatMode: RepeatMode get() = _repeatMode
     override val shuffleEnabled: Boolean get() = _shuffleEnabled
+    override val audioTracks: List<PlaybackAudioTrack>
+        get() = queue.getOrNull(currentIndex)?.let { audioTracksById[it] }.orEmpty()
+
+    fun setAudioTracksForMedia(mediaId: Long, tracks: List<PlaybackAudioTrack>) {
+        audioTracksById[mediaId] = tracks
+    }
 
     fun preloadQueueIds(ids: List<Long>, startIndex: Int, positionMs: Long, playing: Boolean) {
         queue.clear()
@@ -493,6 +620,16 @@ private class FakePlaybackPlayerAdapter : PlaybackPlayerAdapter {
 
     override fun setShuffleEnabled(enabled: Boolean) {
         _shuffleEnabled = enabled
+        listener?.onSnapshotChanged()
+    }
+
+    override fun selectAudioTrack(trackId: String) {
+        val currentMediaId = queue.getOrNull(currentIndex) ?: return
+        val existing = audioTracksById[currentMediaId].orEmpty()
+        if (existing.none { it.id == trackId }) return
+        audioTracksById[currentMediaId] = existing.map { track ->
+            track.copy(isSelected = track.id == trackId)
+        }
         listener?.onSnapshotChanged()
     }
 

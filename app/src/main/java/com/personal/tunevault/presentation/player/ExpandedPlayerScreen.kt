@@ -36,6 +36,7 @@ import androidx.compose.material.icons.rounded.Shuffle
 import androidx.compose.material.icons.rounded.SkipNext
 import androidx.compose.material.icons.rounded.SkipPrevious
 import androidx.compose.material.icons.rounded.Speed
+import androidx.compose.material.icons.rounded.Translate
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilledIconButton
 import androidx.compose.material3.FilledTonalButton
@@ -79,6 +80,7 @@ import com.personal.tunevault.domain.model.AudioQualityTier
 import com.personal.tunevault.domain.model.MediaChapter
 import com.personal.tunevault.domain.model.MediaItem
 import com.personal.tunevault.domain.model.MediaType
+import com.personal.tunevault.domain.model.PlaybackAudioTrack
 import com.personal.tunevault.domain.model.PlaybackState
 import com.personal.tunevault.domain.model.RepeatMode
 import com.personal.tunevault.domain.model.SleepTimerOption
@@ -113,11 +115,13 @@ fun ExpandedPlayerRoute(
         onCycleRepeatMode = viewModel::onCycleRepeatMode,
         onSelectPlaybackSpeed = viewModel::onSelectPlaybackSpeed,
         onSelectSleepTimer = viewModel::onSelectSleepTimer,
+        onSelectAudioTrack = viewModel::onSelectAudioTrack,
         onRemoveFromQueue = viewModel::onRemoveFromQueue,
         onMoveQueueItem = viewModel::onMoveQueueItem,
         onSelectTab = viewModel::onSelectTab,
         onToggleSpeedSheet = viewModel::onToggleSpeedSheet,
         onToggleSleepTimerSheet = viewModel::onToggleSleepTimerSheet,
+        onToggleAudioTrackSheet = viewModel::onToggleAudioTrackSheet,
         onSeekToChapter = viewModel::onSeekToChapter,
         onMarkCurrentMoment = viewModel::onOpenMarkCurrentMoment,
         onEditChapter = viewModel::onOpenEditChapter,
@@ -150,11 +154,13 @@ fun ExpandedPlayerScreen(
     onCycleRepeatMode: () -> Unit,
     onSelectPlaybackSpeed: (Float) -> Unit,
     onSelectSleepTimer: (SleepTimerOption) -> Unit,
+    onSelectAudioTrack: (PlaybackAudioTrack) -> Unit,
     onRemoveFromQueue: (Int) -> Unit,
     onMoveQueueItem: (Int, Int) -> Unit,
     onSelectTab: (PlayerBottomTab) -> Unit,
     onToggleSpeedSheet: (Boolean) -> Unit,
     onToggleSleepTimerSheet: (Boolean) -> Unit,
+    onToggleAudioTrackSheet: (Boolean) -> Unit,
     onSeekToChapter: (MediaChapter) -> Unit,
     onMarkCurrentMoment: () -> Unit,
     onEditChapter: (MediaChapter) -> Unit,
@@ -309,6 +315,7 @@ fun ExpandedPlayerScreen(
                         onCycleRepeatMode = onCycleRepeatMode,
                         onOpenSpeedSheet = { onToggleSpeedSheet(true) },
                         onOpenSleepTimerSheet = { onToggleSleepTimerSheet(true) },
+                        onOpenAudioTrackSheet = { onToggleAudioTrackSheet(true) },
                         modifier = Modifier
                             .weight(0.52f)
                             .fillMaxHeight()
@@ -347,6 +354,7 @@ fun ExpandedPlayerScreen(
                     onCycleRepeatMode = onCycleRepeatMode,
                     onOpenSpeedSheet = { onToggleSpeedSheet(true) },
                     onOpenSleepTimerSheet = { onToggleSleepTimerSheet(true) },
+                    onOpenAudioTrackSheet = { onToggleAudioTrackSheet(true) },
                     modifier = Modifier.fillMaxWidth()
                 )
                 HorizontalDivider(modifier = Modifier.padding(top = TuneVaultSpacing.Small))
@@ -396,6 +404,14 @@ fun ExpandedPlayerScreen(
             onDismiss = { onToggleSleepTimerSheet(false) }
         )
     }
+
+    if (uiState.showAudioTrackSheet && playback.hasMultipleAudioTracks) {
+        AudioTrackSelectorSheet(
+            tracks = playback.audioTracks,
+            onSelectTrack = onSelectAudioTrack,
+            onDismiss = { onToggleAudioTrackSheet(false) }
+        )
+    }
 }
 
 @Composable
@@ -413,6 +429,7 @@ private fun PlayerControlsPane(
     onCycleRepeatMode: () -> Unit,
     onOpenSpeedSheet: () -> Unit,
     onOpenSleepTimerSheet: () -> Unit,
+    onOpenAudioTrackSheet: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     Column(
@@ -547,7 +564,7 @@ private fun PlayerControlsPane(
             }
         }
 
-        // Secondary controls: speed, shuffle, repeat, sleep timer
+        // Secondary controls: speed, audio track (when multi-audio), shuffle, repeat, sleep timer
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceEvenly,
@@ -557,6 +574,26 @@ private fun PlayerControlsPane(
                 Icon(Icons.Rounded.Speed, contentDescription = null, modifier = Modifier.size(16.dp))
                 Spacer(Modifier.width(4.dp))
                 Text(formatSpeedLabel(playback.playbackSpeed))
+            }
+            if (playback.hasMultipleAudioTracks) {
+                TextButton(
+                    onClick = onOpenAudioTrackSheet,
+                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 4.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Translate,
+                        contentDescription = "Faixa de áudio",
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Spacer(Modifier.width(4.dp))
+                    Text(
+                        text = playback.activeAudioTrack?.shortBadge ?: "Áudio",
+                        style = MaterialTheme.typography.labelLarge,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
             }
             IconButton(onClick = onToggleShuffle) {
                 Icon(

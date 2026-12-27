@@ -24,6 +24,7 @@ data class PlayerUiState(
     val chapterEditor: ChapterEditorState? = null,
     val showSpeedSheet: Boolean = false,
     val showSleepTimerSheet: Boolean = false,
+    val showAudioTrackSheet: Boolean = false,
     val snackbarMessage: String? = null,
     val errorMessage: String? = null
 )

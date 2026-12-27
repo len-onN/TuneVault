@@ -6,6 +6,7 @@ import androidx.media3.common.Player
 import com.personal.tunevault.core.common.AppResult
 import com.personal.tunevault.core.common.TimeFormatters
 import com.personal.tunevault.domain.model.MediaChapter
+import com.personal.tunevault.domain.model.PlaybackAudioTrack
 import com.personal.tunevault.domain.model.RepeatMode
 import com.personal.tunevault.domain.model.SegmentSource
 import com.personal.tunevault.domain.model.SleepTimerOption
@@ -56,7 +57,8 @@ class PlayerViewModel @Inject constructor(
                     }
                     current.copy(
                         playbackState = playback,
-                        selectedTab = nextTab
+                        selectedTab = nextTab,
+                        showAudioTrackSheet = current.showAudioTrackSheet && playback.hasMultipleAudioTracks
                     )
                 }
             }
@@ -123,6 +125,28 @@ class PlayerViewModel @Inject constructor(
 
     fun onToggleSleepTimerSheet(visible: Boolean) {
         _uiState.update { it.copy(showSleepTimerSheet = visible) }
+    }
+
+    fun onToggleAudioTrackSheet(visible: Boolean) {
+        _uiState.update { it.copy(showAudioTrackSheet = visible) }
+    }
+
+    fun onSelectAudioTrack(track: PlaybackAudioTrack) {
+        val currentActiveId = _uiState.value.playbackState.activeAudioTrack?.id
+        val didChange = currentActiveId != track.id
+        if (didChange) {
+            playbackController.selectAudioTrack(track.id)
+        }
+        _uiState.update { current ->
+            current.copy(
+                showAudioTrackSheet = false,
+                snackbarMessage = if (didChange) {
+                    "Áudio alterado para ${track.label}."
+                } else {
+                    current.snackbarMessage
+                }
+            )
+        }
     }
 
     fun onSeekToChapter(chapter: MediaChapter) {
