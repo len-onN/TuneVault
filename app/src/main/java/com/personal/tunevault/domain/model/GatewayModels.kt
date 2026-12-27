@@ -102,8 +102,12 @@ data class VideoInfo(
     val selectedTotalBitrateKbps: Double? = null,
     val selectedAudioSampleRateHz: Int? = null,
     val selectedFormatId: String? = null,
-    val selectedVideoCodec: String? = null
-)
+    val selectedVideoCodec: String? = null,
+    val availableAudioTracks: List<AudioTrackOption> = emptyList()
+) {
+    val hasMultipleAudioTracks: Boolean
+        get() = availableAudioTracks.size > 1
+}
 
 /**
  * Lightweight preview (~200ms via HTTP oEmbed, zero Python process) for single videos (RN-A02 / ADR-06).
@@ -181,6 +185,30 @@ data class AudioQualityAuditReport(
     val durationMs: Long
 )
 
+data class AudioTrackOption(
+    val selectionKey: String,
+    val languageCode: String? = null,
+    val displayLabel: String,
+    val shortChipLabel: String,
+    val role: AudioTrackRole = AudioTrackRole.DUBBED,
+    val bestBitrateKbps: Int? = null
+) {
+    val isOriginal: Boolean
+        get() = role == AudioTrackRole.ORIGINAL
+}
+
+data class PlaybackAudioTrack(
+    val id: String,
+    val label: String,
+    val shortBadge: String,
+    val languageCode: String? = null,
+    val codec: String? = null,
+    val channelCount: Int? = null,
+    val bitrateKbps: Int? = null,
+    val isSelected: Boolean = false,
+    val isDefault: Boolean = false
+)
+
 data class DownloadRequest(
     val processId: String,
     val url: String,
@@ -189,7 +217,8 @@ data class DownloadRequest(
     val videoQuality: VideoQuality? = null,
     val audioFormat: AudioFormat = AudioFormat.AUTO,
     val trimStartMs: Long? = null,
-    val trimEndMs: Long? = null
+    val trimEndMs: Long? = null,
+    val selectedAudioTrackKeys: List<String> = emptyList()
 )
 
 sealed interface DownloadProgress {

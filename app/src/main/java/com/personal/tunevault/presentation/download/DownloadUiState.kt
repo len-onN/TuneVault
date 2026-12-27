@@ -141,6 +141,8 @@ data class DownloadConfigState(
     val selectedMode: DownloadMode = DownloadMode.SINGLE_AUDIO,
     val selectedVideoQuality: VideoQuality = VideoQuality.P720,
     val selectedAudioFormat: AudioFormat = AudioFormat.AUTO,
+    val selectedAudioTrackKeys: List<String> = emptyList(),
+    val showAllAudioTracks: Boolean = false,
     val trimEnabled: Boolean = false,
     val trimStartText: String = "",
     val trimEndText: String = "",

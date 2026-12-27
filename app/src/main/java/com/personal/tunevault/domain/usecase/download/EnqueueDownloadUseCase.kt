@@ -22,7 +22,8 @@ data class EnqueueDownloadParams(
     val audioFormat: AudioFormat = AudioFormat.AUTO,
     val trimStartMs: Long? = null,
     val trimEndMs: Long? = null,
-    val knownDurationMs: Long? = null
+    val knownDurationMs: Long? = null,
+    val selectedAudioTrackKeys: List<String> = emptyList()
 )
 
 /**
@@ -80,6 +81,13 @@ class EnqueueDownloadUseCase(
             DownloadMode.ALBUM_TO_SLICE -> params.audioFormat.name
         }
         val resolvedTitle = params.title.trim().ifEmpty { "YouTube ${sanitized.videoId}" }
+        val sanitizedAudioTrackKeys = params.selectedAudioTrackKeys
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+            .distinct()
+            .let { keys ->
+                if (params.mode == DownloadMode.VIDEO) keys else keys.take(1)
+            }
 
         val task = DownloadTask(
             id = idGenerator(),
@@ -93,7 +101,8 @@ class EnqueueDownloadUseCase(
             status = DownloadStatus.QUEUED,
             progressPercent = 0,
             requestedQuality = requestedQuality,
-            createdAtEpochMs = clock()
+            createdAtEpochMs = clock(),
+            requestedAudioTracks = sanitizedAudioTrackKeys
         )
 
         downloadTaskRepository.upsertTask(task)

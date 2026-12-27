@@ -1,11 +1,15 @@
 package com.personal.tunevault.data.remote.youtube
 
+import com.personal.tunevault.domain.model.AudioTrackOption
+import com.personal.tunevault.domain.model.AudioTrackRole
 import com.personal.tunevault.domain.model.PlaylistEntryInfo
 import com.personal.tunevault.domain.model.PlaylistInfo
 import com.personal.tunevault.domain.model.VideoChapterInfo
 import com.personal.tunevault.domain.model.VideoComment
 import com.personal.tunevault.domain.model.VideoInfo
 import com.personal.tunevault.domain.service.VideoExtractorGateway
+import com.personal.tunevault.domain.util.AudioLanguageFormatter
+import kotlin.math.roundToInt
 import kotlin.math.roundToLong
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
@@ -39,12 +43,16 @@ data class YtDlpVideoInfoDto(
 @Serializable
 data class YtDlpFormatDto(
     val height: Int? = null,
+    val ext: String? = null,
     val vcodec: String? = null,
     val acodec: String? = null,
     val abr: Double? = null,
     val tbr: Double? = null,
     val asr: Int? = null,
-    @SerialName("format_id") val formatId: String? = null
+    @SerialName("format_id") val formatId: String? = null,
+    val language: String? = null,
+    @SerialName("language_preference") val languagePreference: Int? = null,
+    @SerialName("format_note") val formatNote: String? = null
 )
 
 @Serializable
@@ -163,22 +171,39 @@ object YtDlpJsonParser {
             }
             .sortedBy { it.startMs }
 
-        val requestedAudioFormat = dto.requestedFormats
-            ?.firstOrNull { format ->
+        val requestedAudioFormats = dto.requestedFormats
+            .orEmpty()
+            .filter { format ->
                 val codec = format.acodec?.trim()
                 !codec.isNullOrEmpty() && !codec.equals("none", ignoreCase = true)
             }
-        val selectedAudioCodec = dto.acodec?.trim()?.takeIf { it.isNotEmpty() && !it.equals("none", ignoreCase = true) }
-            ?: requestedAudioFormat?.acodec?.trim()?.takeIf { it.isNotEmpty() && !it.equals("none", ignoreCase = true) }
-        val selectedAudioBitrateKbps = dto.abr?.takeIf { it > 0.0 }
-            ?: requestedAudioFormat?.abr?.takeIf { it > 0.0 }
+        val requestedAudioFormat = requestedAudioFormats.firstOrNull()
+        val isMultiAudioRequested = requestedAudioFormats.size > 1
+        val selectedAudioCodec = if (isMultiAudioRequested) {
+            requestedAudioFormat?.acodec?.trim()?.takeIf { it.isNotEmpty() && !it.equals("none", ignoreCase = true) }
+                ?: dto.acodec?.trim()?.takeIf { it.isNotEmpty() && !it.equals("none", ignoreCase = true) }
+        } else {
+            dto.acodec?.trim()?.takeIf { it.isNotEmpty() && !it.equals("none", ignoreCase = true) }
+                ?: requestedAudioFormat?.acodec?.trim()?.takeIf { it.isNotEmpty() && !it.equals("none", ignoreCase = true) }
+        }
+        val requestedAudioAbr = requestedAudioFormat?.abr?.takeIf { it > 0.0 }
             ?: requestedAudioFormat?.takeIf { it.vcodec.equals("none", ignoreCase = true) }?.tbr?.takeIf { it > 0.0 }
+            ?: requestedAudioFormats.mapNotNull { it.abr?.takeIf { br -> br > 0.0 } }.maxOrNull()
+        val selectedAudioBitrateKbps = if (isMultiAudioRequested) {
+            requestedAudioAbr ?: dto.abr?.takeIf { it > 0.0 }
+        } else {
+            dto.abr?.takeIf { it > 0.0 } ?: requestedAudioAbr
+        }
         val selectedTotalBitrateKbps = dto.tbr?.takeIf { it > 0.0 }
-        val selectedAudioSampleRateHz = dto.asr?.takeIf { it > 0 }
-            ?: requestedAudioFormat?.asr?.takeIf { it > 0 }
+        val selectedAudioSampleRateHz = if (isMultiAudioRequested) {
+            requestedAudioFormat?.asr?.takeIf { it > 0 } ?: dto.asr?.takeIf { it > 0 }
+        } else {
+            dto.asr?.takeIf { it > 0 } ?: requestedAudioFormat?.asr?.takeIf { it > 0 }
+        }
         val selectedFormatId = dto.formatId?.trim()?.takeIf { it.isNotEmpty() }
             ?: requestedAudioFormat?.formatId?.trim()?.takeIf { it.isNotEmpty() }
         val selectedVideoCodec = dto.vcodec?.trim()?.takeIf { it.isNotEmpty() }
+        val availableAudioTracks = extractAvailableAudioTracks(dto.formats)
 
         return VideoInfo(
             youtubeId = youtubeId,
@@ -195,8 +220,154 @@ object YtDlpJsonParser {
             selectedTotalBitrateKbps = selectedTotalBitrateKbps,
             selectedAudioSampleRateHz = selectedAudioSampleRateHz,
             selectedFormatId = selectedFormatId,
-            selectedVideoCodec = selectedVideoCodec
+            selectedVideoCodec = selectedVideoCodec,
+            availableAudioTracks = availableAudioTracks
         )
+    }
+
+    private enum class AudioTrackBucket {
+        HUMAN,
+        AUTO_DUBBED,
+        DESCRIPTIVE
+    }
+
+    private data class AggregatedAudioGroup(
+        val normalizedLanguage: String?,
+        val bucket: AudioTrackBucket,
+        var role: AudioTrackRole,
+        var maxLanguagePreference: Int?,
+        var bestBitrateKbps: Int?
+    )
+
+    internal fun extractAvailableAudioTracks(formats: List<YtDlpFormatDto>): List<AudioTrackOption> {
+        val allWithAudio = formats.filter { format ->
+            val codec = format.acodec?.trim()
+            !codec.isNullOrEmpty() && !codec.equals("none", ignoreCase = true)
+        }
+        if (allWithAudio.isEmpty()) return emptyList()
+
+        val audioOnly = allWithAudio.filter { format ->
+            val vcodec = format.vcodec?.trim()
+            vcodec.isNullOrEmpty() || vcodec.equals("none", ignoreCase = true)
+        }
+        val candidates = audioOnly.ifEmpty { allWithAudio }
+
+        val grouped = linkedMapOf<Pair<String?, AudioTrackBucket>, AggregatedAudioGroup>()
+        for (format in candidates) {
+            val streamRole = classifyStreamRole(format)
+            val bucket = when (streamRole) {
+                AudioTrackRole.DESCRIPTIVE -> AudioTrackBucket.DESCRIPTIVE
+                AudioTrackRole.AUTO_DUBBED -> AudioTrackBucket.AUTO_DUBBED
+                AudioTrackRole.ORIGINAL,
+                AudioTrackRole.DUBBED -> AudioTrackBucket.HUMAN
+            }
+            val normalizedLang = AudioLanguageFormatter.normalizeLanguageCode(format.language)
+            val key = normalizedLang to bucket
+            val bitrateKbps = (format.abr ?: format.tbr)
+                ?.takeIf { it > 0.0 }
+                ?.roundToInt()
+
+            val existing = grouped[key]
+            if (existing == null) {
+                grouped[key] = AggregatedAudioGroup(
+                    normalizedLanguage = normalizedLang,
+                    bucket = bucket,
+                    role = streamRole,
+                    maxLanguagePreference = format.languagePreference,
+                    bestBitrateKbps = bitrateKbps
+                )
+            } else {
+                if (bucket == AudioTrackBucket.HUMAN && streamRole == AudioTrackRole.ORIGINAL) {
+                    existing.role = AudioTrackRole.ORIGINAL
+                }
+                if (format.languagePreference != null) {
+                    val prev = existing.maxLanguagePreference
+                    if (prev == null || format.languagePreference > prev) {
+                        existing.maxLanguagePreference = format.languagePreference
+                    }
+                }
+                if (bitrateKbps != null) {
+                    val prev = existing.bestBitrateKbps
+                    if (prev == null || bitrateKbps > prev) {
+                        existing.bestBitrateKbps = bitrateKbps
+                    }
+                }
+            }
+        }
+
+        val groups = grouped.values.toMutableList()
+        val hasExplicitOriginal = groups.any {
+            it.normalizedLanguage != null && it.role == AudioTrackRole.ORIGINAL
+        }
+        if (hasExplicitOriginal) {
+            groups.removeAll { group ->
+                group.normalizedLanguage == null &&
+                    (group.role == AudioTrackRole.ORIGINAL || group.role == AudioTrackRole.DUBBED)
+            }
+        }
+
+        if (groups.none { it.role == AudioTrackRole.ORIGINAL }) {
+            val nonDescriptive = groups.filter { it.role != AudioTrackRole.DESCRIPTIVE }
+            val maxPref = nonDescriptive.mapNotNull { it.maxLanguagePreference }.maxOrNull()
+            if (maxPref != null) {
+                val leaders = nonDescriptive.filter { it.maxLanguagePreference == maxPref }
+                if (leaders.size == 1 && nonDescriptive.size > 1) {
+                    leaders.first().role = AudioTrackRole.ORIGINAL
+                }
+            }
+        }
+
+        val hasAnyExplicitLanguage = groups.any { it.normalizedLanguage != null }
+        if (hasAnyExplicitLanguage) {
+            groups.removeAll { group ->
+                group.normalizedLanguage == null &&
+                    group.role != AudioTrackRole.ORIGINAL &&
+                    group.role != AudioTrackRole.DESCRIPTIVE
+            }
+        }
+
+        // Zero-noise gate: single-language videos return emptyList() so UI stays clean.
+        if (groups.size <= 1) return emptyList()
+
+        return groups
+            .map { group ->
+                AudioLanguageFormatter.buildAudioTrackOption(
+                    role = group.role,
+                    languageCode = group.normalizedLanguage,
+                    bestBitrateKbps = group.bestBitrateKbps
+                )
+            }
+            .sortedWith(
+                compareBy<AudioTrackOption>(
+                    { audioTrackSortRank(it) },
+                    { it.displayLabel.lowercase() }
+                )
+            )
+    }
+
+    private fun classifyStreamRole(format: YtDlpFormatDto): AudioTrackRole {
+        val note = format.formatNote?.lowercase().orEmpty()
+        val fid = format.formatId?.lowercase().orEmpty()
+        return when {
+            note.contains("descriptive") || fid.contains("desc") -> AudioTrackRole.DESCRIPTIVE
+            note.contains("auto-dubbed") || note.contains("auto dubbed") -> AudioTrackRole.AUTO_DUBBED
+            (format.languagePreference != null && format.languagePreference >= 10) ||
+                note.contains("original") ||
+                note.contains("default") -> AudioTrackRole.ORIGINAL
+            else -> AudioTrackRole.DUBBED
+        }
+    }
+
+    private fun audioTrackSortRank(option: AudioTrackOption): Int {
+        val isPortuguese = AudioLanguageFormatter.canonicalBaseLanguage(option.languageCode) == "pt"
+        return when {
+            option.role == AudioTrackRole.ORIGINAL -> 0
+            isPortuguese && option.role == AudioTrackRole.DUBBED -> 1
+            isPortuguese && option.role == AudioTrackRole.AUTO_DUBBED -> 2
+            option.role == AudioTrackRole.DUBBED -> 3
+            option.role == AudioTrackRole.AUTO_DUBBED -> 4
+            else -> 5
+        }
     }
 
     fun parseComments(

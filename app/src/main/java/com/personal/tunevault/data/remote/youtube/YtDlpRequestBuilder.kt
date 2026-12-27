@@ -1,10 +1,13 @@
 package com.personal.tunevault.data.remote.youtube
 
 import com.personal.tunevault.domain.model.AudioFormat
+import com.personal.tunevault.domain.model.AudioTrackRole
 import com.personal.tunevault.domain.model.DownloadMode
 import com.personal.tunevault.domain.model.DownloadRequest
 import com.personal.tunevault.domain.model.VideoQuality
 import com.personal.tunevault.domain.service.VideoExtractorGateway
+import com.personal.tunevault.domain.util.AudioLanguageFormatter
+import com.personal.tunevault.domain.util.ParsedAudioTrackToken
 import com.personal.tunevault.domain.util.YoutubeUrlSanitizer
 import com.yausername.youtubedl_android.YoutubeDLRequest
 import java.util.Locale
@@ -108,10 +111,23 @@ class YtDlpRequestBuilder @Inject constructor() {
             addOption("-o", "$cleanOutputDir/$OUTPUT_TEMPLATE")
             applyPlayerClientsOverride(youtubePlayerClientsOverride)
 
+            val distinctAudioTokens = request.selectedAudioTrackKeys
+                .mapNotNull { AudioLanguageFormatter.parseSelectionKey(it) }
+                .distinctBy { it.selectionKey }
+
             when (request.mode) {
-                DownloadMode.VIDEO -> configureVideoOptions(request.videoQuality ?: VideoQuality.P720)
-                DownloadMode.SINGLE_AUDIO -> configureSingleAudioOptions(request.audioFormat)
-                DownloadMode.ALBUM_TO_SLICE -> configureAlbumAudioOptions(request.audioFormat)
+                DownloadMode.VIDEO -> configureVideoOptions(
+                    quality = request.videoQuality ?: VideoQuality.P720,
+                    audioTokens = distinctAudioTokens
+                )
+                DownloadMode.SINGLE_AUDIO -> configureSingleAudioOptions(
+                    format = request.audioFormat,
+                    audioToken = distinctAudioTokens.firstOrNull()
+                )
+                DownloadMode.ALBUM_TO_SLICE -> configureAlbumAudioOptions(
+                    format = request.audioFormat,
+                    audioToken = distinctAudioTokens.firstOrNull()
+                )
             }
 
             if ((trimStartMs != null && trimStartMs > 0L) || trimEndMs != null) {
@@ -129,63 +145,192 @@ class YtDlpRequestBuilder @Inject constructor() {
         }
     }
 
-    private fun YoutubeDLRequest.configureVideoOptions(quality: VideoQuality) {
+    private fun YoutubeDLRequest.configureVideoOptions(
+        quality: VideoQuality,
+        audioTokens: List<ParsedAudioTrackToken>
+    ) {
         val height = quality.heightPx
-        addOption(
-            "-f",
-            "bestvideo[height<=$height][ext=mp4]+bestaudio[ext=m4a][abr>=96][format_id!*=-drc]/" +
-                "bestvideo[height<=$height][ext=mp4]+bestaudio[ext=m4a]$NO_LOW_OR_DRC/" +
-                "bestvideo[height<=$height]+bestaudio$NO_LOW_OR_DRC/" +
-                "bestvideo[height<=$height]+bestaudio/" +
-                "best[height<=$height]/best"
-        )
-        addOption("--merge-output-format", "mp4")
+        when {
+            audioTokens.isEmpty() -> {
+                addOption(
+                    "-f",
+                    "bestvideo[height<=$height][ext=mp4]+bestaudio[ext=m4a][abr>=96][format_id!*=-drc]/" +
+                        "bestvideo[height<=$height][ext=mp4]+bestaudio[ext=m4a]$NO_LOW_OR_DRC/" +
+                        "bestvideo[height<=$height]+bestaudio$NO_LOW_OR_DRC/" +
+                        "bestvideo[height<=$height]+bestaudio/" +
+                        "best[height<=$height]/best"
+                )
+                addOption("--merge-output-format", "mp4")
+            }
+            audioTokens.size == 1 -> {
+                val videoGroup = "(bestvideo[height<=$height][ext=mp4]/bestvideo[height<=$height])"
+                val audioGroup = "(${buildTokenAudioSelector(audioTokens.first(), preferM4a = true)})"
+                addOption("-f", "$videoGroup+$audioGroup")
+                addOption("--merge-output-format", "mp4")
+            }
+            else -> {
+                val videoGroup = "(bestvideo[height<=$height][ext=mp4]/bestvideo[height<=$height])"
+                val audioGroups = audioTokens.map { token ->
+                    "(${buildTokenAudioSelector(token, preferM4a = true)})"
+                }
+                addOption("-f", "$videoGroup+${audioGroups.joinToString("+")}")
+                addOption("--audio-multistreams")
+                addOption("--merge-output-format", "mp4/mkv")
+            }
+        }
         addOption("--embed-metadata")
         addOption("--write-thumbnail")
         addOption("--convert-thumbnails", "jpg")
     }
 
-    private fun YoutubeDLRequest.configureSingleAudioOptions(format: AudioFormat) {
-        configureAudioExtractionOptions(format)
+    private fun YoutubeDLRequest.configureSingleAudioOptions(
+        format: AudioFormat,
+        audioToken: ParsedAudioTrackToken?
+    ) {
+        configureAudioExtractionOptions(format, audioToken)
         addOption("--embed-metadata")
         addOption("--embed-thumbnail")
         addOption("--write-thumbnail")
         addOption("--convert-thumbnails", "jpg")
     }
 
-    private fun YoutubeDLRequest.configureAlbumAudioOptions(format: AudioFormat) {
-        configureAudioExtractionOptions(format)
+    private fun YoutubeDLRequest.configureAlbumAudioOptions(
+        format: AudioFormat,
+        audioToken: ParsedAudioTrackToken?
+    ) {
+        configureAudioExtractionOptions(format, audioToken)
         addOption("--embed-metadata")
         addOption("--write-thumbnail")
         addOption("--convert-thumbnails", "jpg")
     }
 
-    private fun YoutubeDLRequest.configureAudioExtractionOptions(format: AudioFormat) {
-        when (format) {
-            AudioFormat.AUTO -> {
-                addOption("-f", AUDIO_BEST_NATIVE_SELECTOR)
-                addOption("-x")
-                addOption("--audio-format", "best")
-                addOption("--audio-quality", "0")
+    private fun YoutubeDLRequest.configureAudioExtractionOptions(
+        format: AudioFormat,
+        audioToken: ParsedAudioTrackToken?
+    ) {
+        val selector = if (audioToken == null) {
+            if (format == AudioFormat.M4A) AUDIO_M4A_SELECTOR else AUDIO_BEST_NATIVE_SELECTOR
+        } else {
+            buildTokenAudioSelector(audioToken, preferM4a = format == AudioFormat.M4A)
+        }
+
+        val audioFormatArg = when (format) {
+            AudioFormat.AUTO -> "best"
+            AudioFormat.OPUS -> "opus"
+            AudioFormat.M4A -> "m4a"
+            AudioFormat.MP3 -> "mp3"
+        }
+
+        addOption("-f", selector)
+        addOption("-x")
+        addOption("--audio-format", audioFormatArg)
+        addOption("--audio-quality", "0")
+    }
+
+    internal fun buildTokenAudioSelector(
+        token: ParsedAudioTrackToken,
+        preferM4a: Boolean
+    ): String {
+        val clauses = mutableListOf<String>()
+        val roleFilter = when (token.role) {
+            AudioTrackRole.DESCRIPTIVE -> "[format_note*=descriptive]"
+            AudioTrackRole.AUTO_DUBBED -> "[format_note*=auto]"
+            AudioTrackRole.ORIGINAL,
+            AudioTrackRole.DUBBED -> "[format_note!*=descriptive]"
+        }
+
+        val lang = token.languageCode
+        val base = token.baseLanguage
+        if (lang != null) {
+            val hasRegionalSubtag = base != null && base != lang.lowercase()
+            val exactPred = "[language=$lang]$roleFilter"
+            appendQualityTiers(clauses, exactPred, preferM4a)
+
+            if (hasRegionalSubtag) {
+                val basePred = "[language^=$base]$roleFilter"
+                appendRegionalFallbackTiers(clauses, basePred, preferM4a)
             }
-            AudioFormat.OPUS -> {
-                addOption("-f", AUDIO_BEST_NATIVE_SELECTOR)
-                addOption("-x")
-                addOption("--audio-format", "opus")
-                addOption("--audio-quality", "0")
+
+            if (token.role == AudioTrackRole.AUTO_DUBBED) {
+                clauses += "bestaudio[language=$lang]$NO_LOW_OR_DRC"
+                if (hasRegionalSubtag) {
+                    clauses += "bestaudio[language^=$base]$NO_LOW_OR_DRC"
+                }
             }
-            AudioFormat.M4A -> {
-                addOption("-f", AUDIO_M4A_SELECTOR)
-                addOption("-x")
-                addOption("--audio-format", "m4a")
-                addOption("--audio-quality", "0")
+
+            if (token.role == AudioTrackRole.DESCRIPTIVE) {
+                clauses += "bestaudio[language=$lang][format_note*=descriptive]"
+                if (hasRegionalSubtag) {
+                    clauses += "bestaudio[language^=$base][format_note*=descriptive]"
+                }
+            } else {
+                clauses += "bestaudio[language=$lang]"
+                if (hasRegionalSubtag) {
+                    clauses += "bestaudio[language^=$base]"
+                }
             }
-            AudioFormat.MP3 -> {
-                addOption("-f", AUDIO_BEST_NATIVE_SELECTOR)
-                addOption("-x")
-                addOption("--audio-format", "mp3")
-                addOption("--audio-quality", "0")
+        } else if (token.role == AudioTrackRole.DESCRIPTIVE) {
+            clauses += "bestaudio[format_note*=descriptive]$NO_LOW_OR_DRC"
+            clauses += "bestaudio[format_note*=descriptive]"
+        }
+
+        // Only ORIGINAL tracks may fall back to language-agnostic selectors (ADR-08 Parte A.3).
+        // Explicit dubs/auto-dubs/descriptive tracks intentionally fail with "Requested format is not available"
+        // when a sticky player_client omits dubs so YtDlpExtractorAdapter clears cache and recovers.
+        if (token.role == AudioTrackRole.ORIGINAL) {
+            if (preferM4a) {
+                clauses += "bestaudio[language_preference>=10][ext=m4a][abr>=96][format_id!*=-drc]"
+                clauses += "bestaudio[language_preference>=10][ext=m4a]$NO_LOW_OR_DRC"
+                clauses += "bestaudio[language_preference>=10]$NO_LOW_OR_DRC"
+                clauses += "bestaudio[format_note*=original]$NO_LOW_OR_DRC"
+                clauses += "bestaudio[ext=m4a]$NO_LOW_OR_DRC"
+                clauses += "bestaudio$NO_LOW_OR_DRC"
+            } else {
+                clauses += "bestaudio[language_preference>=10][acodec=opus][abr>=96][format_id!*=-drc]"
+                clauses += "bestaudio[language_preference>=10][ext=m4a][abr>=96][format_id!*=-drc]"
+                clauses += "bestaudio[language_preference>=10]$NO_LOW_OR_DRC"
+                clauses += "bestaudio[format_note*=original]$NO_LOW_OR_DRC"
+                clauses += "bestaudio[acodec=opus]$NO_LOW_OR_DRC"
+                clauses += "bestaudio[ext=m4a]$NO_LOW_OR_DRC"
+                clauses += "bestaudio$NO_LOW_OR_DRC"
             }
+        }
+
+        return clauses.distinct().joinToString("/")
+    }
+
+    private fun appendQualityTiers(
+        clauses: MutableList<String>,
+        predicate: String,
+        preferM4a: Boolean
+    ) {
+        if (preferM4a) {
+            clauses += "bestaudio$predicate[ext=m4a][abr>=96][format_id!*=-drc]"
+            clauses += "bestaudio$predicate[ext=m4a]$NO_LOW_OR_DRC"
+            clauses += "bestaudio$predicate[acodec=opus][abr>=96][format_id!*=-drc]"
+            clauses += "bestaudio$predicate$NO_LOW_OR_DRC"
+        } else {
+            clauses += "bestaudio$predicate[acodec=opus][abr>=96][format_id!*=-drc]"
+            clauses += "bestaudio$predicate[ext=m4a][abr>=96][format_id!*=-drc]"
+            clauses += "bestaudio$predicate[acodec=opus]$NO_LOW_OR_DRC"
+            clauses += "bestaudio$predicate[ext=m4a]$NO_LOW_OR_DRC"
+            clauses += "bestaudio$predicate$NO_LOW_OR_DRC"
+        }
+    }
+
+    private fun appendRegionalFallbackTiers(
+        clauses: MutableList<String>,
+        predicate: String,
+        preferM4a: Boolean
+    ) {
+        if (preferM4a) {
+            clauses += "bestaudio$predicate[ext=m4a][abr>=96][format_id!*=-drc]"
+            clauses += "bestaudio$predicate[ext=m4a]$NO_LOW_OR_DRC"
+            clauses += "bestaudio$predicate$NO_LOW_OR_DRC"
+        } else {
+            clauses += "bestaudio$predicate[acodec=opus][abr>=96][format_id!*=-drc]"
+            clauses += "bestaudio$predicate[ext=m4a][abr>=96][format_id!*=-drc]"
+            clauses += "bestaudio$predicate$NO_LOW_OR_DRC"
         }
     }
 

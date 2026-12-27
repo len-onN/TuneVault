@@ -4,6 +4,7 @@ import com.personal.tunevault.core.common.AppResult
 import com.personal.tunevault.core.common.DomainError
 import com.personal.tunevault.core.common.TimeFormatters
 import com.personal.tunevault.domain.model.AudioFormat
+import com.personal.tunevault.domain.model.AudioTrackOption
 import com.personal.tunevault.domain.model.DownloadMode
 import com.personal.tunevault.domain.model.DownloadStatus
 import com.personal.tunevault.domain.model.DownloadTask
@@ -24,6 +25,7 @@ import com.personal.tunevault.domain.usecase.download.InspectYoutubePlaylistUseC
 import com.personal.tunevault.domain.usecase.download.InspectYoutubeUrlUseCase
 import com.personal.tunevault.domain.usecase.storage.DeleteFolderUseCase
 import com.personal.tunevault.domain.usecase.storage.RenameFolderUseCase
+import com.personal.tunevault.domain.util.AudioLanguageFormatter
 import com.personal.tunevault.domain.util.FolderPathUtils
 import com.personal.tunevault.domain.util.SanitizedYoutubeTarget
 import com.personal.tunevault.domain.util.YoutubeUrlSanitizer
@@ -168,6 +170,8 @@ class DownloadConfigController(
                         playlistAlbumTitleInput = "",
                         playlistArtistInput = "",
                         enqueueError = null,
+                        selectedAudioTrackKeys = if (sameVideo) current.selectedAudioTrackKeys else emptyList(),
+                        showAllAudioTracks = if (sameVideo) current.showAllAudioTracks else false,
                         trimError = if (sameVideo) current.trimError else null,
                         trimStartText = if (sameVideo) current.trimStartText else "",
                         trimEndText = if (sameVideo) current.trimEndText else "",
@@ -206,6 +210,8 @@ class DownloadConfigController(
                         } else {
                             current.selectedMode
                         },
+                        selectedAudioTrackKeys = emptyList(),
+                        showAllAudioTracks = false,
                         trimEnabled = false,
                         trimStartText = "",
                         trimEndText = "",
@@ -243,6 +249,8 @@ class DownloadConfigController(
                         playlistAlbumTitleInput = if (samePlaylist) current.playlistAlbumTitleInput else "",
                         playlistArtistInput = if (samePlaylist) current.playlistArtistInput else "",
                         enqueueError = null,
+                        selectedAudioTrackKeys = if (sameVideo) current.selectedAudioTrackKeys else emptyList(),
+                        showAllAudioTracks = if (sameVideo) current.showAllAudioTracks else false,
                         trimError = if (sameVideo) current.trimError else null,
                         trimStartText = if (sameVideo) current.trimStartText else "",
                         trimEndText = if (sameVideo) current.trimEndText else "",
@@ -356,6 +364,17 @@ class DownloadConfigController(
         } else {
             _state.value.applyBatchNumberingAndMetadata
         }
+        val restoredAudioTrackKeys = if (isBatchReconfig) {
+            emptyList()
+        } else {
+            representative.requestedAudioTracks
+                .map { it.trim() }
+                .filter { it.isNotEmpty() }
+                .distinct()
+                .let { keys ->
+                    if (restoredMode == DownloadMode.VIDEO) keys else keys.take(1)
+                }
+        }
 
         val updatedVirtualOnly = computeVirtualOnlyFolders(physicalNow, stagedFolders.value)
         val updatedMergedFolders = mergeFolders(latestDbFolders, safSubfolders.value, stagedFolders.value)
@@ -384,6 +403,8 @@ class DownloadConfigController(
                         selectedMode = restoredMode,
                         selectedVideoQuality = restoredVideoQuality,
                         selectedAudioFormat = restoredAudioFormat,
+                        selectedAudioTrackKeys = restoredAudioTrackKeys,
+                        showAllAudioTracks = false,
                         selectedRelativePath = restoredPath,
                         availableFolders = updatedMergedFolders,
                         stagedFolders = updatedVirtualOnly,
@@ -427,6 +448,8 @@ class DownloadConfigController(
                         selectedMode = restoredMode,
                         selectedVideoQuality = restoredVideoQuality,
                         selectedAudioFormat = restoredAudioFormat,
+                        selectedAudioTrackKeys = emptyList(),
+                        showAllAudioTracks = false,
                         selectedRelativePath = restoredPath,
                         availableFolders = updatedMergedFolders,
                         stagedFolders = updatedVirtualOnly,
@@ -475,6 +498,8 @@ class DownloadConfigController(
                         selectedMode = restoredMode,
                         selectedVideoQuality = restoredVideoQuality,
                         selectedAudioFormat = restoredAudioFormat,
+                        selectedAudioTrackKeys = restoredAudioTrackKeys,
+                        showAllAudioTracks = false,
                         selectedRelativePath = restoredPath,
                         availableFolders = updatedMergedFolders,
                         stagedFolders = updatedVirtualOnly,
@@ -628,6 +653,11 @@ class DownloadConfigController(
                             preferred = current.selectedVideoQuality,
                             availableHeights = fullInfo.availableHeights
                         )
+                        val resolvedAudioTrackKeys = reconcileAudioTrackSelection(
+                            availableTracks = fullInfo.availableAudioTracks,
+                            existingKeys = current.selectedAudioTrackKeys,
+                            mode = current.selectedMode
+                        )
                         current.copy(
                             isInspecting = false,
                             isRefiningMetadata = false,
@@ -637,6 +667,12 @@ class DownloadConfigController(
                                 current.selectedVideoQuality
                             } else {
                                 adjustedQuality
+                            },
+                            selectedAudioTrackKeys = resolvedAudioTrackKeys,
+                            showAllAudioTracks = if (fullInfo.hasMultipleAudioTracks) {
+                                current.showAllAudioTracks
+                            } else {
+                                false
                             },
                             trimError = computeTrimError(
                                 enabled = current.trimEnabled,
@@ -776,8 +812,16 @@ class DownloadConfigController(
             } else {
                 mode
             }
+            val adjustedAudioTracks = if (
+                effectiveMode != DownloadMode.VIDEO && current.selectedAudioTrackKeys.size > 1
+            ) {
+                current.selectedAudioTrackKeys.take(1)
+            } else {
+                current.selectedAudioTrackKeys
+            }
             current.copy(
                 selectedMode = effectiveMode,
+                selectedAudioTrackKeys = adjustedAudioTracks,
                 enqueueError = null,
                 trimError = computeTrimError(
                     enabled = current.trimEnabled,
@@ -787,6 +831,56 @@ class DownloadConfigController(
                     durationMs = current.videoInfo?.durationMs?.takeIf { it > 0L }
                 )
             )
+        }
+    }
+
+    fun toggleAudioTrack(selectionKey: String) {
+        val cleanKey = selectionKey.trim()
+        if (cleanKey.isEmpty()) return
+        _state.update { current ->
+            val available = current.videoInfo?.availableAudioTracks.orEmpty()
+            if (available.isNotEmpty() && available.none { it.selectionKey == cleanKey }) {
+                return@update current
+            }
+            val updated = when (current.selectedMode) {
+                DownloadMode.VIDEO -> {
+                    val existing = current.selectedAudioTrackKeys
+                    if (cleanKey in existing) {
+                        if (existing.size > 1) {
+                            existing.filterNot { it == cleanKey }
+                        } else {
+                            existing
+                        }
+                    } else {
+                        existing + cleanKey
+                    }
+                }
+                DownloadMode.SINGLE_AUDIO,
+                DownloadMode.ALBUM_TO_SLICE -> listOf(cleanKey)
+            }
+            current.copy(
+                selectedAudioTrackKeys = updated,
+                enqueueError = null
+            )
+        }
+    }
+
+    fun resetExtraAudioTracks() {
+        _state.update { current ->
+            if (current.selectedAudioTrackKeys.size <= 1) {
+                current
+            } else {
+                current.copy(
+                    selectedAudioTrackKeys = current.selectedAudioTrackKeys.take(1),
+                    enqueueError = null
+                )
+            }
+        }
+    }
+
+    fun toggleShowAllAudioTracks() {
+        _state.update { current ->
+            current.copy(showAllAudioTracks = !current.showAllAudioTracks)
         }
     }
 
@@ -1353,6 +1447,12 @@ class DownloadConfigController(
             null
         }
 
+        val effectiveAudioTrackKeys = if (snapshot.selectedMode == DownloadMode.VIDEO) {
+            snapshot.selectedAudioTrackKeys
+        } else {
+            snapshot.selectedAudioTrackKeys.take(1)
+        }
+
         _state.update { it.copy(isEnqueuing = true, enqueueError = null) }
         val result = enqueueDownloadUseCase(
             EnqueueDownloadParams(
@@ -1365,7 +1465,8 @@ class DownloadConfigController(
                 audioFormat = snapshot.selectedAudioFormat,
                 trimStartMs = trimStartMs,
                 trimEndMs = trimEndMs,
-                knownDurationMs = durationMs
+                knownDurationMs = durationMs,
+                selectedAudioTrackKeys = effectiveAudioTrackKeys
             )
         )
 
@@ -1416,6 +1517,8 @@ class DownloadConfigController(
                 playlistArtistInput = "",
                 createLocalPlaylistForBatch = true,
                 applyBatchNumberingAndMetadata = true,
+                selectedAudioTrackKeys = emptyList(),
+                showAllAudioTracks = false,
                 trimEnabled = false,
                 trimStartText = "",
                 trimEndText = "",
@@ -1465,6 +1568,34 @@ class DownloadConfigController(
         val maxAvailable = availableHeights.maxOrNull() ?: return preferred
         return VideoQuality.entries.firstOrNull { it.heightPx <= maxAvailable }
             ?: VideoQuality.P360
+    }
+
+    private fun reconcileAudioTrackSelection(
+        availableTracks: List<AudioTrackOption>,
+        existingKeys: List<String>,
+        mode: DownloadMode
+    ): List<String> {
+        if (availableTracks.size <= 1) return emptyList()
+        val defaultTrack = availableTracks.firstOrNull { it.isOriginal } ?: availableTracks.first()
+        if (existingKeys.isEmpty()) return listOf(defaultTrack.selectionKey)
+
+        val matched = existingKeys
+            .mapNotNull { rawKey ->
+                val clean = rawKey.trim()
+                if (clean.isEmpty()) return@mapNotNull null
+                availableTracks.firstOrNull { it.selectionKey == clean }
+                    ?: AudioLanguageFormatter.parseSelectionKey(clean)?.let { parsed ->
+                        availableTracks.firstOrNull { option ->
+                            option.role == parsed.role &&
+                                AudioLanguageFormatter.canonicalBaseLanguage(option.languageCode) == parsed.baseLanguage
+                        }
+                    }
+            }
+            .map { it.selectionKey }
+            .distinct()
+
+        val resolved = matched.ifEmpty { listOf(defaultTrack.selectionKey) }
+        return if (mode == DownloadMode.VIDEO) resolved else resolved.take(1)
     }
 
     private data class ConfigEnvironment(

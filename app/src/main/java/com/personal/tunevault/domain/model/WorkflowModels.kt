@@ -21,7 +21,8 @@ data class DownloadTask(
     val albumOverride: String? = null,
     val artistOverride: String? = null,
     val trackNumber: Int? = null,
-    val trackTotal: Int? = null
+    val trackTotal: Int? = null,
+    val requestedAudioTracks: List<String> = emptyList()
 ) {
     init {
         require(id.isNotBlank()) { "DownloadTask id cannot be blank" }

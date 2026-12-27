@@ -76,6 +76,13 @@ enum class AudioQualityTier {
     UNKNOWN
 }
 
+enum class AudioTrackRole {
+    ORIGINAL,
+    DUBBED,
+    AUTO_DUBBED,
+    DESCRIPTIVE
+}
+
 enum class RepeatMode {
     OFF,
     ALL,

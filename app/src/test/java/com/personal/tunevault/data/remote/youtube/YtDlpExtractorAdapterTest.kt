@@ -739,6 +739,51 @@ class YtDlpExtractorAdapterTest {
         assertEquals(160, opusProbe.audioBitrateKbps)
     }
 
+    @Test(timeout = 15_000L)
+    fun `sticky client missing dub track fails with Requested format not available, clears sticky cache and recovers`() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val prefsRepo = InMemoryPreferencesRepository()
+        val dir = File(tempDir, "sticky_dub_recover").apply { mkdirs() }
+
+        val engine = FakeYtDlpEngine(
+            onlineUpdateCompleted = true,
+            installedVersion = "2026.03.21",
+            updateHandler = { YtDlpRawUpdateStatus.ALREADY_UP_TO_DATE to "2026.03.21" },
+            executeHandler = { request, _, _ ->
+                val args = request.getOption("--extractor-args")
+                if (args == "youtube:player_client=${YtDlpExtractorAdapter.FALLBACK_CLIENTS_PRIMARY}") {
+                    throw YoutubeDLException(
+                        "ERROR: [youtube] abc123def45: Requested format is not available. Use --list-formats for a list of available formats"
+                    )
+                }
+                writeFakeDownloadedMp4(request)
+                YtDlpRawResponse(out = "", err = "", exitCode = 0)
+            }
+        )
+        val adapter = createAdapter(engine, prefsRepo, dispatcher)
+        adapter.workingClientCache.recordSuccess(YtDlpExtractorAdapter.FALLBACK_CLIENTS_PRIMARY)
+
+        val events = adapter.download(
+            DownloadRequest(
+                processId = "proc_dub_1",
+                url = "https://www.youtube.com/watch?v=abc123def45",
+                mode = DownloadMode.VIDEO,
+                outputDirectoryPath = dir.absolutePath,
+                videoQuality = VideoQuality.P720,
+                selectedAudioTrackKeys = listOf("dub:pt-BR")
+            )
+        ).toList()
+
+        assertTrue(events.last() is DownloadProgress.Completed)
+        assertEquals(2, engine.executedRequests.size)
+        assertEquals(
+            "youtube:player_client=${YtDlpExtractorAdapter.FALLBACK_CLIENTS_PRIMARY}",
+            engine.executedRequests[0].getOption("--extractor-args")
+        )
+        assertEquals(null, engine.executedRequests[1].getOption("--extractor-args"))
+        assertEquals(null, adapter.workingClientCache.getValidClient())
+    }
+
     private fun createAdapter(
         engine: FakeYtDlpEngine,
         prefsRepo: InMemoryPreferencesRepository,

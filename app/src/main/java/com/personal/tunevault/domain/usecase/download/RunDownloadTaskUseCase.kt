@@ -106,6 +106,13 @@ class RunDownloadTaskUseCase(
         }
 
         val canonicalUrl = YoutubeUrlSanitizer.normalizeUrl(task.youtubeUrl) ?: task.youtubeUrl
+        val effectiveAudioTrackKeys = task.requestedAudioTracks
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+            .distinct()
+            .let { keys ->
+                if (task.mode == DownloadMode.VIDEO) keys else keys.take(1)
+            }
         val request = DownloadRequest(
             processId = task.id,
             url = canonicalUrl,
@@ -114,7 +121,8 @@ class RunDownloadTaskUseCase(
             videoQuality = resolveVideoQuality(task.requestedQuality, preferences.defaultVideoQuality),
             audioFormat = resolveAudioFormat(task.requestedQuality, preferences.defaultAudioFormat),
             trimStartMs = task.trimStartMs,
-            trimEndMs = task.trimEndMs
+            trimEndMs = task.trimEndMs,
+            selectedAudioTrackKeys = effectiveAudioTrackKeys
         )
 
         downloadTaskRepository.updateProgress(

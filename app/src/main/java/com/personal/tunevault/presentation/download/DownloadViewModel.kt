@@ -212,6 +212,12 @@ class DownloadViewModel @Inject constructor(
 
     fun onAudioFormatSelected(format: AudioFormat) = configController.selectAudioFormat(format)
 
+    fun onAudioTrackToggled(selectionKey: String) = configController.toggleAudioTrack(selectionKey)
+
+    fun onResetExtraAudioTracks() = configController.resetExtraAudioTracks()
+
+    fun onToggleShowAllAudioTracks() = configController.toggleShowAllAudioTracks()
+
     fun onTrimEnabledChanged(enabled: Boolean) = configController.setTrimEnabled(enabled)
 
     fun onTrimStartChanged(value: String) = configController.setTrimStartText(value)

@@ -2,6 +2,7 @@ package com.personal.tunevault.data.remote.youtube
 
 import com.personal.tunevault.data.local.db.mapper.SliceSegmentsSerializer
 import com.personal.tunevault.domain.model.AudioFormat
+import com.personal.tunevault.domain.model.AudioTrackRole
 import com.personal.tunevault.domain.model.DownloadMode
 import com.personal.tunevault.domain.model.DownloadRequest
 import com.personal.tunevault.domain.model.VideoQuality
@@ -414,5 +415,223 @@ class YtDlpRequestBuilderTest {
         assertEquals("vid00000004", parsed.entries[1].youtubeId)
         assertEquals(2, parsed.entries[1].index)
         assertEquals(234_500L, parsed.totalDurationMs)
+    }
+
+    @Test
+    fun `parseVideoInfo returns empty availableAudioTracks for single-language video`() {
+        val json = SliceSegmentsSerializer.defaultJson
+        val rawJson = """
+            {
+              "id": "single00001",
+              "title": "Single Language Video",
+              "duration": 180.0,
+              "formats": [
+                { "format_id": "251", "vcodec": "none", "acodec": "opus", "abr": 155.0, "language": "en", "format_note": "medium" },
+                { "format_id": "140", "vcodec": "none", "acodec": "mp4a.40.2", "abr": 129.0, "language": "en", "format_note": "medium" },
+                { "format_id": "139", "vcodec": "none", "acodec": "mp4a.40.5", "abr": 48.0, "language": "en", "format_note": "low" },
+                { "format_id": "251-drc", "vcodec": "none", "acodec": "opus", "abr": 140.0, "language": "en", "format_note": "medium, DRC" }
+              ]
+            }
+        """.trimIndent()
+
+        val parsed = YtDlpJsonParser.parseVideoInfo(
+            rawJson = rawJson,
+            fallbackCanonicalUrl = "https://www.youtube.com/watch?v=single00001",
+            fallbackYoutubeId = "single00001",
+            json = json
+        )
+
+        assertTrue(parsed.availableAudioTracks.isEmpty())
+        assertFalse(parsed.hasMultipleAudioTracks)
+    }
+
+    @Test
+    fun `parseVideoInfo deduplicates DASH HLS dubs auto-dubs descriptive and drops orphan original`() {
+        val json = SliceSegmentsSerializer.defaultJson
+        val rawJson = """
+            {
+              "id": "multi000001",
+              "title": "Multi-Audio Video",
+              "duration": 600.0,
+              "formats": [
+                { "format_id": "251-0", "vcodec": "none", "acodec": "opus", "abr": 152.0, "language": "en-US", "language_preference": 10, "format_note": "English original" },
+                { "format_id": "234-0", "vcodec": "none", "acodec": "mp4a.40.2", "tbr": 129.0, "language": "en-US" },
+                { "format_id": "140-orphan", "vcodec": "none", "acodec": "mp4a.40.2", "abr": 128.0, "language": null, "format_note": "original" },
+                { "format_id": "251-1", "vcodec": "none", "acodec": "opus", "abr": 145.0, "language": "pt-BR", "language_preference": -1, "format_note": "Portuguese (Brazil)" },
+                { "format_id": "140-2", "vcodec": "none", "acodec": "mp4a.40.2", "abr": 128.0, "language": "es", "language_preference": -1, "format_note": "Spanish (auto-dubbed)" },
+                { "format_id": "140-3", "vcodec": "none", "acodec": "mp4a.40.2", "abr": 128.0, "language": "en-US", "language_preference": -1, "format_note": "English (descriptive)" }
+              ]
+            }
+        """.trimIndent()
+
+        val parsed = YtDlpJsonParser.parseVideoInfo(
+            rawJson = rawJson,
+            fallbackCanonicalUrl = "https://www.youtube.com/watch?v=multi000001",
+            fallbackYoutubeId = "multi000001",
+            json = json
+        )
+
+        assertTrue(parsed.hasMultipleAudioTracks)
+        assertEquals(4, parsed.availableAudioTracks.size)
+        assertEquals(
+            listOf("Inglês (Original)", "Português (BR)", "Espanhol (IA)", "Inglês (Descritivo)"),
+            parsed.availableAudioTracks.map { it.shortChipLabel }
+        )
+        assertEquals(
+            listOf("orig:en-US", "dub:pt-BR", "autodub:es", "desc:en-US"),
+            parsed.availableAudioTracks.map { it.selectionKey }
+        )
+        assertEquals(
+            listOf(
+                AudioTrackRole.ORIGINAL,
+                AudioTrackRole.DUBBED,
+                AudioTrackRole.AUTO_DUBBED,
+                AudioTrackRole.DESCRIPTIVE
+            ),
+            parsed.availableAudioTracks.map { it.role }
+        )
+    }
+
+    @Test
+    fun `parseVideoInfo preserves untagged original track as orig when only dubs have language`() {
+        val json = SliceSegmentsSerializer.defaultJson
+        val rawJson = """
+            {
+              "id": "origNull001",
+              "title": "Untagged Original Video",
+              "duration": 300.0,
+              "formats": [
+                { "format_id": "140-0", "vcodec": "none", "acodec": "mp4a.40.2", "abr": 128.0, "language": null, "language_preference": 10 },
+                { "format_id": "140-1", "vcodec": "none", "acodec": "mp4a.40.2", "abr": 128.0, "language": "pt-BR", "language_preference": -1 }
+              ]
+            }
+        """.trimIndent()
+
+        val parsed = YtDlpJsonParser.parseVideoInfo(
+            rawJson = rawJson,
+            fallbackCanonicalUrl = "https://www.youtube.com/watch?v=origNull001",
+            fallbackYoutubeId = "origNull001",
+            json = json
+        )
+
+        assertTrue(parsed.hasMultipleAudioTracks)
+        assertEquals(listOf("orig", "dub:pt-BR"), parsed.availableAudioTracks.map { it.selectionKey })
+        assertEquals("Original", parsed.availableAudioTracks[0].shortChipLabel)
+        assertTrue(parsed.availableAudioTracks[0].isOriginal)
+    }
+
+    @Test
+    fun `parseVideoInfo prevents abr summation in multi-audio requested_formats merge`() {
+        val json = SliceSegmentsSerializer.defaultJson
+        val rawJson = """
+            {
+              "id": "merge000001",
+              "title": "Dual Audio Merge",
+              "duration": 420.0,
+              "acodec": "mp4a.40.2",
+              "vcodec": "avc1.640028",
+              "abr": 256.0,
+              "format_id": "137+140-0+140-1",
+              "requested_formats": [
+                { "format_id": "137", "vcodec": "avc1.640028", "acodec": "none", "height": 1080 },
+                { "format_id": "140-0", "vcodec": "none", "acodec": "mp4a.40.2", "abr": 128.0, "language": "en-US" },
+                { "format_id": "140-1", "vcodec": "none", "acodec": "mp4a.40.2", "abr": 128.0, "language": "pt-BR" }
+              ]
+            }
+        """.trimIndent()
+
+        val parsed = YtDlpJsonParser.parseVideoInfo(
+            rawJson = rawJson,
+            fallbackCanonicalUrl = "https://www.youtube.com/watch?v=merge000001",
+            fallbackYoutubeId = "merge000001",
+            json = json
+        )
+
+        assertEquals(128.0, parsed.selectedAudioBitrateKbps!!, 0.01)
+    }
+
+    @Test
+    fun `buildDownloadRequest builds language-locked single-dub selectors without bare bestaudio fallback`() {
+        val autoDub = builder.buildDownloadRequest(
+            DownloadRequest(
+                processId = "dub_auto",
+                url = "https://www.youtube.com/watch?v=abc123def45",
+                mode = DownloadMode.SINGLE_AUDIO,
+                outputDirectoryPath = "/tmp/dl",
+                audioFormat = AudioFormat.AUTO,
+                selectedAudioTrackKeys = listOf("dub:pt-BR")
+            )
+        )
+        val autoSelector = autoDub.getOption("-f").orEmpty()
+        assertFalse(autoDub.hasOption("--audio-multistreams"))
+        assertTrue(autoSelector.contains("[language=pt-BR]"))
+        assertTrue(autoSelector.contains("[language^=pt]"))
+        assertTrue(autoSelector.contains("[format_note!*=descriptive]"))
+        assertFalse(
+            "Explicit dub selector must NEVER contain language-agnostic /bestaudio fallback",
+            autoSelector.split('/').any { clause -> !clause.contains("[language") }
+        )
+
+        val m4aDub = builder.buildDownloadRequest(
+            DownloadRequest(
+                processId = "dub_m4a",
+                url = "https://www.youtube.com/watch?v=abc123def45",
+                mode = DownloadMode.SINGLE_AUDIO,
+                outputDirectoryPath = "/tmp/dl",
+                audioFormat = AudioFormat.M4A,
+                selectedAudioTrackKeys = listOf("dub:pt-BR")
+            )
+        )
+        val m4aSelector = m4aDub.getOption("-f").orEmpty()
+        assertTrue(m4aSelector.startsWith("bestaudio[language=pt-BR][format_note!*=descriptive][ext=m4a]"))
+        assertFalse(m4aSelector.split('/').any { clause -> !clause.contains("[language") })
+
+        val singleDubVideo = builder.buildDownloadRequest(
+            DownloadRequest(
+                processId = "dub_vid",
+                url = "https://www.youtube.com/watch?v=abc123def45",
+                mode = DownloadMode.VIDEO,
+                outputDirectoryPath = "/tmp/dl",
+                videoQuality = VideoQuality.P1080,
+                selectedAudioTrackKeys = listOf("dub:pt-BR")
+            )
+        )
+        assertFalse(singleDubVideo.hasOption("--audio-multistreams"))
+        assertEquals("mp4", singleDubVideo.getOption("--merge-output-format"))
+        val videoSelector = singleDubVideo.getOption("-f").orEmpty()
+        assertTrue(videoSelector.startsWith("(bestvideo[height<=1080][ext=mp4]/bestvideo[height<=1080])+("))
+        val audioGroup = videoSelector.substringAfter("+(").removeSuffix(")")
+        assertTrue(audioGroup.contains("[language=pt-BR]"))
+        assertTrue(audioGroup.contains("[language^=pt]"))
+        assertFalse(audioGroup.split('/').any { clause -> !clause.contains("[language") })
+    }
+
+    @Test
+    fun `buildDownloadRequest enables audio-multistreams and mp4 mkv merge for multi-audio VIDEO`() {
+        val request = builder.buildDownloadRequest(
+            DownloadRequest(
+                processId = "multi_vid",
+                url = "https://www.youtube.com/watch?v=abc123def45",
+                mode = DownloadMode.VIDEO,
+                outputDirectoryPath = "/tmp/dl",
+                videoQuality = VideoQuality.P720,
+                selectedAudioTrackKeys = listOf("orig:en-US", "dub:pt-BR")
+            )
+        )
+
+        assertTrue(request.hasOption("--audio-multistreams"))
+        assertEquals("mp4/mkv", request.getOption("--merge-output-format"))
+        val selector = request.getOption("-f").orEmpty()
+        val parts = selector.split(")+(")
+        assertEquals(3, parts.size)
+        assertEquals("(bestvideo[height<=720][ext=mp4]/bestvideo[height<=720]", parts[0])
+        assertTrue(parts[1].contains("[language=en-US]"))
+        assertTrue(parts[1].contains("[language_preference>=10]"))
+        assertTrue(parts[2].contains("[language=pt-BR]"))
+        assertTrue(parts[2].contains("[language^=pt]"))
+        assertFalse(
+            "Second (dub) audio group must remain language-locked",
+            parts[2].removeSuffix(")").split('/').any { clause -> !clause.contains("[language") }
+        )
     }
 }

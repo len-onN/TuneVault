@@ -26,6 +26,7 @@ import androidx.compose.material.icons.outlined.ContentCut
 import androidx.compose.material.icons.outlined.ContentPaste
 import androidx.compose.material.icons.outlined.Download
 import androidx.compose.material.icons.outlined.FormatListNumbered
+import androidx.compose.material.icons.outlined.Language
 import androidx.compose.material.icons.outlined.LibraryMusic
 import androidx.compose.material.icons.outlined.MusicNote
 import androidx.compose.material.icons.outlined.Refresh
@@ -76,9 +77,11 @@ import com.personal.tunevault.core.designsystem.TuneVaultBadgePill
 import com.personal.tunevault.core.designsystem.TuneVaultSpacing
 import com.personal.tunevault.core.designsystem.TuneVaultStatusBanner
 import com.personal.tunevault.domain.model.AudioFormat
+import com.personal.tunevault.domain.model.AudioTrackOption
 import com.personal.tunevault.domain.model.DownloadMode
 import com.personal.tunevault.domain.model.PlaylistEntryInfo
 import com.personal.tunevault.domain.model.VideoQuality
+import com.personal.tunevault.domain.util.AudioLanguageFormatter
 import com.personal.tunevault.presentation.common.FolderBrowserDialog
 import com.personal.tunevault.presentation.common.FolderSelectionField
 import com.personal.tunevault.presentation.common.RemoteThumbnailImage
@@ -123,6 +126,9 @@ fun DownloadConfigSheetContent(
     onPlaylistArtistChanged: (String) -> Unit = {},
     onCreateLocalPlaylistForBatchChanged: (Boolean) -> Unit = {},
     onApplyBatchNumberingChanged: (Boolean) -> Unit = {},
+    onAudioTrackToggled: (String) -> Unit = {},
+    onResetExtraAudioTracks: () -> Unit = {},
+    onToggleShowAllAudioTracks: () -> Unit = {},
     headerLabel: String? = null,
     onPasteFromClipboard: (() -> Unit)? = null,
     onOpenSettingsForStorage: (() -> Unit)? = null,
@@ -485,6 +491,22 @@ fun DownloadConfigSheetContent(
                     )
                 }
             }
+        }
+
+        // Conditional curated audio track / dubbing selector (RN-A02.5 / ADR-08)
+        val availableAudioTracks = state.videoInfo?.availableAudioTracks.orEmpty()
+        AnimatedVisibility(
+            visible = !state.isPlaylistMode && state.videoInfo?.hasMultipleAudioTracks == true
+        ) {
+            AudioTrackSelectorSection(
+                availableTracks = availableAudioTracks,
+                selectedTrackKeys = state.selectedAudioTrackKeys,
+                mode = state.selectedMode,
+                showAllTracks = state.showAllAudioTracks,
+                onTrackToggled = onAudioTrackToggled,
+                onResetExtraTracks = onResetExtraAudioTracks,
+                onToggleShowAll = onToggleShowAllAudioTracks
+            )
         }
 
         // Batch-only toggles: numbering/tags & create 1 local playlist for the whole batch
@@ -1207,4 +1229,121 @@ private fun CreateNameDialog(
             }
         }
     )
+}
+
+private const val INITIAL_VISIBLE_AUDIO_TRACKS = 6
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun AudioTrackSelectorSection(
+    availableTracks: List<AudioTrackOption>,
+    selectedTrackKeys: List<String>,
+    mode: DownloadMode,
+    showAllTracks: Boolean,
+    onTrackToggled: (String) -> Unit,
+    onResetExtraTracks: () -> Unit,
+    onToggleShowAll: () -> Unit
+) {
+    if (availableTracks.size <= 1) return
+
+    val selectedSet = remember(selectedTrackKeys) { selectedTrackKeys.toSet() }
+    val selectedCount = availableTracks.count { it.selectionKey in selectedSet }
+
+    val visibleTracks = remember(availableTracks, selectedSet, showAllTracks) {
+        if (showAllTracks || availableTracks.size <= INITIAL_VISIBLE_AUDIO_TRACKS) {
+            availableTracks
+        } else {
+            val priorityKeys = buildSet {
+                addAll(selectedSet)
+                availableTracks.forEach { track ->
+                    val isPortuguese = AudioLanguageFormatter.canonicalBaseLanguage(track.languageCode) == "pt"
+                    if (track.isOriginal || isPortuguese) {
+                        add(track.selectionKey)
+                    }
+                }
+            }
+            val chosenKeys = linkedSetOf<String>()
+            availableTracks.forEach { track ->
+                if (track.selectionKey in priorityKeys) {
+                    chosenKeys += track.selectionKey
+                }
+            }
+            for (track in availableTracks) {
+                if (chosenKeys.size >= INITIAL_VISIBLE_AUDIO_TRACKS) break
+                chosenKeys += track.selectionKey
+            }
+            availableTracks.filter { it.selectionKey in chosenKeys }
+        }
+    }
+    val hiddenCount = (availableTracks.size - visibleTracks.size).coerceAtLeast(0)
+
+    val subtitle = when {
+        mode != DownloadMode.VIDEO -> "Escolha 1 faixa de áudio para baixar"
+        selectedCount >= 2 -> "$selectedCount faixas selecionadas • Multi-áudio no mesmo vídeo"
+        else -> "1 faixa selecionada • Toque em outros idiomas para vídeo multi-áudio"
+    }
+
+    Column(verticalArrangement = Arrangement.spacedBy(TuneVaultSpacing.ExtraSmall)) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Outlined.Language,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(16.dp)
+                )
+                Text(
+                    text = "Idioma do áudio",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+            if (mode == DownloadMode.VIDEO && selectedCount >= 2) {
+                TextButton(onClick = onResetExtraTracks) {
+                    Text("Manter só 1")
+                }
+            }
+        }
+
+        Text(
+            text = subtitle,
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(TuneVaultSpacing.Small),
+            verticalArrangement = Arrangement.spacedBy(TuneVaultSpacing.ExtraSmall)
+        ) {
+            visibleTracks.forEach { track ->
+                FilterChip(
+                    selected = track.selectionKey in selectedSet,
+                    onClick = { onTrackToggled(track.selectionKey) },
+                    label = { Text(track.shortChipLabel) }
+                )
+            }
+            if (availableTracks.size > INITIAL_VISIBLE_AUDIO_TRACKS) {
+                if (!showAllTracks && hiddenCount > 0) {
+                    FilterChip(
+                        selected = false,
+                        onClick = onToggleShowAll,
+                        label = { Text("+$hiddenCount idiomas") }
+                    )
+                } else if (showAllTracks) {
+                    FilterChip(
+                        selected = false,
+                        onClick = onToggleShowAll,
+                        label = { Text("Recolher") }
+                    )
+                }
+            }
+        }
+    }
 }

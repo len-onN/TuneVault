@@ -4,6 +4,8 @@ import app.cash.turbine.test
 import com.personal.tunevault.core.common.AppResult
 import com.personal.tunevault.core.common.DomainError
 import com.personal.tunevault.domain.model.AudioFormat
+import com.personal.tunevault.domain.model.AudioTrackOption
+import com.personal.tunevault.domain.model.AudioTrackRole
 import com.personal.tunevault.domain.model.DiagnosticCategory
 import com.personal.tunevault.domain.model.DiagnosticLogEntry
 import com.personal.tunevault.domain.model.DiagnosticSeverity
@@ -1227,6 +1229,132 @@ class DownloadViewModelTest {
         assertFalse(viewModel.uiState.value.showConfigSheet)
         assertFalse(viewModel.uiState.value.configState.isInspecting)
         assertFalse(viewModel.uiState.value.configState.isRefiningMetadata)
+    }
+
+    @Test
+    fun `multi-audio inspection pre-selects original, enforces min-1 in VIDEO, collapses to 1 in audio modes and restores on reconfig`() = runTest {
+        val multiAudioTracks = listOf(
+            AudioTrackOption(
+                selectionKey = "orig:en-US",
+                languageCode = "en-US",
+                displayLabel = "Inglês (EUA) • Original",
+                shortChipLabel = "Inglês (Original)",
+                role = AudioTrackRole.ORIGINAL,
+                bestBitrateKbps = 152
+            ),
+            AudioTrackOption(
+                selectionKey = "dub:pt-BR",
+                languageCode = "pt-BR",
+                displayLabel = "Português (Brasil)",
+                shortChipLabel = "Português (BR)",
+                role = AudioTrackRole.DUBBED,
+                bestBitrateKbps = 145
+            ),
+            AudioTrackOption(
+                selectionKey = "autodub:es",
+                languageCode = "es",
+                displayLabel = "Espanhol • Auto-dublado (IA)",
+                shortChipLabel = "Espanhol (IA)",
+                role = AudioTrackRole.AUTO_DUBBED,
+                bestBitrateKbps = 128
+            )
+        )
+        val quickDeferred = CompletableDeferred<AppResult<VideoQuickPreview, DomainError>>()
+        val fullDeferred = CompletableDeferred<AppResult<VideoInfo, DomainError>>()
+        val (viewModel, taskRepo, _) = createProgressiveViewModel(
+            quickDeferred = quickDeferred,
+            fullDeferred = fullDeferred
+        )
+        advanceUntilIdle()
+
+        viewModel.onSubmitUrl("https://www.youtube.com/watch?v=abc123def45")
+        runCurrent()
+        assertEquals(emptyList<String>(), viewModel.uiState.value.configState.selectedAudioTrackKeys)
+
+        fullDeferred.complete(
+            AppResult.Success(
+                VideoInfo(
+                    youtubeId = "abc123def45",
+                    canonicalUrl = "https://www.youtube.com/watch?v=abc123def45",
+                    title = "Multi-Language Talk",
+                    uploader = "Channel",
+                    durationMs = 600_000L,
+                    availableHeights = listOf(1080, 720),
+                    availableAudioTracks = multiAudioTracks
+                )
+            )
+        )
+        advanceUntilIdle()
+
+        // Stage 2 pre-selects ONLY Original (zero blind multi-download)
+        assertEquals(listOf("orig:en-US"), viewModel.uiState.value.configState.selectedAudioTrackKeys)
+
+        // Switch to VIDEO -> multi-select allowed
+        viewModel.onModeSelected(DownloadMode.VIDEO)
+        viewModel.onAudioTrackToggled("dub:pt-BR")
+        runCurrent()
+        assertEquals(listOf("orig:en-US", "dub:pt-BR"), viewModel.uiState.value.configState.selectedAudioTrackKeys)
+
+        // Unchecking one keeps the other; unchecking the last one is forbidden (size >= 1)
+        viewModel.onAudioTrackToggled("orig:en-US")
+        runCurrent()
+        assertEquals(listOf("dub:pt-BR"), viewModel.uiState.value.configState.selectedAudioTrackKeys)
+        viewModel.onAudioTrackToggled("dub:pt-BR")
+        runCurrent()
+        assertEquals(listOf("dub:pt-BR"), viewModel.uiState.value.configState.selectedAudioTrackKeys)
+
+        // Add back orig + autodub and test resetExtraAudioTracks
+        viewModel.onAudioTrackToggled("orig:en-US")
+        runCurrent()
+        assertEquals(listOf("dub:pt-BR", "orig:en-US"), viewModel.uiState.value.configState.selectedAudioTrackKeys)
+        viewModel.onResetExtraAudioTracks()
+        runCurrent()
+        assertEquals(listOf("dub:pt-BR"), viewModel.uiState.value.configState.selectedAudioTrackKeys)
+
+        // Add back orig and switch VIDEO -> SINGLE_AUDIO -> collapses to .take(1)
+        viewModel.onAudioTrackToggled("orig:en-US")
+        runCurrent()
+        assertEquals(2, viewModel.uiState.value.configState.selectedAudioTrackKeys.size)
+        viewModel.onModeSelected(DownloadMode.SINGLE_AUDIO)
+        runCurrent()
+        assertEquals(listOf("dub:pt-BR"), viewModel.uiState.value.configState.selectedAudioTrackKeys)
+
+        // Single-select replacement in SINGLE_AUDIO
+        viewModel.onAudioTrackToggled("autodub:es")
+        runCurrent()
+        assertEquals(listOf("autodub:es"), viewModel.uiState.value.configState.selectedAudioTrackKeys)
+
+        // Switch back to VIDEO, select 2 tracks, and enqueue
+        viewModel.onModeSelected(DownloadMode.VIDEO)
+        viewModel.onAudioTrackToggled("dub:pt-BR")
+        runCurrent()
+        assertEquals(listOf("autodub:es", "dub:pt-BR"), viewModel.uiState.value.configState.selectedAudioTrackKeys)
+
+        viewModel.onConfirmDownload()
+        advanceUntilIdle()
+        val saved = taskRepo.getTaskById("prog-job-1")
+        assertNotNull(saved)
+        assertEquals(listOf("autodub:es", "dub:pt-BR"), saved?.requestedAudioTracks)
+
+        // Reconfigure cancelled task -> restores requestedAudioTracks including base-language reconciliation
+        val cancelledTask = DownloadTask(
+            id = "cancelled-audio-1",
+            youtubeUrl = "https://www.youtube.com/watch?v=abc123def45",
+            title = "Multi-Language Talk",
+            mode = DownloadMode.VIDEO,
+            targetRelativePath = "Talks",
+            status = DownloadStatus.CANCELLED,
+            requestedQuality = "P1080",
+            requestedAudioTracks = listOf("orig:en-US", "dub:pt")
+        )
+        taskRepo.upsertTask(cancelledTask)
+        viewModel.onEditCancelledTask(cancelledTask)
+        advanceUntilIdle()
+
+        assertEquals(
+            listOf("orig:en-US", "dub:pt-BR"),
+            viewModel.uiState.value.configState.selectedAudioTrackKeys
+        )
     }
 
     private fun createProgressiveViewModel(

@@ -31,7 +31,7 @@ import com.personal.tunevault.data.local.db.entity.SlicingDraftEntity
         SlicingDraftEntity::class,
         DiagnosticLogEntity::class
     ],
-    version = 4,
+    version = 5,
     exportSchema = true
 )
 abstract class TuneVaultDatabase : RoomDatabase() {
@@ -111,6 +111,17 @@ abstract class TuneVaultDatabase : RoomDatabase() {
             override fun migrate(db: SupportSQLiteDatabase) {
                 db.execSQL("ALTER TABLE `media_items` ADD COLUMN `audioCodec` TEXT")
                 db.execSQL("ALTER TABLE `media_items` ADD COLUMN `audioBitrateKbps` INTEGER")
+            }
+        }
+
+        /**
+         * Non-destructive migration adding nullable `requestedAudioTracks` CSV column
+         * to `download_tasks` for curated multi-audio selection and cancellation reconfiguration
+         * (Session 22, ADR-08).
+         */
+        val MIGRATION_4_5: Migration = object : Migration(4, 5) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE `download_tasks` ADD COLUMN `requestedAudioTracks` TEXT")
             }
         }
     }

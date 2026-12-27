@@ -57,7 +57,8 @@ object DatabaseModule {
         .addMigrations(
             TuneVaultDatabase.MIGRATION_1_2,
             TuneVaultDatabase.MIGRATION_2_3,
-            TuneVaultDatabase.MIGRATION_3_4
+            TuneVaultDatabase.MIGRATION_3_4,
+            TuneVaultDatabase.MIGRATION_4_5
         )
         .build()
 

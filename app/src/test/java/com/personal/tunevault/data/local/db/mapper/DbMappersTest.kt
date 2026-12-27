@@ -111,12 +111,12 @@ class DbMappersTest {
     }
 
     @Test
-    fun `download task round-trips all fields including optional quality and trim bounds`() {
+    fun `download task round-trips all fields including optional quality, audio tracks and trim bounds`() {
         val domain = DownloadTask(
             id = "task-uuid-123",
             youtubeUrl = "https://www.youtube.com/watch?v=abc123def45",
             title = "Live Set",
-            mode = DownloadMode.SINGLE_AUDIO,
+            mode = DownloadMode.VIDEO,
             targetRelativePath = "/Sets/2026/",
             targetPlaylistId = 9L,
             trimStartMs = 30_000L,
@@ -126,17 +126,23 @@ class DbMappersTest {
             rawTempFilePath = "/cache/tmp/live.m4a",
             errorMessage = null,
             requestedQuality = "1080p",
-            createdAtEpochMs = 1_700_000_002_000L
+            createdAtEpochMs = 1_700_000_002_000L,
+            requestedAudioTracks = listOf("orig:en-US", "dub:pt-BR")
         )
 
         val entity = domain.toEntity()
         val restored = entity.toDomain()
 
         assertEquals("Sets/2026", entity.targetRelativePath)
-        assertEquals("SINGLE_AUDIO", entity.mode)
+        assertEquals("VIDEO", entity.mode)
         assertEquals("DOWNLOADING", entity.status)
+        assertEquals("orig:en-US,dub:pt-BR", entity.requestedAudioTracks)
         assertEquals(domain.copy(targetRelativePath = "Sets/2026"), restored)
         assertNull(restored.errorMessage)
+
+        val emptyTracksEntity = domain.copy(requestedAudioTracks = emptyList()).toEntity()
+        assertNull(emptyTracksEntity.requestedAudioTracks)
+        assertEquals(emptyList<String>(), emptyTracksEntity.toDomain().requestedAudioTracks)
     }
 
     @Test

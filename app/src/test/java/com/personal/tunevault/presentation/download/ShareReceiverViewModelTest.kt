@@ -3,6 +3,8 @@ package com.personal.tunevault.presentation.download
 import app.cash.turbine.test
 import com.personal.tunevault.core.common.AppResult
 import com.personal.tunevault.core.common.DomainError
+import com.personal.tunevault.domain.model.AudioTrackOption
+import com.personal.tunevault.domain.model.AudioTrackRole
 import com.personal.tunevault.domain.model.DownloadMode
 import com.personal.tunevault.domain.model.DownloadProgress
 import com.personal.tunevault.domain.model.DownloadRequest
@@ -230,6 +232,92 @@ class ShareReceiverViewModelTest {
 
         assertTrue(fullCancelled)
         assertFalse(viewModel.uiState.value.configState.isRefiningMetadata)
+    }
+
+    @Test
+    fun `firefox share overlay curates multi-audio selection and persists requestedAudioTracks`() = runTest {
+        val prefsRepo = InMemoryPreferencesRepository(
+            UserPreferences(
+                defaultVideoQuality = VideoQuality.P720,
+                onboardingCompleted = true,
+                primaryRootUri = "content://tree/TuneVault"
+            )
+        )
+        val taskRepo = InMemoryDownloadTaskRepository()
+        val scheduler = RecordingDownloadScheduler()
+        val storage = FakeDownloadStorageGateway()
+        val mediaRepo = FakeDownloadMediaRepository()
+        val playlists = FakePlaylistRepository()
+        val drafts = FakeSlicingDraftRepository()
+        val reconcile = ReconcileLibraryUseCase(NoOpScanner)
+
+        val extractor = FakeDownloadExtractorGateway(
+            videoInfo = VideoInfo(
+                youtubeId = "dQw4w9WgXcQ",
+                canonicalUrl = "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
+                title = "Dubbed Firefox Video",
+                uploader = "Global Creator",
+                durationMs = 420_000L,
+                availableHeights = listOf(1080, 720),
+                availableAudioTracks = listOf(
+                    AudioTrackOption(
+                        selectionKey = "orig:en-US",
+                        languageCode = "en-US",
+                        displayLabel = "Inglês (EUA) • Original",
+                        shortChipLabel = "Inglês (Original)",
+                        role = AudioTrackRole.ORIGINAL
+                    ),
+                    AudioTrackOption(
+                        selectionKey = "dub:pt-BR",
+                        languageCode = "pt-BR",
+                        displayLabel = "Português (Brasil)",
+                        shortChipLabel = "Português (BR)",
+                        role = AudioTrackRole.DUBBED
+                    )
+                )
+            )
+        )
+
+        val viewModel = ShareReceiverViewModel(
+            inspectYoutubeUrlUseCase = InspectYoutubeUrlUseCase(extractor),
+            inspectYoutubePlaylistUseCase = InspectYoutubePlaylistUseCase(extractor, mediaRepo),
+            enqueueDownloadUseCase = EnqueueDownloadUseCase(taskRepo, scheduler, idGenerator = { "ff-multi-1" }),
+            enqueuePlaylistBatchUseCase = EnqueuePlaylistBatchUseCase(taskRepo, playlists, scheduler),
+            storageGateway = storage,
+            mediaRepository = mediaRepo,
+            playlistRepository = playlists,
+            preferencesRepository = prefsRepo,
+            renameFolderUseCase = RenameFolderUseCase(
+                prefsRepo, storage, mediaRepo, drafts, taskRepo, IdleAlbumSliceScheduler, reconcile
+            ),
+            deleteFolderUseCase = DeleteFolderUseCase(
+                prefsRepo, storage, mediaRepo, drafts, taskRepo, IdleAlbumSliceScheduler, reconcile
+            )
+        )
+        advanceUntilIdle()
+
+        viewModel.handleSharedText("https://m.youtube.com/watch?v=dQw4w9WgXcQ")
+        advanceUntilIdle()
+
+        assertEquals(listOf("orig:en-US"), viewModel.uiState.value.configState.selectedAudioTrackKeys)
+        viewModel.onModeSelected(DownloadMode.VIDEO)
+        viewModel.onAudioTrackToggled("dub:pt-BR")
+        runCurrent()
+        assertEquals(
+            listOf("orig:en-US", "dub:pt-BR"),
+            viewModel.uiState.value.configState.selectedAudioTrackKeys
+        )
+
+        viewModel.events.test {
+            viewModel.onConfirmDownload()
+            val event = awaitItem()
+            assertTrue(event is ShareReceiverEvent.QueuedAndClose)
+            cancelAndIgnoreRemainingEvents()
+        }
+
+        val task = taskRepo.getTaskById("ff-multi-1")
+        assertNotNull(task)
+        assertEquals(listOf("orig:en-US", "dub:pt-BR"), task?.requestedAudioTracks)
     }
 }
 

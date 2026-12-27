@@ -32,5 +32,6 @@ data class DownloadTaskEntity(
     val albumOverride: String? = null,
     val artistOverride: String? = null,
     val trackNumber: Int? = null,
-    val trackTotal: Int? = null
+    val trackTotal: Int? = null,
+    val requestedAudioTracks: String? = null
 )

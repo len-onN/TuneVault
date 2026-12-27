@@ -22,6 +22,7 @@ import com.personal.tunevault.domain.model.MonitoredRoot
 import com.personal.tunevault.domain.model.Playlist
 import com.personal.tunevault.domain.model.SegmentSource
 import com.personal.tunevault.domain.model.SlicingDraft
+import com.personal.tunevault.domain.util.AudioLanguageFormatter
 
 fun MonitoredRootEntity.toDomain(): MonitoredRoot = MonitoredRoot(
     id = id,
@@ -148,7 +149,8 @@ fun DownloadTaskEntity.toDomain(): DownloadTask = DownloadTask(
     albumOverride = albumOverride,
     artistOverride = artistOverride,
     trackNumber = trackNumber,
-    trackTotal = trackTotal
+    trackTotal = trackTotal,
+    requestedAudioTracks = AudioLanguageFormatter.decodeTrackKeysCsv(requestedAudioTracks)
 )
 
 fun DownloadTask.toEntity(): DownloadTaskEntity = DownloadTaskEntity(
@@ -172,7 +174,8 @@ fun DownloadTask.toEntity(): DownloadTaskEntity = DownloadTaskEntity(
     albumOverride = albumOverride,
     artistOverride = artistOverride,
     trackNumber = trackNumber,
-    trackTotal = trackTotal
+    trackTotal = trackTotal,
+    requestedAudioTracks = AudioLanguageFormatter.encodeTrackKeysCsv(requestedAudioTracks)
 )
 
 fun SlicingDraftEntity.toDomain(serializer: SliceSegmentsSerializer): SlicingDraft = SlicingDraft(
