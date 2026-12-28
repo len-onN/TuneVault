@@ -110,7 +110,7 @@ Build, lint, and unit tests (Windows PowerShell):
 
 *(Linux / macOS: `./gradlew testDebugUnitTest lintDebug assembleDebug`)*
 
-The debug APK is written locally to `app/build/outputs/apk/debug/app-debug.apk`.
+The debug APK is written locally to `app/build/outputs/apk/debug/app-debug.apk`. For minified *release* builds (`.\gradlew.bat assembleRelease`), [app/proguard-rules.pro](app/proguard-rules.pro) keeps `youtubedl-android` (`library`, `common`, `ffmpeg`) and `org.apache.commons.compress.archivers.zip.**` (reflective `ExtraFieldUtils` — `ADR-01`).
 
 ---
 

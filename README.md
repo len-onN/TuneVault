@@ -110,7 +110,7 @@ Build, lint e testes (Windows PowerShell):
 
 *(Linux / macOS: `./gradlew testDebugUnitTest lintDebug assembleDebug`)*
 
-O APK de debug é gerado localmente em `app/build/outputs/apk/debug/app-debug.apk`.
+O APK de debug é gerado localmente em `app/build/outputs/apk/debug/app-debug.apk`. Para builds *release* minificados (`.\gradlew.bat assembleRelease`), [app/proguard-rules.pro](app/proguard-rules.pro) preserva `youtubedl-android` (`library`, `common`, `ffmpeg`) e `org.apache.commons.compress.archivers.zip.**` (`ExtraFieldUtils` via reflection — `ADR-01`).
 
 ---
 

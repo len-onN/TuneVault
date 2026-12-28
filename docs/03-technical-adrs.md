@@ -26,6 +26,10 @@ O repositório antigo `com.github.yausername:youtubedl-android` foi descontinuad
      ```
    * Sem `useLegacyPackaging = true`, `YoutubeDL.getInstance().init(context)` lança falha de inicialização em runtime!
 3. **Auto-Update do Extrator:** Expor no `VideoExtractorGateway` a chamada `YoutubeDL.getInstance().updateYoutubeDL(context, YoutubeDL.UpdateChannel.STABLE)` executada em `Dispatchers.IO`.
+4. **Regras R8 / ProGuard Obrigatórias para Builds Release (`app/proguard-rules.pro`):**
+   * Nenhum dos 3 AARs de `io.github.junkfood02.youtubedl-android:0.18.1` (`library`, `common`, `ffmpeg`) embarca `proguard.txt` próprio, e `commons-compress:1.12` (usado por `ZipUtils.unzip`) instancia 13 subclasses de `ZipExtraField` via `Class.newInstance()` em `ExtraFieldUtils.<clinit>()`.
+   * Sem regras explícitas em `minifyEnabled = true` (R8 full mode), os construtores `<init>()` e `getHeaderId()` são removidos, causando `ExceptionInInitializerError` → `NoClassDefFoundError` em `YoutubeDL.initPython()`.
+   * Manter obrigatoriamente `com.yausername.youtubedl_android.**`, `com.yausername.youtubedl_common.**`, `com.yausername.ffmpeg.**` e `org.apache.commons.compress.archivers.zip.**` (escopo restrito a `archivers.zip` para evitar manter classes XZ/LZMA que referenciam `org.tukaani.xz.*` opcional ausente).
 
 ---
 
